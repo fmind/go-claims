@@ -1,0 +1,32 @@
+# AGENTS.md
+
+`go-claims`: Deterministic, redacted Markdown and JSON living specifications for Go black-box acceptance tests.
+
+## Principles
+
+### Codebase design
+
+- **Keep the core small and idiomatic**: Put domain logic in the root package (or cohesive `internal/<domain>` packages) and keep `cmd/go-claims/main.go` thin.
+- **Prefer stdlib first**: Use the Go standard library before adding modules, and keep dependencies permissive and pure Go (`CGO_ENABLED=0`).
+- **Keep one source of truth**: Define pins, checks, and build settings in `go.mod`, `.golangci.yml`, and `mise.toml` instead of duplicating versions or rules in prose.
+
+### Testing and verification
+
+- **Follow test-first changes**: Prove assertion-level red before coding, freeze tests during implementation, and audit test diffs before claiming green.
+- **Keep offline tests honest**: Use `package claims_test`, `google/go-cmp`, `testing/synctest`, and real temp collaborators with literal expectations.
+- **Handle errors explicitly**: Wrap errors with `%w` (or `errors.New` for static text), redact external surfaces, and log structured `log/slog` records internally.
+
+## Commands
+
+- **Install**: `mise run install`
+- **Format**: `mise run format`
+- **Test**: `mise run test`
+- **Focused test**: `TZ=UTC go test -race -count=1 -run TestName ./...`
+- **Vulnerability scan (online)**: `mise run check:vuln`
+- **Full gate**: `mise run all` (list all via `mise tasks`)
+- **Release (optional)**: Follow `.agents/skills/release/SKILL.md` when defined.
+
+## Layout
+
+- **`claims.go` & `claims_test.go`**: Core library types, behavior, and black-box tests.
+- **Config and defaults**: `go.mod`, `.golangci.yml`, and `mise.toml` own pins and tasks; [README.md](README.md) owns user setup, and community/security defaults inherit from `fmind/.github`.
