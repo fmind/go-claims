@@ -35,18 +35,15 @@ lefthook = "2.3.3"
 shellcheck = "0.12.0"
 
 [tasks.all]
-alias = "a"
 description = "Run check, test, and build"
 run = [{ task = "check" }, { task = "test" }, { task = "build" }]
 
 [tasks.build]
-alias = "b"
 description = "Compile all Go packages"
 env = { CGO_ENABLED = "0" }
 run = "go build -trimpath ./..."
 
 [tasks.check]
-alias = "c"
 description = "Run all offline static checks"
 output = "summary"
 run = [
@@ -70,12 +67,10 @@ env.TZ = "UTC"
 run = "go run ./cmd/go-claims generate -race ./..."
 
 [tasks.clean]
-alias = "n"
 description = "Remove build artifacts and temporary coverage files"
 run = "rm -rf bin dist tmp coverage.out"
 
 [tasks.format]
-alias = "f"
 description = "Format Go sources, docs, and config files"
 run = [
   "golangci-lint fmt",
@@ -83,18 +78,15 @@ run = [
 ]
 
 [tasks.install]
-alias = "i"
 description = "Download Go modules and install Git hooks"
 run = ["go mod download", "lefthook install"]
 
 [tasks.test]
-alias = "t"
 description = "Run offline tests and verify claims/ drift in one pass"
 env.TZ = "UTC"
 run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go run ./cmd/go-claims check -test-json -race ./... -- -shuffle=on"
 
 [tasks.upgrade]
-alias = "u"
 description = "Upgrade Go dependencies within compatible majors and tidy go.mod"
 run = ["go get -u ./...", "go mod tidy"]
 
@@ -103,7 +95,6 @@ description = "Scan Go dependencies and stdlib for known vulnerabilities (requir
 run = "go run golang.org/x/vuln/cmd/govulncheck@{{vars.govulncheck_version}} ./..."
 
 [tasks.watch]
-alias = "w"
 description = "Re-run the test suite on file changes"
 env.TZ = "UTC"
 run = "gotestsum --watch --format pkgname --format-hide-empty-pkg -- -race ./..."
