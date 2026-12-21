@@ -1,6 +1,7 @@
 package claims_test
 
 import (
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -619,6 +620,400 @@ func TestCaseInvalidStatus(t *testing.T) {
 		}
 		if strings.Contains(out, sec3) {
 			t.Fatalf("secret leaked in go test -json output:\n%s", out)
+		}
+	})
+}
+
+func TestDynamicSkipAndStepSkipScrubsSecrets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("implemented claim dynamic Skip Skipf SkipNow and skipped Step", func(t *testing.T) {
+		t.Parallel()
+		sec := "synth-dyn-skip-secret-44109"
+		repo := writeTempModule(t, map[string]string{
+			"claim_skip_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "skip", Title: "Skip", Description: "Dynamic skip."}
+
+func TestSkipWithStep(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "SK-1", Title: "Skip inside step"}, func(c *claims.C) {
+		sec := "` + sec + `"
+		c.Record("tok", claims.Mask(sec))
+		c.Step("skip step", func() {
+			c.Skip("blocked " + sec)
+		})
+	})
+}
+
+func TestSkipf(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "SK-2", Title: "Skipf scrubs secret"}, func(c *claims.C) {
+		sec := "` + sec + `"
+		c.Record("tok", claims.Mask(sec))
+		c.Skipf("env %s missing", sec)
+	})
+}
+
+func TestSkipNow(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "SK-3", Title: "SkipNow sets default reason"}, func(c *claims.C) {
+		c.SkipNow()
+	})
+}
+`,
+		})
+
+		out, code := runGoTestCmd(t, repo, "-json", "./...")
+		if code != 0 {
+			t.Fatalf("go test -json failed (code %d):\n%s", code, out)
+		}
+		if strings.Contains(out, sec) {
+			t.Fatalf("raw secret leaked in go test -json output:\n%s", out)
+		}
+		if !strings.Contains(out, `\"status\":\"skipped\",\"title\":\"skip step\"`) {
+			t.Fatalf("expected skipped step in claims.event:\n%s", out)
+		}
+
+		if _, stderr, genCode := runCLICmd(t, repo, "generate", "-draft", "./..."); genCode != 0 {
+			t.Fatalf("generate -draft failed: %s", stderr)
+		}
+		tree := readDirTree(t, filepath.Join(repo, "claims"))
+		for name, data := range tree {
+			if strings.Contains(string(data), sec) {
+				t.Fatalf("raw secret leaked in %s:\n%s", name, data)
+			}
+		}
+
+		var report struct {
+			Claims []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				Cases  []struct {
+					Reason string `json:"reason"`
+					Steps  []struct {
+						Status string `json:"status"`
+						Title  string `json:"title"`
+					} `json:"steps"`
+				} `json:"cases"`
+			} `json:"claims"`
+		}
+		if err := json.Unmarshal(tree["json/skip.json"], &report); err != nil {
+			t.Fatalf("unmarshal json/skip.json: %v", err)
+		}
+		byID := make(map[string]int, len(report.Claims))
+		for i, cl := range report.Claims {
+			byID[cl.ID] = i
+		}
+		for _, want := range []struct {
+			id     string
+			reason string
+		}{
+			{id: "SK-1", reason: "blocked ***"},
+			{id: "SK-2", reason: "env *** missing"},
+			{id: "SK-3", reason: "skipped"},
+		} {
+			idx, ok := byID[want.id]
+			if !ok {
+				t.Fatalf("missing claim %s in skip.json: %s", want.id, tree["json/skip.json"])
+			}
+			cl := report.Claims[idx]
+			if cl.Status != "skipped" {
+				t.Errorf("%s status = %q, want %q", want.id, cl.Status, "skipped")
+			}
+			if len(cl.Cases) != 1 || cl.Cases[0].Reason != want.reason {
+				t.Errorf("%s cases = %+v, want reason %q", want.id, cl.Cases, want.reason)
+			}
+			if want.id == "SK-1" {
+				if len(cl.Cases[0].Steps) != 1 || cl.Cases[0].Steps[0].Title != "skip step" || cl.Cases[0].Steps[0].Status != "skipped" {
+					t.Errorf("SK-1 steps = %+v, want skip step marked skipped", cl.Cases[0].Steps)
+				}
+			}
+		}
+	})
+
+	t.Run("todo claim calling Skip Skipf or SkipNow fails loudly as broken", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_todoskip_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "todoskip", Title: "TodoSkip", Description: "Todo skip misuse."}
+
+func TestTodoSkip(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "TS-1", Title: "Todo Skip", Status: claims.Todo}, func(c *claims.C) {
+		c.Skip("nope")
+	})
+}
+
+func TestTodoSkipf(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "TS-2", Title: "Todo Skipf", Status: claims.Todo}, func(c *claims.C) {
+		c.Skipf("nope %d", 1)
+	})
+}
+
+func TestTodoSkipNow(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "TS-3", Title: "Todo SkipNow", Status: claims.Todo}, func(c *claims.C) {
+		c.SkipNow()
+	})
+}
+`,
+		})
+
+		out, code := runGoTestCmd(t, repo, "-json", "./...")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for todo Skip misuse, got 0:\n%s", out)
+		}
+		if strings.Contains(out, "unexpectedly passed") {
+			t.Fatalf("unexpected XPASS message in output:\n%s", out)
+		}
+		for _, want := range []string{"TestTodoSkip", "TestTodoSkipf", "TestTodoSkipNow"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing test %s in output:\n%s", want, out)
+			}
+		}
+		if count := strings.Count(out, "todo claim must not call Skip"); count < 3 {
+			t.Fatalf("expected at least 3 'todo claim must not call Skip' diagnostics, got %d:\n%s", count, out)
+		}
+	})
+}
+
+func TestFailFailNowErrorfAndPanicIsolation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("normal Fail FailNow Errorf scrub secrets and emit broken events", func(t *testing.T) {
+		t.Parallel()
+		sec := "synth-normal-fail-secret-55201"
+		repo := writeTempModule(t, map[string]string{
+			"claim_fail_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "fail", Title: "Fail", Description: "Normal fail methods."}
+
+func TestNormalFail(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "NF-1", Title: "Fail marks broken"}, func(c *claims.C) {
+		c.Fail()
+	})
+}
+
+func TestNormalFailNow(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "NF-2", Title: "FailNow aborts body"}, func(c *claims.C) {
+		c.FailNow()
+		c.Record("after", true)
+	})
+}
+
+func TestNormalErrorf(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "NF-3", Title: "Errorf scrubs secret"}, func(c *claims.C) {
+		sec := "` + sec + `"
+		c.Record("tok", claims.Mask(sec))
+		c.Errorf("bad %s", sec)
+	})
+}
+`,
+		})
+
+		out, code := runGoTestCmd(t, repo, "-json", "./...")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code, got 0:\n%s", out)
+		}
+		if strings.Contains(out, sec) {
+			t.Fatalf("raw secret leaked in go test -json output:\n%s", out)
+		}
+		if strings.Contains(out, `"after"`) || strings.Contains(out, `\"after\"`) {
+			t.Fatalf("code after FailNow executed:\n%s", out)
+		}
+
+		stdout, stderr, pcode := runCLICmd(t, repo, "preview", "./...")
+		if pcode != 0 {
+			t.Fatalf("preview failed (code %d): %s", pcode, stderr)
+		}
+		if strings.Contains(stdout, sec) {
+			t.Fatalf("raw secret leaked in preview output:\n%s", stdout)
+		}
+		for _, want := range []string{"claim failed", `bad \*\*\*`} {
+			if !strings.Contains(stdout, want) {
+				t.Fatalf("preview output missing %q:\n%s", want, stdout)
+			}
+		}
+	})
+
+	t.Run("todo Fail FailNow Errorf and body or cleanup panic stay green", func(t *testing.T) {
+		t.Parallel()
+		sec := "synth-todo-fail-secret-66312"
+		repo := writeTempModule(t, map[string]string{
+			"claim_todofail_test.go": `package demo_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "todofail", Title: "TodoFail", Description: "Todo fail methods."}
+
+func TestTodoFail(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "TD-FAIL", Title: "Todo Fail", Status: claims.Todo}, func(c *claims.C) {
+		c.Fail()
+		if !c.Failed() {
+			panic("expected Failed() == true")
+		}
+		c.Record("after_fail", true)
+	})
+}
+
+func TestTodoFailNow(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "TD-FAILNOW", Title: "Todo FailNow", Status: claims.Todo}, func(c *claims.C) {
+		c.FailNow()
+		c.Record("after_failnow", true)
+	})
+}
+
+func TestTodoErrorf(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "TD-ERRORF", Title: "Todo Errorf", Status: claims.Todo}, func(c *claims.C) {
+		sec := "` + sec + `"
+		c.Record("tok", claims.Mask(sec))
+		c.Errorf("err %s", sec)
+	})
+}
+
+func TestTodoPanic(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "clean.log")
+	claims.Test(t, claims.Spec{Module: mod, ID: "TD-PANIC", Title: "Todo Panic", Status: claims.Todo}, func(c *claims.C) {
+		appendLog := func(s string) {
+			f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err != nil {
+				panic(err)
+			}
+			_, _ = f.WriteString(s + "\n")
+			_ = f.Close()
+		}
+		c.Cleanup(func() { appendLog("outer") })
+		c.Cleanup(func() {
+			appendLog("inner")
+			panic("cleanup-boom")
+		})
+		c.Step("panic step", func() {
+			panic("boom-todo")
+		})
+	})
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "inner\nouter\n"; got != want {
+		t.Fatalf("cleanup order = %q, want %q", got, want)
+	}
+}
+`,
+		})
+
+		if _, stderr, code := runCLICmd(t, repo, "generate", "-draft", "./..."); code != 0 {
+			t.Fatalf("generate -draft failed (code %d): %s", code, stderr)
+		}
+		tree := readDirTree(t, filepath.Join(repo, "claims"))
+		for name, data := range tree {
+			if strings.Contains(string(data), sec) {
+				t.Fatalf("raw secret leaked in %s:\n%s", name, data)
+			}
+		}
+
+		var report struct {
+			Claims []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				Cases  []struct {
+					Reason  string `json:"reason"`
+					Records []struct {
+						Key string `json:"key"`
+					} `json:"records"`
+					Steps []struct {
+						Status string `json:"status"`
+						Title  string `json:"title"`
+					} `json:"steps"`
+				} `json:"cases"`
+			} `json:"claims"`
+		}
+		if err := json.Unmarshal(tree["json/todofail.json"], &report); err != nil {
+			t.Fatalf("unmarshal json/todofail.json: %v", err)
+		}
+		byID := make(map[string]int, len(report.Claims))
+		for i, cl := range report.Claims {
+			byID[cl.ID] = i
+		}
+		for _, id := range []string{"TD-FAIL", "TD-FAILNOW", "TD-ERRORF", "TD-PANIC"} {
+			idx, ok := byID[id]
+			if !ok {
+				t.Fatalf("missing claim %s in todofail.json: %s", id, tree["json/todofail.json"])
+			}
+			cl := report.Claims[idx]
+			if cl.Status != "todo" {
+				t.Errorf("%s status = %q, want %q", id, cl.Status, "todo")
+			}
+		}
+		tdFail := report.Claims[byID["TD-FAIL"]].Cases[0]
+		if len(tdFail.Records) != 1 || tdFail.Records[0].Key != "after_fail" {
+			t.Errorf("TD-FAIL records = %+v, want after_fail", tdFail.Records)
+		}
+		tdFailNow := report.Claims[byID["TD-FAILNOW"]].Cases[0]
+		if len(tdFailNow.Records) != 0 {
+			t.Errorf("TD-FAILNOW records = %+v, want none after FailNow", tdFailNow.Records)
+		}
+		tdPanic := report.Claims[byID["TD-PANIC"]].Cases[0]
+		if tdPanic.Reason != "boom-todo" {
+			t.Errorf("TD-PANIC reason = %q, want %q", tdPanic.Reason, "boom-todo")
+		}
+		if len(tdPanic.Steps) != 1 || tdPanic.Steps[0].Title != "panic step" || tdPanic.Steps[0].Status != "failed" {
+			t.Errorf("TD-PANIC steps = %+v, want panic step marked failed", tdPanic.Steps)
+		}
+	})
+
+	t.Run("implemented Step panic marks step failed and re-panics", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_steppanic_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "steppanic", Title: "StepPanic", Description: "Step panic re-panic."}
+
+func TestStepPanic(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "SP-1", Title: "Step panic marks failed"}, func(c *claims.C) {
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			c.Step("boom", func() {
+				panic("step-boom")
+			})
+		}()
+		if recovered != "step-boom" {
+			c.Fatalf("recovered = %v, want %q", recovered, "step-boom")
+		}
+	})
+}
+`,
+		})
+
+		out, code := runGoTestCmd(t, repo, "-json", "./...")
+		if code != 0 {
+			t.Fatalf("go test -json failed (code %d):\n%s", code, out)
+		}
+		if !strings.Contains(out, `\"status\":\"failed\",\"title\":\"boom\"`) {
+			t.Fatalf("expected failed step 'boom' in claims.event:\n%s", out)
 		}
 	})
 }

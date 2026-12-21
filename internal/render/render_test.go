@@ -522,3 +522,248 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 		}
 	})
 }
+
+func TestRenderIndexOpenItemsTable(t *testing.T) {
+	t.Parallel()
+
+	t.Run("with reasons includes Details column anchors and escaping", func(t *testing.T) {
+		t.Parallel()
+		reason := "wait for `v2` | <tag>"
+		idx := model.IndexReport{
+			SchemaVersion: model.SchemaVersion,
+			Formats:       model.DefaultFormats(),
+			Counts:        model.StatusCounts{Total: 2, Todo: 1, Skipped: 1},
+			Modules:       []model.ModuleSummary{},
+			OpenItems: []model.OpenItem{
+				{
+					Anchor:      "auth-1-pending-check",
+					ID:          "AUTH-1",
+					IDExplicit:  true,
+					ModuleSlug:  "auth",
+					ModuleTitle: "Auth",
+					Reason:      &reason,
+					Status:      model.StatusTodo,
+					Title:       "Pending *check*",
+				},
+				{
+					Anchor:      "",
+					ID:          "AUTO-1",
+					IDExplicit:  false,
+					ModuleSlug:  "ops",
+					ModuleTitle: "Ops",
+					Reason:      nil,
+					Status:      model.StatusSkipped,
+					Title:       "Derived skipped",
+				},
+			},
+			Tags: []model.TagSummary{},
+		}
+
+		got := render.RenderIndexMarkdown(idx, false)
+		_, openSection, ok := strings.Cut(got, "## Open Items\n\n")
+		if !ok {
+			t.Fatalf("missing Open Items section:\n%s", got)
+		}
+		headerLine, _, _ := strings.Cut(openSection, "\n")
+		if !strings.Contains(headerLine, "Status") || !strings.Contains(headerLine, "Module") || !strings.Contains(headerLine, "Claim") || !strings.Contains(headerLine, "Details") {
+			t.Fatalf("unexpected Open Items header %q", headerLine)
+		}
+		for _, want := range []string{
+			`[AUTH-1: Pending *check*](auth.md#auth-1-pending-check)`,
+			`[Derived skipped](ops.md)`,
+			"wait for \\`v2\\` \\| \\<tag\\>",
+		} {
+			if !strings.Contains(openSection, want) {
+				t.Errorf("Open Items missing %q:\n%s", want, openSection)
+			}
+		}
+		if strings.Contains(openSection, "<tag>") {
+			t.Errorf("Open Items leaked unescaped <tag>:\n%s", openSection)
+		}
+	})
+
+	t.Run("without reasons omits Details column", func(t *testing.T) {
+		t.Parallel()
+		empty := ""
+		idx := model.IndexReport{
+			SchemaVersion: model.SchemaVersion,
+			Formats:       model.DefaultFormats(),
+			Counts:        model.StatusCounts{Total: 2, Todo: 1, Skipped: 1},
+			Modules:       []model.ModuleSummary{},
+			OpenItems: []model.OpenItem{
+				{
+					ID:          "AUTH-1",
+					IDExplicit:  true,
+					ModuleSlug:  "auth",
+					ModuleTitle: "Auth",
+					Reason:      nil,
+					Status:      model.StatusTodo,
+					Title:       "No reason",
+				},
+				{
+					ID:          "OPS-1",
+					IDExplicit:  true,
+					ModuleSlug:  "ops",
+					ModuleTitle: "Ops",
+					Reason:      &empty,
+					Status:      model.StatusSkipped,
+					Title:       "Empty reason",
+				},
+			},
+			Tags: []model.TagSummary{},
+		}
+
+		got := render.RenderIndexMarkdown(idx, false)
+		_, openSection, ok := strings.Cut(got, "## Open Items\n\n")
+		if !ok {
+			t.Fatalf("missing Open Items section:\n%s", got)
+		}
+		headerLine, _, _ := strings.Cut(openSection, "\n")
+		if strings.Contains(headerLine, "Details") {
+			t.Fatalf("expected Details column to be omitted, got header %q", headerLine)
+		}
+	})
+}
+
+func TestRenderParametrizedCaseDetailsAndOmitted(t *testing.T) {
+	t.Parallel()
+
+	t.Run("shared identical steps and records collapse once", func(t *testing.T) {
+		t.Parallel()
+		sharedSteps := []model.StepRecord{{Status: model.StepPassed, Title: "Common step"}}
+		sharedRecs := []model.RecordEntry{{Key: "ok", Value: true}}
+		mod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "shared",
+			Title:         "Shared",
+			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+			Claims: []model.ClaimRecord{
+				{
+					ID:             "SH-1",
+					IDExplicit:     true,
+					IsParametrized: true,
+					Title:          "Shared details",
+					DeclaredStatus: model.DeclaredImplemented,
+					Status:         model.StatusImplemented,
+					Source:         &model.SourceLocation{Path: "claim_shared_test.go"},
+					Cases: []model.CaseRecord{
+						{Params: map[string]any{"env": "dev"}, Status: model.StatusImplemented, Steps: sharedSteps, Records: sharedRecs},
+						{Params: map[string]any{"env": "prod"}, Status: model.StatusImplemented, Steps: sharedSteps, Records: sharedRecs},
+					},
+				},
+			},
+		}
+
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		if count := strings.Count(md, "- [x] Common step"); count != 1 {
+			t.Errorf("Common step count = %d, want 1:\n%s", count, md)
+		}
+		if count := strings.Count(md, "- `ok`: `true`"); count != 1 {
+			t.Errorf("shared record count = %d, want 1:\n%s", count, md)
+		}
+		if strings.Contains(md, "Case `") {
+			t.Errorf("expected shared details without per-case headings:\n%s", md)
+		}
+	})
+
+	t.Run("distinct case details omitted note and reason column", func(t *testing.T) {
+		t.Parallel()
+		todoReason := "pending | fix"
+		mod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "distinct",
+			Title:         "Distinct",
+			Counts:        model.StatusCounts{Total: 1, Todo: 1},
+			Claims: []model.ClaimRecord{
+				{
+					ID:             "DS-1",
+					IDExplicit:     true,
+					IsParametrized: true,
+					OmittedCases:   2,
+					Title:          "Distinct details",
+					DeclaredStatus: model.DeclaredImplemented,
+					Status:         model.StatusTodo,
+					Source:         &model.SourceLocation{Path: "claim_distinct_test.go"},
+					Cases: []model.CaseRecord{
+						{
+							Params:  map[string]any{"env": "prod"},
+							Status:  model.StatusImplemented,
+							Steps:   []model.StepRecord{{Status: model.StepPassed, Title: "Prod step"}},
+							Records: []model.RecordEntry{{Key: "region", Value: "eu"}},
+						},
+						{
+							Params:  map[string]any{},
+							Status:  model.StatusTodo,
+							Reason:  &todoReason,
+							Records: []model.RecordEntry{{Key: "note", Value: "later"}},
+						},
+					},
+				},
+			},
+		}
+
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		for _, want := range []string{
+			"Details",
+			`pending \| fix`,
+			"... and 2 more case(s) omitted.",
+			"Case `env=prod`:",
+			"- [x] Prod step",
+			"- `region`: `eu`",
+			"Case `todo`:",
+			"- `note`: `later`",
+		} {
+			if !strings.Contains(md, want) {
+				t.Errorf("missing %q in markdown:\n%s", want, md)
+			}
+		}
+	})
+}
+
+func TestEscapeMDInlineAndItemText(t *testing.T) {
+	t.Parallel()
+
+	t.Run("EscapeMDInline", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			in   string
+			want string
+		}{
+			{name: "preserves intraword underscores", in: "foo_bar_1", want: "foo_bar_1"},
+			{name: "escapes boundary underscores", in: "_foo_", want: `\_foo\_`},
+			{name: "escapes standalone underscore", in: "a _ b", want: `a \_ b`},
+			{name: "escapes special chars", in: "a*b|c#d<e>", want: `a\*b\|c\#d\<e\>`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if got := render.EscapeMDInline(tc.in); got != tc.want {
+					t.Errorf("EscapeMDInline(%q) = %q, want %q", tc.in, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("EscapeMDItemText", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			in   string
+			want string
+		}{
+			{name: "escapes leading hash", in: "  # heading", want: `  \# heading`},
+			{name: "keeps mid-line hash", in: "issue #42", want: "issue #42"},
+			{name: "preserves inline code spans", in: "keep `a_b <x>` and _em_", want: "keep `a_b <x>` and \\_em\\_"},
+			{name: "strips html comments", in: "hi <!-- hidden --> there", want: "hi  there"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if got := render.EscapeMDItemText(tc.in); got != tc.want {
+					t.Errorf("EscapeMDItemText(%q) = %q, want %q", tc.in, got, tc.want)
+				}
+			})
+		}
+	})
+}

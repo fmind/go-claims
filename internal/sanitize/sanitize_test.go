@@ -673,3 +673,72 @@ func TestTextSanitizeHelpers(t *testing.T) {
 		}
 	})
 }
+
+func TestNormalizeValueNonFiniteFloats(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{})
+	cases := []struct {
+		name string
+		in   any
+		want string
+	}{
+		{name: "float32 NaN", in: float32(math.NaN()), want: "NaN"},
+		{name: "float32 +Inf", in: float32(math.Inf(1)), want: "+Inf"},
+		{name: "float32 -Inf", in: float32(math.Inf(-1)), want: "-Inf"},
+		{name: "float64 NaN", in: math.NaN(), want: "NaN"},
+		{name: "float64 +Inf", in: math.Inf(1), want: "+Inf"},
+		{name: "float64 -Inf", in: math.Inf(-1), want: "-Inf"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := sanitize.NormalizeValue(tc.in, scrubber, false, nil, sanitize.MaxStringLen, 0)
+			if err != nil {
+				t.Fatalf("NormalizeValue(%v) unexpected error: %v", tc.in, err)
+			}
+			if got != tc.want {
+				t.Errorf("NormalizeValue(%v) = %#v, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHarvestSecretsPointersStructsAndBudget(t *testing.T) {
+	t.Parallel()
+
+	type holder struct {
+		DSN        *string
+		NilPtr     *string
+		Masked     testMasked
+		Slice      []any
+		unexported string
+	}
+
+	dsn := "postgres://" + "app:" + "synth-ptr-dsn-111@db.example/prod"
+	h := holder{
+		DSN:        &dsn,
+		NilPtr:     nil,
+		Masked:     testMasked{raw: "synth-struct-mask-222"},
+		Slice:      []any{testMasked{raw: "synth-slice-mask-333"}},
+		unexported: "ignored",
+	}
+
+	secrets := make(map[string]struct{})
+	sanitize.HarvestSecrets(&h, secrets, "", 0, nil)
+	for _, want := range []string{"synth-ptr-dsn-111", "synth-struct-mask-222", "synth-slice-mask-333"} {
+		if _, ok := secrets[want]; !ok {
+			t.Errorf("expected harvested secret %q, got %v", want, secrets)
+		}
+	}
+
+	for _, startBudget := range []int{0, 1} {
+		b := startBudget
+		bounded := make(map[string]struct{})
+		sanitize.HarvestSecrets(&h, bounded, "", 0, &b)
+		if len(bounded) != 0 {
+			t.Errorf("budget %d harvested unexpected secrets: %v", startBudget, bounded)
+		}
+	}
+}

@@ -463,3 +463,128 @@ func TestRecordEntryJSONRoundTrip(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildReportsCaseSortTieBreakers(t *testing.T) {
+	t.Parallel()
+
+	strPtr := func(s string) *string { return &s }
+	makeEv := func(status model.ClaimStatus, reason *string, stepTitle string, recVal int) model.WireEvent {
+		return model.WireEvent{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            "SORT-1",
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			ModuleSlug:         "sort",
+			ModuleTitle:        "Sort",
+			Params:             map[string]any{"k": "v"},
+			Qualname:           "TestSort",
+			Reason:             reason,
+			Records:            []model.RecordEntry{{Key: "r", Value: recVal}},
+			Source:             &model.SourceLocation{Path: "claim_sort_test.go"},
+			Status:             status,
+			Steps:              []model.StepRecord{{Status: model.StepPassed, Title: stepTitle}},
+			Title:              "Tie breakers",
+		}
+	}
+
+	c1 := makeEv(model.StatusBroken, nil, "z", 9)
+	c2 := makeEv(model.StatusImplemented, strPtr("alpha"), "a", 1)
+	c3 := makeEv(model.StatusImplemented, strPtr("alpha"), "a", 2)
+	c4 := makeEv(model.StatusImplemented, strPtr("alpha"), "b", 1)
+	c5 := makeEv(model.StatusImplemented, strPtr("beta"), "a", 1)
+
+	mods, _, err := model.BuildReports([]model.WireEvent{c5, c4, c3, c2, c1}, model.DefaultFormats(), model.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildReports() error: %v", err)
+	}
+	gotCases := mods[0].Claims[0].Cases
+	if len(gotCases) != 5 {
+		t.Fatalf("got %d cases, want 5", len(gotCases))
+	}
+
+	type summary struct {
+		status string
+		reason string
+		step   string
+		rec    int
+	}
+	got := make([]summary, len(gotCases))
+	for i, cs := range gotCases {
+		r := ""
+		if cs.Reason != nil {
+			r = *cs.Reason
+		}
+		recVal, ok := cs.Records[0].Value.(int)
+		if !ok {
+			t.Fatalf("case %d record value = %T, want int", i, cs.Records[0].Value)
+		}
+		got[i] = summary{
+			status: string(cs.Status),
+			reason: r,
+			step:   cs.Steps[0].Title,
+			rec:    recVal,
+		}
+	}
+	want := []summary{
+		{status: "broken", reason: "", step: "z", rec: 9},
+		{status: "implemented", reason: "alpha", step: "a", rec: 1},
+		{status: "implemented", reason: "alpha", step: "a", rec: 2},
+		{status: "implemented", reason: "alpha", step: "b", rec: 1},
+		{status: "implemented", reason: "beta", step: "a", rec: 1},
+	}
+	if diff := cmp.Diff(want, got, cmp.AllowUnexported(summary{})); diff != "" {
+		t.Fatalf("case sort tie-breaker mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestBuildReportsSectionOrderingAndOpenItemReasonFallback(t *testing.T) {
+	t.Parallel()
+
+	secAlpha := "Alpha"
+	secBeta := "Beta"
+	fallbackReason := "fallback reason"
+	makeEv := func(id, qualname string, sec *string, status model.ClaimStatus, reason *string) model.WireEvent {
+		return model.WireEvent{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            id,
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			ModuleSlug:         "ord",
+			ModuleTitle:        "Ord",
+			Params:             map[string]any{},
+			Qualname:           qualname,
+			Reason:             reason,
+			Section:            sec,
+			Source:             &model.SourceLocation{Path: "claim_ord_test.go"},
+			Status:             status,
+			Title:              "Title " + id,
+		}
+	}
+
+	events := []model.WireEvent{
+		makeEv("B-1", "TestB1", &secBeta, model.StatusImplemented, nil),
+		makeEv("A-2", "TestA2", &secAlpha, model.StatusImplemented, nil),
+		makeEv("U-1", "TestU1", nil, model.StatusBroken, nil),
+		makeEv("U-1", "TestU1", nil, model.StatusTodo, &fallbackReason),
+		makeEv("A-1", "TestA1", &secAlpha, model.StatusImplemented, nil),
+	}
+
+	mods, idx, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildReports() error: %v", err)
+	}
+	gotIDs := make([]string, len(mods[0].Claims))
+	for i, cl := range mods[0].Claims {
+		gotIDs[i] = cl.ID
+	}
+	wantIDs := []string{"U-1", "A-1", "A-2", "B-1"}
+	if diff := cmp.Diff(wantIDs, gotIDs); diff != "" {
+		t.Fatalf("section ordering mismatch (-want +got):\n%s", diff)
+	}
+	if len(idx.OpenItems) != 1 {
+		t.Fatalf("got %d open items, want 1: %+v", len(idx.OpenItems), idx.OpenItems)
+	}
+	if idx.OpenItems[0].Reason == nil || *idx.OpenItems[0].Reason != fallbackReason {
+		t.Fatalf("open item reason = %v, want %q", idx.OpenItems[0].Reason, fallbackReason)
+	}
+}
