@@ -43,6 +43,8 @@ func formatUnifiedDiff(pairs []diffPair, maxLines int) string {
 func formatDiffPair(p diffPair, appendLine func(string) bool) bool {
 	a := splitLines(p.actual)
 	b := splitLines(p.want)
+	aHasNL := strings.HasSuffix(p.actual, "\n")
+	bHasNL := strings.HasSuffix(p.want, "\n")
 	prefix := 0
 	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
 		prefix++
@@ -50,6 +52,13 @@ func formatDiffPair(p diffPair, appendLine func(string) bool) bool {
 	suffix := 0
 	for suffix < len(a)-prefix && suffix < len(b)-prefix && a[len(a)-1-suffix] == b[len(b)-1-suffix] {
 		suffix++
+	}
+	if prefix == len(a) && prefix == len(b) && aHasNL != bHasNL {
+		if len(a) == 0 {
+			return formatEmptyNewlineDiff(p.name, aHasNL, appendLine)
+		}
+		prefix = len(a) - 1
+		suffix = 0
 	}
 	ctxStart := max(0, prefix-1)
 	aEnd := len(a) - suffix
@@ -69,18 +78,41 @@ func formatDiffPair(p diffPair, appendLine func(string) bool) bool {
 			return false
 		}
 	}
-	for i := prefix; i < aEnd; i++ {
-		if !appendLine("-" + a[i]) {
-			return false
-		}
+	if !emitDiffLines("-", a[prefix:aEnd], aEnd == len(a) && len(a) > 0 && !aHasNL && aEnd > prefix, appendLine) {
+		return false
 	}
-	for i := prefix; i < bEnd; i++ {
-		if !appendLine("+" + b[i]) {
-			return false
-		}
+	if !emitDiffLines("+", b[prefix:bEnd], bEnd == len(b) && len(b) > 0 && !bHasNL && bEnd > prefix, appendLine) {
+		return false
 	}
 	for i := aEnd; i < aEnd+ctxEnd; i++ {
 		if !appendLine(" " + a[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func emitDiffLines(marker string, lines []string, noNewline bool, appendLine func(string) bool) bool {
+	for _, line := range lines {
+		if !appendLine(marker + line) {
+			return false
+		}
+	}
+	if noNewline {
+		return appendLine(`\ No newline at end of file`)
+	}
+	return true
+}
+
+func formatEmptyNewlineDiff(name string, aHasNL bool, appendLine func(string) bool) bool {
+	header := "@@ -0,0 +1,1 @@"
+	change := "+"
+	if aHasNL {
+		header = "@@ -1,1 +0,0 @@"
+		change = "-"
+	}
+	for _, line := range []string{"--- a/" + name, "+++ b/" + name, header, change} {
+		if !appendLine(line) {
 			return false
 		}
 	}

@@ -599,11 +599,9 @@ func readModulePath(repoRoot string) string {
 	modPath := ""
 	for line := range strings.SplitSeq(string(data), "\n") {
 		trimmed := strings.TrimSpace(line)
-		if rest, ok := strings.CutPrefix(trimmed, "module "); ok {
-			fields := strings.Fields(rest)
-			if len(fields) > 0 {
-				modPath = strings.Trim(fields[0], `"`)
-			}
+		fields := strings.Fields(trimmed)
+		if len(fields) >= 2 && fields[0] == "module" {
+			modPath = strings.Trim(fields[1], `"`)
 			break
 		}
 	}

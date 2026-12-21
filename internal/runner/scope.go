@@ -52,12 +52,12 @@ func ValidatePatterns(patterns []string) error {
 }
 
 // ValidateGOFLAGS rejects GOFLAGS entries (from env or go env) that would narrow, redirect, or alter full claim runs.
-func ValidateGOFLAGS() error {
+func ValidateGOFLAGS(ctx context.Context, repoRoot string) error {
 	raw := strings.TrimSpace(os.Getenv("GOFLAGS"))
 	if raw == "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cmdCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		out, err := runGoCmd(ctx, "", []string{"env", "GOFLAGS"})
+		out, err := runGoCmd(cmdCtx, repoRoot, []string{"env", "GOFLAGS"})
 		if err != nil {
 			return fmt.Errorf("read GOFLAGS via go env: %w", err)
 		}

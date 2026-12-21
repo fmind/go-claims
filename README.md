@@ -4,15 +4,15 @@
 
 Turn Go acceptance tests into living specifications that never go stale.
 
-Written specs, PRDs, and behavior docs drift the moment code changes. Soon nobody knows which promised behaviors still work, which are still planned, and which silently broke.
+Written specs, PRDs, and behavior docs drift the moment code changes. Soon nobody knows which promised behaviors still work, which are planned, and which silently broke.
 
-`go-claims` makes your Go black-box acceptance tests the source of truth. Write normal tests describing what your system promises, and `go-claims` renders readable Markdown and structured JSON committed right alongside your code, for both humans and coding agents.
+`go-claims` turns your Go black-box acceptance tests into readable Markdown and structured JSON committed alongside your code, for both humans and coding agents.
 
-- **Spec-first without drift:** Mark planned behaviors as `todo`; tests stay green while failing and fail loudly the moment they pass.
-- **Safe to commit:** Secrets, local paths, and unsafe Unicode are scrubbed before reports are written, and output stays byte-identical across runs.
-- **Standard Go, zero bloat:** Library and CLI use only the Go 1.27 standard library, with no `TestMain` hook or external runtime dependencies.
+- **Spec-first without drift:** Planned `todo` specs stay green while failing and fail loudly once they pass.
+- **Safe to commit:** Secrets, local paths, and unsafe Unicode are scrubbed eagerly into byte-identical output.
+- **Standard Go, zero bloat:** Library and CLI use only the Go 1.27 standard library with no `TestMain` hook.
 
-`go-claims` documents itself: browse the generated [claims/README.md](claims/README.md) and hand-written [claims/CONTEXT.md](claims/CONTEXT.md) for a live example.
+`go-claims` documents itself: browse [claims/README.md](claims/README.md) and [claims/CONTEXT.md](claims/CONTEXT.md) for a live example.
 
 ## Quick Start
 
@@ -72,17 +72,13 @@ func TestAdminAssignsRole(t *testing.T) {
 }
 ```
 
-Generate the living specs, verify zero drift in CI, or preview a single claim without touching disk:
+Generate the living specs, verify zero drift in CI, or preview one claim without writing files:
 
 ```bash
 go tool go-claims generate ./...
 go tool go-claims check ./...
 go tool go-claims preview -run TestAdminAssignsRole ./...
-```
-
-You can also run the CLI without adding a tool dependency:
-
-```bash
+# Or run without adding a tool dependency:
 go run github.com/fmind/go-claims/cmd/go-claims check ./...
 ```
 
@@ -129,13 +125,20 @@ Metadata:
 - Tags: `auth` `security`
 ```
 
-It also generates a repository index at `claims/README.md` (totals, module table, open items, and tag breakdown) and machine-readable JSON under `claims/json/` matching the embedded Draft 2020-12 JSON Schema v1 shared with `pytest-claims`.
+It also writes a repository index at `claims/README.md` and JSON reports under `claims/json/` matching the embedded Draft 2020-12 JSON Schema v1.
 
 ## How It Works
 
-1. **Declare contracts in tests:** Put high-value behavioral specs in `claim_<domain>_test.go` using `package <pkg>_test`, while keeping fast unit tests as ordinary `func TestX(t *testing.T)`.
-2. **Generate clean reports:** Run `go tool go-claims generate ./...` to collect events across packages into deterministic Markdown and JSON under `claims/`.
-3. **Verify in CI:** Run `go tool go-claims check ./...` so pull requests fail if committed reports drift from test behavior.
+```mermaid
+flowchart LR
+  Tests["Acceptance tests"] --> Run["go test -json"]
+  Run --> CLI["go-claims"]
+  CLI --> Specs["claims/ Markdown & JSON"]
+```
+
+1. **Write acceptance specs:** Put behavioral tests in `claim_<domain>_test.go` and leave fast unit tests plain.
+2. **Generate living specs:** Run `go tool go-claims generate ./...` to scrub sensitive data and write deterministic Markdown and JSON under `claims/`.
+3. **Catch drift in CI:** Run `go tool go-claims check ./...` so pull requests fail if committed specs fall behind the code.
 
 ### Spec-First Workflow
 
@@ -152,9 +155,9 @@ modAuth.Test(t, claims.Spec{
 })
 ```
 
-While the assertions fail, the suite stays green and lists the item under **Open Items** in `claims/README.md`. The moment the feature starts passing, the test fails loudly so you remove `claims.Todo` instead of leaving stale status behind.
+While the assertions fail, the suite stays green and lists the item under **Open Items** in `claims/README.md`. The moment the feature passes, the test fails loudly so you remove `claims.Todo`.
 
-For background decisions, assumptions, and non-goals that tests do not express, write a hand-maintained `claims/CONTEXT.md`. `go-claims` links to it from `claims/README.md` and preserves it across regeneration.
+Put background decisions, assumptions, and non-goals in hand-written `claims/CONTEXT.md`. `go-claims` links to it from `claims/README.md` and preserves it across runs.
 
 ## CLI Reference
 
@@ -166,36 +169,44 @@ For background decisions, assumptions, and non-goals that tests do not express, 
 | `schema`   | Print the embedded Draft 2020-12 JSON Schema v1                         |
 | `version`  | Print the `go-claims` version from Go build info                        |
 
-Common flags: `-dir` (default `claims`), `-root` (default cwd), `-source-lines`, `-race`, and `-stdin`. `generate` and `check` add `-formats` (default `json,markdown`) and `-draft` (allow zero claims or all-todo/all-skipped suites). `preview` adds `-run`. Pass extra `go test` flags after `--`.
+- **Shared flags:** `-dir` (default `claims`), `-root` (default cwd), `-source-lines`, `-race`, and `-stdin`.
+- **Command-specific flags:** `-formats` (default `json,markdown`) and `-draft` on `generate` and `check`; `-run` on `preview`.
+- **Extra `go test` flags:** Pass build or test flags after `--`.
 
 ### Single-Pass CI and Build Tags
 
-Pipe a single full-suite `go test -json -count=1` run into `check -stdin` to avoid running slow suites twice in CI:
+Pipe a full `go test -json -count=1` run into `check -stdin` to avoid running slow suites twice in CI:
 
 ```bash
 go test -json -race -count=1 ./... > test.jsonl
 go tool go-claims check -stdin < test.jsonl
 ```
 
-Because `-stdin` does not run `go list` or `go test -list`, make sure `test.jsonl` comes from a complete suite run rather than a filtered subset.
+Because `-stdin` skips `go list` scope checks, always pass a complete suite stream rather than a filtered subset.
 
-For build-tagged acceptance tests, pass `-tags` after `--`:
+Pass build tags after `--`; `go-claims` forwards `-tags`, `-mod`, and `-overlay` to its scope checks automatically:
 
 ```bash
 go tool go-claims generate ./... -- -tags=acceptance
 go tool go-claims check ./... -- -tags=acceptance
 ```
 
-`go-claims` automatically forwards `-tags`, `-mod`, and `-overlay` to its scope checks.
-
 ## Good to Know
 
-- **Use `c.*` inside `claims.Test`:** Call `c.Fatal`, `c.Error`, `c.Skip`, `c.Parallel`, `c.Cleanup`, and `c.TempDir` on `*claims.C` instead of the outer `t.*` so `claims.Todo` isolation and `<tmp>/` path scrubbing work.
-- **Keep claim files separate:** Claim tests must live in `claim_<domain>_test.go` (defaulting the module slug to `<domain>`). The slugs `context`, `index`, and `readme` are reserved.
-- **Record JSON-safe values:** `c.Record` and `claims.Params` accept scalars, slices, and string-keyed maps; pass `string(b)` or `claims.Mask(b)` for raw `[]byte`.
-- **Fail-closed safety:** Writes stay confined inside the repository root, refusing symlinks, unowned overwrites, tampered indexes, and partial or errored runs. Secrets (via `claims.Mask`, sensitive keys, or DSNs), host paths, and HTML comments are scrubbed before leaving the test process.
-- **No filtering before `--`:** Full runs reject flags before `--`, `-count` values other than `1`, `-args`, and narrowing `-test.*` flags (`-test.run`, `-test.short`, `-test.skip`, `-test.failfast`).
-- **Right-sized scope:** Keep fast unit tests plain, and skip `go-claims` if you need browser screenshots, video recordings, timing histograms, trend dashboards, or Go older than 1.27.
+- **Use `c.*` inside `claims.Test`:** Call methods on `*claims.C` instead of outer `t.*` so `claims.Todo` isolation and `<tmp>/` scrubbing work.
+- **Keep claim files separate:** Put specs in `claim_<domain>_test.go` and avoid the reserved slugs `context`, `index`, and `readme`.
+- **Record JSON-safe values:** Pass scalars, slices, and string-keyed maps, converting raw `[]byte` with `string(b)` or `claims.Mask(b)`.
+- **Fail-closed safety:** Writes stay confined to the repo root while secrets, host paths, and HTML comments are scrubbed before emission.
+- **No filtering before `--`:** Full runs reject flags before `--`, `-count` values other than `1`, `-args`, and narrowing `-test.*` flags.
+- **Right-sized scope:** Skip `go-claims` for browser screenshots, videos, timing histograms, trend dashboards, or Go older than 1.27.
+
+### Agent Skill
+
+Coding agents can install the bundled [skills/go-claims/SKILL.md](skills/go-claims/SKILL.md) skill directly:
+
+```bash
+npx skills add fmind/go-claims
+```
 
 ## Development
 

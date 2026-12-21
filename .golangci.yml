@@ -29,11 +29,14 @@ linters:
     - bodyclose
     - canonicalheader
     - containedctx
+    - contextcheck
     - copyloopvar
+    - depguard
     - durationcheck
     - errchkjson
     - errname
     - errorlint
+    - exhaustive
     - exptostd
     - fatcontext
     - forbidigo
@@ -102,6 +105,18 @@ linters:
       check-blank: false
     errorlint:
       errorf: true
+    depguard:
+      rules:
+        runtime:
+          files:
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/fmind/go-claims
+    exhaustive:
+      default-signifies-exhaustive: true
+      ignore-types:
+        - ^reflect\.Kind$
     gocognit:
       min-complexity: 30
     nolintlint:

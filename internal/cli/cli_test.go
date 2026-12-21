@@ -220,3 +220,26 @@ func TestCLIStdinGenerateCheckPreviewAndFormats(t *testing.T) {
 		t.Fatalf("check -stdin (fail) code=%d err=%q (expected TestBoom)", code, errBuf.String())
 	}
 }
+
+func TestCLIRejectsEmptyFormats(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"generate", "-formats", ""},
+		{"generate", "-formats", ",,,"},
+		{"check", "-formats", " , "},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			fullArgs := append(args, "-root", t.TempDir(), "-stdin")
+			code := cli.Run(t.Context(), fullArgs, strings.NewReader(""), &out, &errBuf)
+			if code != 2 {
+				t.Errorf("cli.Run(%v) code = %d, want 2 (stderr: %q)", args, code, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), "-formats") {
+				t.Errorf("cli.Run(%v) stderr = %q, want mention of -formats", args, errBuf.String())
+			}
+		})
+	}
+}

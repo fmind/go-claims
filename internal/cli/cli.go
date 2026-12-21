@@ -122,11 +122,10 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 
 	var fmts []claims.Format
 	if mode != "preview" {
-		for part := range strings.SplitSeq(formatsRaw, ",") {
-			p := strings.TrimSpace(part)
-			if p != "" {
-				fmts = append(fmts, claims.Format(p))
-			}
+		fmts = parseFormatsFlag(formatsRaw)
+		if len(fmts) == 0 {
+			_, _ = fmt.Fprintf(stderr, "go-claims %s: -formats must specify at least one format (json, markdown)\n", mode)
+			return exitUsage
 		}
 	}
 
@@ -192,6 +191,16 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	default:
 		return exitUsage
 	}
+}
+
+func parseFormatsFlag(raw string) []claims.Format {
+	var fmts []claims.Format
+	for part := range strings.SplitSeq(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			fmts = append(fmts, claims.Format(p))
+		}
+	}
+	return fmts
 }
 
 func splitDashDash(args []string) ([]string, []string) {

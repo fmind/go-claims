@@ -17,6 +17,9 @@ task.run_auto_install = false
 [tool_config]
 locked = true
 
+[vars]
+govulncheck_version = "v1.11.0"
+
 [env]
 GOTOOLCHAIN = "local"
 
@@ -47,11 +50,14 @@ alias = "c"
 description = "Run all offline static checks"
 output = "summary"
 run = [
+  "golangci-lint config verify",
   "golangci-lint fmt --diff",
   "golangci-lint run ./...",
   "go mod tidy -diff",
   "go mod verify",
   "mise lock --check",
+  "mise tasks validate",
+  "lefthook validate",
   "dprint check",
   "arbitre --strict-exit",
   "betterleaks config check --config .betterleaks.toml",
@@ -83,12 +89,16 @@ run = ["go mod download", "lefthook install"]
 
 [tasks.test]
 alias = "t"
-description = "Run offline tests and verify claims/ drift"
+description = "Run offline tests and verify claims/ drift in one pass"
 env.TZ = "UTC"
-run = [
-  "gotestsum --format pkgname --format-hide-empty-pkg -- -race -count=1 -shuffle=on ./...",
-  "go run ./cmd/go-claims check -race ./...",
-]
+shell = "sh -c"
+run = '''
+set -eu
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+gotestsum --jsonfile "$tmp" --format pkgname --format-hide-empty-pkg -- -race -count=1 -shuffle=on ./...
+go run ./cmd/go-claims check -stdin < "$tmp"
+'''
 
 [tasks.upgrade]
 alias = "u"
@@ -97,7 +107,7 @@ run = ["go get -u ./...", "go mod tidy"]
 
 [tasks.vuln]
 description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
-run = "go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./..."
+run = "go run golang.org/x/vuln/cmd/govulncheck@{{vars.govulncheck_version}} ./..."
 
 [tasks.watch]
 alias = "w"

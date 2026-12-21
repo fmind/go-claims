@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -468,4 +469,42 @@ func TestFormatTransitionPruningAndDiffTruncation(t *testing.T) {
 			t.Fatalf("expected truncation marker in unified diff:\n%s", unified)
 		}
 	})
+}
+
+func TestCheckClaimsDirTrailingNewlineDriftShowsUnifiedDiff(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	indexJSON := `{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"formats":["json","markdown"],"modules":[{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"json":"json/alpha.json","markdown":"alpha.md","slug":"alpha","title":"Alpha"}],"open_items":[],"schema_version":1,"tags":[]}` + "\n"
+	files := map[string]string{
+		"README.md":       "# Claims\n",
+		"alpha.md":        "# Alpha\n",
+		"json/index.json": indexJSON,
+		"json/alpha.json": "{\"schema_version\":1,\"slug\":\"alpha\"}\n",
+	}
+	if err := storage.WriteClaimsDir(repo, "claims", files); err != nil {
+		t.Fatalf("WriteClaimsDir error: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "claims", "alpha.md"), []byte("# Alpha"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	diffs, unified, err := storage.CheckClaimsDir(repo, "claims", files)
+	if err != nil {
+		t.Fatalf("CheckClaimsDir error: %v", err)
+	}
+	if !slices.Contains(diffs, "outdated: alpha.md") {
+		t.Fatalf("diffs = %v, want outdated: alpha.md", diffs)
+	}
+	for _, want := range []string{
+		"--- a/alpha.md",
+		"+++ b/alpha.md",
+		"-# Alpha",
+		"+# Alpha",
+		`\ No newline at end of file`,
+	} {
+		if !strings.Contains(unified, want) {
+			t.Errorf("unified diff missing %q:\n%s", want, unified)
+		}
+	}
 }

@@ -2,8 +2,10 @@ package render_test
 
 import (
 	"encoding/json/v2"
+	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -392,4 +394,57 @@ func FuzzFormatCodeSpan(f *testing.F) {
 			t.Fatalf("invalid code span %q for %q", out, text)
 		}
 	})
+}
+
+func TestRenderTableAlignsUTF8RuneWidths(t *testing.T) {
+	t.Parallel()
+
+	report := model.ModuleReport{
+		SchemaVersion: model.SchemaVersion,
+		Slug:          "utf8",
+		Title:         "UTF-8",
+		Counts:        model.StatusCounts{Total: 2, Implemented: 2},
+		Claims: []model.ClaimRecord{
+			{
+				ID:             "UTF-1",
+				IDExplicit:     true,
+				Title:          "Café €10 → OK",
+				DeclaredStatus: model.DeclaredImplemented,
+				Status:         model.StatusImplemented,
+				Source:         &model.SourceLocation{Path: "claim_utf8_test.go"},
+				Cases:          []model.CaseRecord{{Status: model.StatusImplemented}},
+			},
+			{
+				ID:             "UTF-2",
+				IDExplicit:     true,
+				Title:          "Plain ASCII row",
+				DeclaredStatus: model.DeclaredImplemented,
+				Status:         model.StatusImplemented,
+				Source:         &model.SourceLocation{Path: "claim_utf8_test.go"},
+				Cases:          []model.CaseRecord{{Status: model.StatusImplemented}},
+			},
+		},
+	}
+
+	md := render.RenderModuleMarkdown(report, t.TempDir(), filepath.Join(t.TempDir(), "claims"))
+	_, overview, ok := strings.Cut(md, "## Overview\n\n")
+	if !ok {
+		t.Fatalf("missing Overview section:\n%s", md)
+	}
+	var rows []string
+	for line := range strings.SplitSeq(overview, "\n") {
+		if !strings.HasPrefix(line, "| ") {
+			break
+		}
+		rows = append(rows, line)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("got %d overview table rows, want 4:\n%s", len(rows), overview)
+	}
+	wantWidth := utf8.RuneCountInString(rows[0])
+	for i, row := range rows {
+		if got := utf8.RuneCountInString(row); got != wantWidth {
+			t.Errorf("row %d rune width = %d, want %d:\n%s\nfull table:\n%s", i, got, wantWidth, row, strings.Join(rows, "\n"))
+		}
+	}
 }

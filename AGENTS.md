@@ -10,7 +10,7 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 
 - **Keep the core small**: Public API lives in the root package, cohesive internals live under `internal/`, and `cmd/go-claims/` stays thin.
 - **Zero external runtime dependencies**: Runtime packages use only the Go standard library (`CGO_ENABLED=0`); keep third-party packages test-only.
-- **Keep outputs deterministic and compatible**: Omit transient metadata so reports stay byte-identical across runs, matching the embedded `pytest-claims` JSON Schema.
+- **Keep outputs deterministic and compatible**: Omit transient metadata so reports stay byte-identical across runs, matching the embedded Draft 2020-12 JSON Schema v1.
 
 ### Privacy, safety, and lifecycle
 
@@ -41,7 +41,8 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 
 - **Root package & `cmd/go-claims/`**: Public library API and thin CLI frontend.
 - **`internal/`**: Cohesive internals for schema modeling, sanitization, rendering, confined storage, test running, and CLI wiring.
-- **`schemas/`**: Embedded JSON Schema shared with `pytest-claims`.
+- **`schemas/`**: Embedded Draft 2020-12 JSON Schema v1.
+- **`skills/go-claims/SKILL.md`**: Bundled agent skill published for external users.
 - **`claim_*_test.go` & `claims/`**: Dogfood black-box specs and committed living specifications (`claims/CONTEXT.md` is hand-written).
 - **`testdata/`**: Fixture modules exercised offline by the acceptance suite.
 - **Config & docs**: `go.mod`, `.golangci.yml`, and `mise.toml` own pins and tasks; [README.md](README.md) owns usage, and community defaults inherit from `fmind/.github`.

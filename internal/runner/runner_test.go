@@ -304,6 +304,7 @@ func TestValidatePatterns(t *testing.T) {
 }
 
 func TestValidateGOFLAGS(t *testing.T) {
+	repoDir := t.TempDir()
 	for _, bad := range []string{
 		"-short",
 		"-count=2",
@@ -320,24 +321,30 @@ func TestValidateGOFLAGS(t *testing.T) {
 		"not-a-flag",
 	} {
 		t.Setenv("GOFLAGS", bad)
-		if err := runner.ValidateGOFLAGS(); err == nil {
+		if err := runner.ValidateGOFLAGS(t.Context(), repoDir); err == nil {
 			t.Fatalf("ValidateGOFLAGS(%q) expected error", bad)
 		}
 	}
 	t.Setenv("GOFLAGS", "-race -count=1")
-	if err := runner.ValidateGOFLAGS(); err != nil {
+	if err := runner.ValidateGOFLAGS(t.Context(), repoDir); err != nil {
 		t.Fatalf("ValidateGOFLAGS(-race -count=1) unexpected error: %v", err)
 	}
 
 	// GOFLAGS persisted in GOENV (as created by `go env -w`) must also be validated.
-	goEnvFile := filepath.Join(t.TempDir(), "go.env")
+	goEnvFile := filepath.Join(repoDir, "go.env")
 	if err := os.WriteFile(goEnvFile, []byte("GOFLAGS=-short\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GOENV", goEnvFile)
 	t.Setenv("GOFLAGS", "")
-	if err := runner.ValidateGOFLAGS(); err == nil {
+	if err := runner.ValidateGOFLAGS(t.Context(), repoDir); err == nil {
 		t.Fatal("ValidateGOFLAGS() failed to reject disallowed GOFLAGS from GOENV")
+	}
+
+	t.Setenv("GOENV", filepath.Join(repoDir, "empty.env"))
+	t.Setenv("GOFLAGS", "")
+	if err := runner.ValidateGOFLAGS(t.Context(), filepath.Join(repoDir, "nonexistent")); err == nil {
+		t.Fatal("ValidateGOFLAGS() ignored nonexistent repoRoot when running go env GOFLAGS")
 	}
 }
 

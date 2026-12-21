@@ -269,6 +269,54 @@ func TestSub(t *testing.T) {
 	}
 }
 
+func TestTrimpathTabModuleDirectiveResolvesRelativeSource(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"pkg/sub/sub_test.go": `package sub_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "sub", Title: "Sub", Description: "Sub package."}
+
+func TestSub(t *testing.T) {
+	t.Chdir("../..")
+	claims.Test(t, claims.Spec{Module: mod, ID: "SUB-TAB", Title: "Tab module directive works"}, func(c *claims.C) {
+		c.Record("ok", true)
+	})
+}
+`,
+	})
+	goModPath := filepath.Join(repo, "go.mod")
+	data, err := os.ReadFile(goModPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := strings.Replace(string(data), "module ", "module\t", 1)
+	if replaced == string(data) {
+		t.Fatal("expected module directive in temp go.mod")
+	}
+	if err := os.WriteFile(goModPath, []byte(replaced), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-json", "-count=1", "-trimpath", "./...")
+	cmd.Dir = repo
+	cmd.Env = cleanGoEnv(t)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go test -trimpath failed: %v\nstdout: %s\nstderr: %s", err, outBuf.String(), errBuf.String())
+	}
+	if !strings.Contains(outBuf.String(), `\"path\":\"pkg/sub/sub_test.go\"`) {
+		t.Fatalf("expected repo-relative source path pkg/sub/sub_test.go under -trimpath with tab module directive:\n%s", outBuf.String())
+	}
+}
+
 func TestLargeIntegerRendersWithoutScientificNotation(t *testing.T) {
 	t.Parallel()
 

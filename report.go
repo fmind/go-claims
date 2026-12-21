@@ -193,7 +193,7 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 		return "", "", nil, Result{}, err
 	}
 	if opts.Stdin == nil {
-		if err := runner.ValidateGOFLAGS(); err != nil {
+		if err := runner.ValidateGOFLAGS(ctx, opts.Root); err != nil {
 			return "", "", nil, Result{}, err
 		}
 	}

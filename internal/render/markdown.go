@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/sanitize"
@@ -23,15 +24,15 @@ func formatStatus(status model.ClaimStatus) string {
 func renderTable(headers []string, rows [][]string, rightAlign map[int]bool) []string {
 	widths := make([]int, len(headers))
 	for i, h := range headers {
-		widths[i] = max(3, len(h))
+		widths[i] = max(3, utf8.RuneCountInString(h))
 		for _, r := range rows {
-			widths[i] = max(widths[i], len(r[i]))
+			widths[i] = max(widths[i], utf8.RuneCountInString(r[i]))
 		}
 	}
 	formatRow := func(cells []string, padRight bool) string {
 		parts := make([]string, len(cells))
 		for i, c := range cells {
-			pad := max(widths[i]-len(c), 0)
+			pad := max(widths[i]-utf8.RuneCountInString(c), 0)
 			if padRight && rightAlign[i] {
 				parts[i] = strings.Repeat(" ", pad) + c
 			} else {
