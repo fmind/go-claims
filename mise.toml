@@ -3,17 +3,17 @@
 # Shared repo-core baseline: skills/mise/templates/repo-core.toml.
 
 # Fail early on a mise older than the one CI pins (keep equal to the workflow `version:`).
-min_version = "2026.12.11"
+min_version = "2026.12.12"
 
 [settings]
 lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
+locked_require_checksum = true
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
 task.quiet = true
 task.run_auto_install = false
 
-# Uncomment after running `mise lock` to enforce locked installs locally and in CI.
 [tool_config]
 locked = true
 
@@ -21,7 +21,6 @@ locked = true
 GOTOOLCHAIN = "local"
 
 [tools]
-# Scaffold selectors: replace with exact baseline pins before locking and installation.
 arbitre = "3.0.0"
 betterleaks = "2.0.3"
 dprint = "0.67.1"
@@ -29,11 +28,12 @@ go = "1.27.5"
 golangci-lint = "2.16.0"
 gotestsum = "1.13.0"
 lefthook = "2.3.3"
+# Used implicitly by arbitre (check) to lint workflow run: scripts.
 shellcheck = "0.12.0"
 
 [tasks.all]
 alias = "a"
-description = "Run static checks, offline tests, and build"
+description = "Run check, test, and build"
 run = [{ task = "check" }, { task = "test" }, { task = "build" }]
 
 [tasks.build]
@@ -49,7 +49,6 @@ output = "summary"
 run = [
   "golangci-lint fmt --diff",
   "golangci-lint run ./...",
-  "go vet ./...",
   "go mod tidy -diff",
   "go mod verify",
   "mise lock --check",
@@ -59,9 +58,10 @@ run = [
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
 ]
 
-[tasks."check:vuln"]
-description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
-run = "go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./..."
+[tasks.claims]
+description = "Regenerate dogfood living specifications under claims/"
+env.TZ = "UTC"
+run = "go run ./cmd/go-claims generate -race ./..."
 
 [tasks.clean]
 alias = "n"
@@ -83,16 +83,24 @@ run = ["go mod download", "lefthook install"]
 
 [tasks.test]
 alias = "t"
-description = "Run the offline test suite with the race detector"
+description = "Run offline tests and verify claims/ drift"
 env.TZ = "UTC"
-run = "gotestsum --format pkgname -- -race -count=1 -shuffle=on ./..."
+run = [
+  "gotestsum --format pkgname --format-hide-empty-pkg -- -race -count=1 -shuffle=on ./...",
+  "go run ./cmd/go-claims check -race ./...",
+]
 
 [tasks.upgrade]
 alias = "u"
 description = "Upgrade Go dependencies within compatible majors and tidy go.mod"
 run = ["go get -u ./...", "go mod tidy"]
 
+[tasks.vuln]
+description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
+run = "go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./..."
+
 [tasks.watch]
 alias = "w"
 description = "Re-run the test suite on file changes"
-run = "gotestsum --watch --format pkgname -- -race ./..."
+env.TZ = "UTC"
+run = "gotestsum --watch --format pkgname --format-hide-empty-pkg -- -race ./..."

@@ -1,0 +1,365 @@
+// Package runner executes go test -json, extracts claim attributes, and enforces full-run safety.
+package runner
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"maps"
+	"os/exec"
+	"slices"
+	"strings"
+
+	"github.com/fmind/go-claims/internal/model"
+	"github.com/fmind/go-claims/internal/sanitize"
+)
+
+const (
+	// ModulePath identifies the library import path for full-module coverage checks.
+	ModulePath      = "github.com/fmind/go-claims"
+	maxLineBytes    = 4 << 20 // 4 MiB per NDJSON event line
+	maxStderrBytes  = 64 << 10
+	maxGoListOutput = 8 << 20
+)
+
+// TestEvent matches Go's cmd/test2json TestEvent struct including Go 1.25+ Attr fields.
+type TestEvent struct {
+	Action      string `json:"Action"`
+	ImportPath  string `json:"ImportPath"`
+	Package     string `json:"Package"`
+	Test        string `json:"Test"`
+	Output      string `json:"Output"`
+	OutputType  string `json:"OutputType"`
+	FailedBuild string `json:"FailedBuild"`
+	Key         string `json:"Key"`
+	Value       string `json:"Value"`
+}
+
+// StreamResult holds parsed claim events and execution health signals from go test -json.
+type StreamResult struct {
+	Events             []model.WireEvent
+	PackagesStarted    []string
+	PackagesPassed     []string
+	PackagesFailed     []string
+	PackagesSkipped    []string
+	IncompletePackages []string
+	ExecutedTopTests   map[string]map[string]struct{}
+	FailedTests        []string
+	FailureSummary     string
+	HasFailure         bool
+	HasBuildFailure    bool
+}
+
+type testKey struct {
+	pkg  string
+	test string
+}
+
+type indexedWireEvent struct {
+	pkg  string
+	test string
+	ev   model.WireEvent
+}
+
+type streamParser struct {
+	scrubber           *sanitize.PathScrubber
+	started            map[string]struct{}
+	finished           map[string]string
+	execTop            map[string]map[string]struct{}
+	events             []indexedWireEvent
+	firstErr           map[testKey]string
+	testFailed         map[testKey]bool
+	failedTestSet      map[string]struct{}
+	buildOutputSummary string
+	failureSummary     string
+	hasFailure         bool
+	hasBuildFailure    bool
+}
+
+func newStreamParser(repoRoot string) *streamParser {
+	return &streamParser{
+		scrubber:      sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: repoRoot}),
+		started:       make(map[string]struct{}),
+		finished:      make(map[string]string),
+		execTop:       make(map[string]map[string]struct{}),
+		firstErr:      make(map[testKey]string),
+		testFailed:    make(map[testKey]bool),
+		failedTestSet: make(map[string]struct{}),
+	}
+}
+
+func (p *streamParser) handleEvent(te TestEvent) error {
+	if te.FailedBuild != "" {
+		p.recordFailedBuild(te)
+		return nil
+	}
+	switch te.Action {
+	case "build-output":
+		p.recordBuildOutput(te.Output)
+	case "build-fail":
+		p.hasBuildFailure = true
+		p.hasFailure = true
+		if p.failureSummary == "" && p.buildOutputSummary != "" {
+			p.failureSummary = p.buildOutputSummary
+		}
+	case "start":
+		if te.Package != "" {
+			p.started[te.Package] = struct{}{}
+		}
+	case "run":
+		p.recordRun(te)
+	case "attr":
+		return p.recordAttr(te)
+	case "output":
+		p.recordOutput(te)
+	case "fail":
+		p.recordFail(te)
+	case "pass", "skip":
+		if te.Test == "" && te.Package != "" {
+			p.finished[te.Package] = te.Action
+		}
+	}
+	return nil
+}
+
+func (p *streamParser) recordFailedBuild(te TestEvent) {
+	p.hasBuildFailure = true
+	p.hasFailure = true
+	if te.Package != "" {
+		p.finished[te.Package] = "fail"
+	}
+	if p.failureSummary != "" {
+		return
+	}
+	if p.buildOutputSummary != "" {
+		p.failureSummary = p.buildOutputSummary
+		return
+	}
+	p.failureSummary = sanitize.SanitizeSingleLine("build failed: "+te.FailedBuild, p.scrubber, sanitize.MaxStringLen, nil)
+}
+
+func (p *streamParser) recordBuildOutput(output string) {
+	if p.buildOutputSummary != "" {
+		return
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "# ") {
+			continue
+		}
+		p.buildOutputSummary = sanitize.SanitizeSingleLine(trimmed, p.scrubber, sanitize.MaxStringLen, nil)
+		return
+	}
+}
+
+func (p *streamParser) recordRun(te TestEvent) {
+	if te.Package == "" || te.Test == "" || strings.Contains(te.Test, "/") {
+		return
+	}
+	if p.execTop[te.Package] == nil {
+		p.execTop[te.Package] = make(map[string]struct{})
+	}
+	p.execTop[te.Package][te.Test] = struct{}{}
+}
+
+func (p *streamParser) recordAttr(te TestEvent) error {
+	if te.Key != model.AttrName {
+		return nil
+	}
+	var ev model.WireEvent
+	if err := json.Unmarshal([]byte(te.Value), &ev); err != nil {
+		return fmt.Errorf("decode %s attribute on %s.%s: %w", model.AttrName, te.Package, te.Test, err)
+	}
+	p.events = append(p.events, indexedWireEvent{pkg: te.Package, test: te.Test, ev: ev})
+	return nil
+}
+
+func (p *streamParser) recordOutput(te TestEvent) {
+	if te.Test == "" || te.OutputType != "error" {
+		return
+	}
+	trimmed := strings.TrimSpace(te.Output)
+	if trimmed == "" {
+		return
+	}
+	tk := testKey{pkg: te.Package, test: te.Test}
+	if _, exists := p.firstErr[tk]; !exists {
+		p.firstErr[tk] = trimmed
+	}
+	if p.failureSummary == "" {
+		p.failureSummary = sanitize.SanitizeSingleLine(trimmed, p.scrubber, sanitize.MaxStringLen, nil)
+	}
+}
+
+func (p *streamParser) recordFail(te TestEvent) {
+	p.hasFailure = true
+	if te.Test == "" {
+		if te.Package != "" {
+			p.finished[te.Package] = "fail"
+		}
+		return
+	}
+	p.testFailed[testKey{pkg: te.Package, test: te.Test}] = true
+	label := te.Test
+	if te.Package != "" {
+		label = te.Package + "." + te.Test
+	}
+	p.failedTestSet[label] = struct{}{}
+}
+
+func (p *streamParser) result() StreamResult {
+	outEvents := make([]model.WireEvent, len(p.events))
+	for i, ie := range p.events {
+		ev := ie.ev
+		tk := testKey{pkg: ie.pkg, test: ie.test}
+		if p.testFailed[tk] && ev.Status != model.StatusBroken {
+			ev.Status = model.StatusBroken
+			p.applyFailureReason(&ev, tk)
+		}
+		outEvents[i] = ev
+	}
+
+	var passed, failed, skipped, incomplete []string
+	for _, pkg := range slices.Sorted(maps.Keys(p.finished)) {
+		switch p.finished[pkg] {
+		case "pass":
+			passed = append(passed, pkg)
+		case "fail":
+			failed = append(failed, pkg)
+		case "skip":
+			skipped = append(skipped, pkg)
+		}
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(p.started)) {
+		if _, done := p.finished[pkg]; !done {
+			incomplete = append(incomplete, pkg)
+		}
+	}
+
+	return StreamResult{
+		Events:             outEvents,
+		PackagesStarted:    slices.Sorted(maps.Keys(p.started)),
+		PackagesPassed:     passed,
+		PackagesFailed:     failed,
+		PackagesSkipped:    skipped,
+		IncompletePackages: incomplete,
+		ExecutedTopTests:   p.execTop,
+		FailedTests:        slices.Sorted(maps.Keys(p.failedTestSet)),
+		FailureSummary:     p.failureSummary,
+		HasFailure:         p.hasFailure,
+		HasBuildFailure:    p.hasBuildFailure,
+	}
+}
+
+func (p *streamParser) applyFailureReason(ev *model.WireEvent, tk testKey) {
+	if ev.Reason != nil && *ev.Reason != "" {
+		return
+	}
+	if msg, ok := p.firstErr[tk]; ok {
+		clean := sanitize.SanitizeSingleLine(msg, p.scrubber, sanitize.MaxStringLen, nil)
+		ev.Reason = &clean
+		return
+	}
+	fallback := "test failed"
+	ev.Reason = &fallback
+}
+
+// ParseStream reads a go test -json NDJSON stream and scrubs fallback errors against repoRoot.
+func ParseStream(r io.Reader, repoRoot string) (StreamResult, error) {
+	p := newStreamParser(repoRoot)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64<<10), maxLineBytes)
+
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		var te TestEvent
+		if err := json.Unmarshal(line, &te); err != nil {
+			return StreamResult{}, fmt.Errorf("decode go test JSON event: %w", err)
+		}
+		if err := p.handleEvent(te); err != nil {
+			return StreamResult{}, err
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return StreamResult{}, fmt.Errorf("read go test JSON stream: %w", err)
+	}
+	return p.result(), nil
+}
+
+// RunGoTest runs `go test -json -count=1` in repoRoot and parses the resulting stream.
+func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []string) (StreamResult, error) {
+	if len(patterns) == 0 {
+		patterns = []string{"./..."}
+	}
+	if err := ValidatePatterns(patterns); err != nil {
+		return StreamResult{}, err
+	}
+	args := make([]string, 0, 3+len(extraArgs)+len(patterns))
+	args = append(args, "test", "-json", "-count=1")
+	args = append(args, extraArgs...)
+	args = append(args, patterns...)
+
+	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices
+	cmd.Dir = repoRoot
+	var stderr boundedBuffer
+	stderr.limit = maxStderrBytes
+	cmd.Stderr = &stderr
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return StreamResult{}, fmt.Errorf("pipe go test stdout: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return StreamResult{}, fmt.Errorf("start go test: %w", err)
+	}
+
+	res, parseErr := ParseStream(stdout, repoRoot)
+	_, _ = io.Copy(io.Discard, stdout)
+	waitErr := cmd.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return res, fmt.Errorf("go test interrupted: %w", err)
+	}
+	if parseErr != nil {
+		return StreamResult{}, parseErr
+	}
+	if waitErr != nil && !res.HasFailure {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return res, fmt.Errorf("go test failed: %w: %s", waitErr, msg)
+		}
+		return res, fmt.Errorf("go test failed: %w", waitErr)
+	}
+	return res, nil
+}
+
+type boundedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	rem := b.limit - b.buf.Len()
+	if len(p) > rem {
+		b.truncated = true
+		if rem > 0 {
+			b.buf.Write(p[:rem])
+		}
+		return len(p), nil
+	}
+	if rem > 0 {
+		b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuffer) String() string {
+	return b.buf.String()
+}

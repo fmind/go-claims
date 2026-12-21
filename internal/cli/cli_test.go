@@ -1,0 +1,222 @@
+package cli_test
+
+import (
+	"bytes"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/internal/cli"
+)
+
+type epipeWriter struct{}
+
+func (epipeWriter) Write([]byte) (int, error) {
+	return 0, syscall.EPIPE
+}
+
+func TestCLISIGPIPEExitsZeroSilently(t *testing.T) {
+	t.Parallel()
+
+	t.Run("schema", func(t *testing.T) {
+		t.Parallel()
+		var errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"schema"}, nil, epipeWriter{}, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("schema EPIPE got code=%d stderr=%q, want 0 and empty", code, errBuf.String())
+		}
+	})
+
+	t.Run("preview", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/demo"}`,
+			`{"Action":"run","Package":"example.com/demo","Test":"TestOne"}`,
+			`{"Action":"attr","Package":"example.com/demo","Test":"TestOne","Key":"claims.event","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"CLI-1\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_description\":\"CLI demo.\",\"module_slug\":\"cli\",\"module_title\":\"CLI\",\"params\":{},\"qualname\":\"TestOne\",\"reason\":null,\"records\":[],\"section\":null,\"source\":{\"path\":\"claim_cli_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[\"cli\"],\"title\":\"CLI works\"}"}`,
+			`{"Action":"pass","Package":"example.com/demo","Test":"TestOne","Elapsed":0.01}`,
+			`{"Action":"pass","Package":"example.com/demo","Elapsed":0.01}`,
+		}, "\n")
+		var errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"preview", "-root", repo, "-stdin"}, strings.NewReader(stream), epipeWriter{}, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("preview EPIPE got code=%d stderr=%q, want 0 and empty", code, errBuf.String())
+		}
+	})
+}
+
+func TestCLISchemaVersionAndHelp(t *testing.T) {
+	t.Parallel()
+
+	t.Run("version", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"version"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("code = %d, want 0 (stderr: %s)", code, errBuf.String())
+		}
+		if got := strings.TrimSpace(out.String()); got != claims.Version() {
+			t.Errorf("version output = %q, want %q", got, claims.Version())
+		}
+	})
+
+	t.Run("schema", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"schema"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("code = %d, want 0 (stderr: %s)", code, errBuf.String())
+		}
+		if !strings.Contains(out.String(), `"https://json-schema.org/draft/2020-12/schema"`) {
+			t.Errorf("schema output missing Draft 2020-12 header")
+		}
+	})
+
+	t.Run("help", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"help"}, nil, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("code = %d, want 0", code)
+		}
+		if !strings.Contains(out.String(), "go-claims") {
+			t.Errorf("help output missing command name: %s", out.String())
+		}
+	})
+
+	t.Run("unknown command returns exit code 2", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"bogus"}, nil, &out, &errBuf)
+		if code != 2 {
+			t.Errorf("code = %d, want 2", code)
+		}
+	})
+
+	t.Run("run flag rejected on generate", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"generate", "-run", "TestFoo"}, nil, &out, &errBuf)
+		if code != 2 {
+			t.Errorf("code = %d, want 2 (stderr: %s)", code, errBuf.String())
+		}
+	})
+
+	t.Run("flag-like trailing pattern rejected", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"generate", "./...", "-short"}, nil, &out, &errBuf)
+		if code == 0 {
+			t.Errorf("expected non-zero exit code for flag-like trailing pattern")
+		}
+	})
+
+	for _, args := range [][]string{
+		{"generate", "-h"},
+		{"check", "--help"},
+		{"preview", "-h"},
+	} {
+		t.Run("subcommand help "+strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			code := cli.Run(t.Context(), args, nil, &out, &errBuf)
+			if code != 0 {
+				t.Errorf("cli.Run(%v) code = %d, want 0 (stderr: %q)", args, code, errBuf.String())
+			}
+			if !strings.Contains(out.String(), "Usage of go-claims "+args[0]) {
+				t.Errorf("cli.Run(%v) stdout missing usage: %q", args, out.String())
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("cli.Run(%v) expected empty stderr, got %q", args, errBuf.String())
+			}
+		})
+	}
+
+	for _, args := range [][]string{
+		{"version", "--help"},
+		{"schema", "-h"},
+	} {
+		t.Run("metadata help "+strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			code := cli.Run(t.Context(), args, nil, &out, &errBuf)
+			if code != 0 {
+				t.Errorf("cli.Run(%v) code = %d, want 0 (stderr: %q)", args, code, errBuf.String())
+			}
+			if !strings.Contains(out.String(), "Usage:") {
+				t.Errorf("cli.Run(%v) stdout missing usage: %q", args, out.String())
+			}
+			if errBuf.Len() != 0 {
+				t.Errorf("cli.Run(%v) expected empty stderr, got %q", args, errBuf.String())
+			}
+		})
+	}
+
+	for _, args := range [][]string{
+		{"version", "--bogus"},
+		{"schema", "--bogus"},
+		{"preview", "-formats", "json"},
+		{"preview", "-draft"},
+	} {
+		t.Run("rejects bad args "+strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			code := cli.Run(t.Context(), args, nil, &out, &errBuf)
+			if code != 2 {
+				t.Errorf("cli.Run(%v) code = %d, want 2 (out: %q err: %q)", args, code, out.String(), errBuf.String())
+			}
+			if errBuf.Len() == 0 {
+				t.Errorf("cli.Run(%v) expected error message on stderr", args)
+			}
+		})
+	}
+}
+
+func TestCLIStdinGenerateCheckPreviewAndFormats(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestOne"}`,
+		`{"Action":"attr","Package":"example.com/demo","Test":"TestOne","Key":"claims.event","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"CLI-1\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_description\":\"CLI demo.\",\"module_slug\":\"cli\",\"module_title\":\"CLI\",\"params\":{},\"qualname\":\"TestOne\",\"reason\":null,\"records\":[],\"section\":null,\"source\":{\"path\":\"claim_cli_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[\"cli\"],\"title\":\"CLI works\"}"}`,
+		`{"Action":"pass","Package":"example.com/demo","Test":"TestOne","Elapsed":0.01}`,
+		`{"Action":"pass","Package":"example.com/demo","Elapsed":0.01}`,
+	}, "\n")
+
+	var out, errBuf bytes.Buffer
+	code := cli.Run(t.Context(), []string{"preview", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "CLI-1: CLI works") {
+		t.Fatalf("preview -stdin code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"generate", "-root", repo, "-stdin", "-formats", "json,markdown"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("generate -stdin code=%d err=%q", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "verified 1 module") {
+		t.Fatalf("check -stdin code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Failing stream reports failing test name in stderr.
+	failStream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestBoom"}`,
+		`{"Action":"output","Package":"example.com/demo","Test":"TestBoom","OutputType":"error","Output":"    boom_test.go:10: assertion failed\n"}`,
+		`{"Action":"fail","Package":"example.com/demo","Test":"TestBoom","Elapsed":0.01}`,
+		`{"Action":"fail","Package":"example.com/demo","Elapsed":0.01}`,
+	}, "\n")
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin"}, strings.NewReader(failStream), &out, &errBuf)
+	if code != 1 || !strings.Contains(errBuf.String(), "TestBoom") {
+		t.Fatalf("check -stdin (fail) code=%d err=%q (expected TestBoom)", code, errBuf.String())
+	}
+}

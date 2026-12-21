@@ -1,0 +1,169 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "race_detector",
+              "value": true
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run multiple parallel claims under -race and confirm isolated records"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-PARALLEL",
+      "id_explicit": true,
+      "qualname": "TestLifeParallelRaceFree",
+      "section": null,
+      "source": {
+        "path": "claim_lifecycle_test.go"
+      },
+      "status": "implemented",
+      "summary": "Concurrent `claims.Test` suites isolate collectors and records per test so `-race` passes with no lost or mixed output.",
+      "tags": [
+        "determinism",
+        "lifecycle"
+      ],
+      "title": "Parallel claim tests execute cleanly under `-race` without cross-test interference"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "verified_states",
+              "value": [
+                "skipped",
+                "todo",
+                "implemented"
+              ]
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run mixed lifecycle suite with skipped claim and per-case todo override"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-STATES",
+      "id_explicit": true,
+      "qualname": "TestLifeStatesAndCaseOverrides",
+      "section": null,
+      "source": {
+        "path": "claim_lifecycle_test.go"
+      },
+      "status": "implemented",
+      "summary": "Each claim and sub-case status (`skipped`, `todo`, `implemented`) rolls up into exact counts and `open_items` in `json/index.json`.",
+      "tags": [
+        "lifecycle"
+      ],
+      "title": "Skipped claims and per-case todo overrides fold deterministically"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "nested_steps",
+              "value": true
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Verify nested steps and records appear in Markdown and JSON"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-STEPS",
+      "id_explicit": true,
+      "qualname": "TestLifeStepsAndNestedRecording",
+      "section": null,
+      "source": {
+        "path": "claim_lifecycle_test.go"
+      },
+      "status": "implemented",
+      "summary": "Calling `c.Step` inside another step renders indented checklists alongside recorded key-value evidence in both Markdown and JSON.",
+      "tags": [
+        "lifecycle",
+        "reporting"
+      ],
+      "title": "Nested `c.Step`, `c.Note`, and `c.Record` emit structured execution evidence"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "initial_status",
+              "value": "todo"
+            },
+            {
+              "key": "stale_todo_status",
+              "value": "broken"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Confirm failing todo spec succeeds in draft mode and records status as todo"
+            },
+            {
+              "status": "passed",
+              "title": "Confirm passing todo spec fails loudly as broken on plain go test and generate"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-TODO",
+      "id_explicit": true,
+      "qualname": "TestLifeTodoStrictExpectedFailure",
+      "section": null,
+      "source": {
+        "path": "claim_lifecycle_test.go"
+      },
+      "status": "implemented",
+      "summary": "This forces teams and coding agents to remove `claims.Todo` as soon as a capability works.",
+      "tags": [
+        "lifecycle"
+      ],
+      "title": "Planned `todo` claims stay green while failing and fail loudly once assertions pass"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 4,
+    "skipped": 0,
+    "todo": 0,
+    "total": 4
+  },
+  "description": "Spec-first lifecycle transitions, strict todo execution, nested steps, and parallel safety.",
+  "schema_version": 1,
+  "slug": "lifecycle",
+  "title": "Lifecycle"
+}

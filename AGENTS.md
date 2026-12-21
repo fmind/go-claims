@@ -1,32 +1,47 @@
 # AGENTS.md
 
-`go-claims`: Deterministic, redacted Markdown and JSON living specifications for Go black-box acceptance tests.
+`go-claims` turns Go black-box acceptance tests into deterministic, redacted Markdown and JSON living specifications.
+
+Generated reports under `claims/` are committed contracts verified by `mise run test`; edit tests or [claims/CONTEXT.md](claims/CONTEXT.md), never generated outputs.
 
 ## Principles
 
-### Codebase design
+### Architecture
 
-- **Keep the core small and idiomatic**: Put domain logic in the root package (or cohesive `internal/<domain>` packages) and keep `cmd/go-claims/main.go` thin.
-- **Prefer stdlib first**: Use the Go standard library before adding modules, and keep dependencies permissive and pure Go (`CGO_ENABLED=0`).
-- **Keep one source of truth**: Define pins, checks, and build settings in `go.mod`, `.golangci.yml`, and `mise.toml` instead of duplicating versions or rules in prose.
+- **Keep the core small**: Public API lives in the root package, cohesive internals live under `internal/`, and `cmd/go-claims/` stays thin.
+- **Zero external runtime dependencies**: Runtime packages use only the Go standard library (`CGO_ENABLED=0`); keep third-party packages test-only.
+- **Keep outputs deterministic and compatible**: Omit transient metadata so reports stay byte-identical across runs, matching the embedded `pytest-claims` JSON Schema.
 
-### Testing and verification
+### Privacy, safety, and lifecycle
 
-- **Follow test-first changes**: Prove assertion-level red before coding, freeze tests during implementation, and audit test diffs before claiming green.
-- **Keep offline tests honest**: Use `package claims_test`, `google/go-cmp`, `testing/synctest`, and real temp collaborators with literal expectations.
-- **Handle errors explicitly**: Wrap errors with `%w` (or `errors.New` for static text), redact external surfaces, and log structured `log/slog` records internally.
+- **Scrub eagerly and render safely**: Redact secrets, host paths, and unsafe Unicode before emission; escape Markdown while keeping JSON plain.
+- **Fail closed**: Reject symlinks, escaping paths, unowned overwrites, tampered indexes, and partial or errored runs; prune only index-tracked files.
+- **Enforce strict `todo` semantics**: Planned specs stay green while failing and fail loudly once they pass.
+
+### Testing
+
+- **Test offline at public boundaries**: Write `package <pkg>_test` tests against real temp modules with literal expectations and scanner-safe synthetic secrets.
+- **Separate specs from unit tests**: Put `claims.Test` suites in `claim_<domain>_test.go` and fast unit tests in `<domain>_test.go`.
 
 ## Commands
 
-- **Install**: `mise run install`
 - **Format**: `mise run format`
-- **Test**: `mise run test`
+- **Test**: `mise run test` (offline suite and `claims/` drift check)
 - **Focused test**: `TZ=UTC go test -race -count=1 -run TestName ./...`
-- **Vulnerability scan (online)**: `mise run check:vuln`
+- **Regenerate claims**: `mise run claims`
+- **Vulnerability scan (online)**: `mise run vuln`
 - **Full gate**: `mise run all` (list all via `mise tasks`)
-- **Release (optional)**: Follow `.agents/skills/release/SKILL.md` when defined.
+
+## Gotchas
+
+- **Use `c.*`, not outer `t.*`, inside `claims.Test`**: Calling `t.Fatal` bypasses `todo` isolation and calling `t.TempDir()` skips deterministic `<tmp>/` scrubbing.
+- **Skip `TestMain` for aggregation**: Cross-package reporting runs in `cmd/go-claims`, so test packages need no `TestMain` boilerplate.
 
 ## Layout
 
-- **`claims.go` & `claims_test.go`**: Core library types, behavior, and black-box tests.
-- **Config and defaults**: `go.mod`, `.golangci.yml`, and `mise.toml` own pins and tasks; [README.md](README.md) owns user setup, and community/security defaults inherit from `fmind/.github`.
+- **Root package & `cmd/go-claims/`**: Public library API and thin CLI frontend.
+- **`internal/`**: Cohesive internals for schema modeling, sanitization, rendering, confined storage, test running, and CLI wiring.
+- **`schemas/`**: Embedded JSON Schema shared with `pytest-claims`.
+- **`claim_*_test.go` & `claims/`**: Dogfood black-box specs and committed living specifications (`claims/CONTEXT.md` is hand-written).
+- **`testdata/`**: Fixture modules exercised offline by the acceptance suite.
+- **Config & docs**: `go.mod`, `.golangci.yml`, and `mise.toml` own pins and tasks; [README.md](README.md) owns usage, and community defaults inherit from `fmind/.github`.

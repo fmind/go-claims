@@ -1,0 +1,95 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "scrubbed_patterns",
+              "value": 5
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run a claim suite with synthetic secrets, local paths, AI metrics, and hostile Unicode"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "PRIV-REDACT",
+      "id_explicit": true,
+      "qualname": "TestPrivRedactSecretsPathsAndUnicode",
+      "section": null,
+      "source": {
+        "path": "claim_privacy_test.go"
+      },
+      "status": "implemented",
+      "summary": "Redaction runs eagerly before `testing.TB.Attr` emission while preserving readable placeholders and non-secret AI metrics.",
+      "tags": [
+        "privacy",
+        "security"
+      ],
+      "title": "Secrets, local paths, HTML comments, and unsafe Unicode never leak into reports"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "past_cap_harvested",
+              "value": true
+            },
+            {
+              "key": "sibling_params_scrubbed",
+              "value": true
+            },
+            {
+              "key": "error_scrubbed",
+              "value": true
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Run a failing todo case containing distinct masked secrets in sibling params and past record caps"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "PRIV-TRANSIENT",
+      "id_explicit": true,
+      "qualname": "TestPrivTransientSecretsScrubErrorsAndParams",
+      "section": null,
+      "source": {
+        "path": "claim_privacy_test.go"
+      },
+      "status": "implemented",
+      "summary": "Masked secrets seen during execution are harvested even past record caps and scrubbed from failure reasons and sibling parameters before emission.",
+      "tags": [
+        "privacy",
+        "security"
+      ],
+      "title": "Transient runtime secrets scrub failure reasons, steps, sibling params, and values past record caps"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Eager secret redaction, path scrubbing, and hostile Unicode sanitization.",
+  "schema_version": 1,
+  "slug": "privacy",
+  "title": "Privacy"
+}

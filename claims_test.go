@@ -1,30 +1,317 @@
 package claims_test
 
 import (
-	"errors"
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+)
 
-	"github.com/google/go-cmp/cmp"
+func TestModuleTestSourceLocationAndSkippedReasonRedaction(t *testing.T) {
+	t.Parallel()
 
+	skipSecret := "synth-skip-secret-55123"
+	repo := writeTempModule(t, map[string]string{
+		"claim_modtest_test.go": `package demo_test
+
+import (
+	"testing"
 	"github.com/fmind/go-claims"
 )
 
-func TestGreet(t *testing.T) {
-	t.Parallel()
+var modDemo = claims.Module{Slug: "demo", Title: "Demo", Description: "Module.Test demo."}
 
-	got, err := claims.Greet("Ada")
-	if err != nil {
-		t.Fatalf("Greet(\"Ada\") unexpected error: %v", err)
+func TestModHelper(t *testing.T) {
+	modDemo.Test(t, claims.Spec{
+		ID:    "MOD-1",
+		Title: "Module.Test sets caller line and inherits metadata",
+	}, func(c *claims.C) {
+		c.Note("ok")
+	})
+}
+
+func TestModOverride(t *testing.T) {
+	modDemo.Test(t, claims.Spec{
+		Module: claims.Module{Slug: "override", Title: "Override", Description: "Explicit override."},
+		ID:     "OVR-1",
+		Title:  "Explicit Spec.Module fields take precedence",
+	}, func(c *claims.C) {
+		c.Note("ok")
+	})
+}
+
+func TestSkippedCaseReasonRedactsSecret(t *testing.T) {
+	modDemo.Test(t, claims.Spec{
+		ID:    "SKIP-1",
+		Title: "Skipped case scrubs secret from t.Skip log",
+	}, func(c *claims.C) {
+		sec := "` + skipSecret + `"
+		c.Case(claims.Case{
+			Name:   "skip-secret",
+			Status: claims.Skipped,
+			Params: claims.Params{"api_key": sec},
+			Reason: "blocked by " + sec,
+		}, func(sub *claims.C) {
+			sub.Fatal("must not run")
+		})
+	})
+}
+`,
+	})
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, out)
 	}
-	if diff := cmp.Diff("Hello, Ada!", got); diff != "" {
-		t.Errorf("Greet(\"Ada\") mismatch (-want +got):\n%s", diff)
+	if strings.Contains(out, skipSecret) {
+		t.Fatalf("secret leaked in t.Skip output:\n%s", out)
+	}
+	if _, stderr, genCode := runCLICmd(t, repo, "generate", "-source-lines", "./..."); genCode != 0 {
+		t.Fatalf("generate -source-lines failed: %s", stderr)
+	}
+	demoJSON, err := os.ReadFile(filepath.Join(repo, "claims", "json", "demo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(demoJSON), `"path": "claim_modtest_test.go"`) || !strings.Contains(string(demoJSON), `"line": 11`) {
+		t.Fatalf("expected claim_modtest_test.go:11 for modDemo.Test, got:\n%s", string(demoJSON))
+	}
+	overrideJSON, err := os.ReadFile(filepath.Join(repo, "claims", "json", "override.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(overrideJSON), `"title": "Override"`) {
+		t.Fatalf("expected explicit Spec.Module override in override.json, got:\n%s", string(overrideJSON))
 	}
 }
 
-func TestGreetEmptyName(t *testing.T) {
+func TestLongTagsAndParentSecretsScrubInSubcases(t *testing.T) {
 	t.Parallel()
 
-	if _, err := claims.Greet(""); !errors.Is(err, claims.ErrEmptyName) {
-		t.Fatalf("Greet(\"\") error = %v, want %v", err, claims.ErrEmptyName)
+	longSecret := "synth-long-tag-secret-123456"
+	parentSecret := "synth-parent-secret-77410"
+	repo := writeTempModule(t, map[string]string{
+		"claim_tagscrub_test.go": `package demo_test
+
+import (
+	"strings"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "tagscrub", Title: "TagScrub", Description: "Tag truncation and parent secrets."}
+
+func TestLongTag(t *testing.T) {
+	secret := "` + longSecret + `"
+	specTag := strings.Repeat("p", 40) + secret
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "TAG-LONG",
+		Title:  "Long tag scrubs runtime secret before 64-byte truncation",
+		Tags:   []string{specTag},
+	}, func(c *claims.C) {
+		c.Record("tok", claims.Mask(secret))
+	})
+}
+
+func TestParentSecretInCase(t *testing.T) {
+	parentSec := "` + parentSecret + `"
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "PAR-SEC",
+		Title:  "Parent secret propagates into sub-cases",
+	}, func(c *claims.C) {
+		c.Record("parent_key", claims.Mask(parentSec))
+		c.Case(claims.Case{
+			Params: claims.Params{"echo": "val-" + parentSec},
+			Tags:   []string{strings.Repeat("q", 40) + parentSec},
+		}, func(sub *claims.C) {
+			sub.Note("note " + parentSec)
+		})
+	})
+}
+`,
+	})
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, out)
+	}
+	if strings.Contains(out, "synth-lon") || strings.Contains(out, parentSecret) {
+		t.Fatalf("secret or prefix leaked in go test -json:\n%s", out)
+	}
+	if _, stderr, genCode := runCLICmd(t, repo, "generate", "./..."); genCode != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	tree := readDirTree(t, filepath.Join(repo, "claims"))
+	for name, data := range tree {
+		text := string(data)
+		if strings.Contains(text, "synth-lon") || strings.Contains(text, parentSecret) {
+			t.Fatalf("secret or prefix leaked in %s:\n%s", name, text)
+		}
+	}
+}
+
+func TestAnonymousCaseDoesNotLeakSecretAndCaseTagsSanitized(t *testing.T) {
+	t.Parallel()
+
+	secret := "synth-subtest-secret-999"
+	tagSecret := "synth-tag-secret-888"
+	repo := writeTempModule(t, map[string]string{
+		"claim_case_test.go": `package demo_test
+
+import (
+	"os"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "case", Title: "Case", Description: "Case safety."}
+
+func TestCaseSafety(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "CASE-1",
+		Title:  "Subcase safety",
+	}, func(c *claims.C) {
+		wd, _ := os.Getwd()
+		c.Case(claims.Case{
+			Params: claims.Params{"api_key": "` + secret + `"},
+			Tags:   []string{"ok\x60\n\n<script>alert(1)</script>", wd, "leak-tag-\x60"},
+		}, func(sub *claims.C) {
+			sub.Record("masked_tag", claims.Mask("` + tagSecret + `"))
+		})
+		c.Case(claims.Case{
+			Name: "tag-secret",
+			Tags: []string{"prefix-` + tagSecret + `-suffix"},
+		}, func(sub *claims.C) {
+			sub.Record("secret_ref", claims.Mask("` + tagSecret + `"))
+		})
+	})
+}
+`,
+	})
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, out)
+	}
+	if strings.Contains(out, secret) {
+		t.Fatalf("anonymous c.Case leaked raw secret in go test -json output:\n%s", out)
+	}
+	if strings.Contains(out, "<script>") || strings.Contains(out, tagSecret) {
+		t.Fatalf("Case.Tags leaked unsanitized HTML or secret in go test -json:\n%s", out)
+	}
+	_, stderr, genCode := runCLICmd(t, repo, "generate", "./...")
+	if genCode != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	tree := readDirTree(t, filepath.Join(repo, "claims"))
+	for name, data := range tree {
+		text := string(data)
+		if strings.Contains(text, secret) || strings.Contains(text, tagSecret) || strings.Contains(text, repo) {
+			t.Fatalf("secret or host path leaked in %s:\n%s", name, text)
+		}
+		if name == "case.md" || name == "README.md" {
+			if strings.Contains(text, "\n<script>") {
+				t.Fatalf("raw <script> breakout leaked in %s:\n%s", name, text)
+			}
+			for line := range strings.SplitSeq(text, "\n") {
+				if !strings.Contains(line, "<script>") {
+					continue
+				}
+				if !strings.Contains(line, "``ok` <script>alert(1)</script>``") {
+					t.Fatalf("unescaped <script> outside double-backtick code span in %s line %q", name, line)
+				}
+			}
+		}
+	}
+}
+
+func TestTrimpathResolvesRelativeSourceAndScrubsRepoRoot(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"pkg/sub/sub_test.go": `package sub_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "sub", Title: "Sub", Description: "Sub package."}
+
+func TestSub(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "SUB-1", Title: "Trimpath works"}, func(c *claims.C) {
+		wd, _ := os.Getwd()
+		repoRoot := filepath.Clean(filepath.Join(wd, "..", ".."))
+		c.Record("file", filepath.Join(repoRoot, "data.txt"))
+	})
+}
+`,
+	})
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-json", "-count=1", "-trimpath", "./...")
+	cmd.Dir = repo
+	cmd.Env = cleanGoEnv(t)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go test -trimpath failed: %v\nstdout: %s\nstderr: %s", err, outBuf.String(), errBuf.String())
+	}
+	out := outBuf.String()
+	if !strings.Contains(out, `\"path\":\"pkg/sub/sub_test.go\"`) {
+		t.Fatalf("expected repo-relative source path pkg/sub/sub_test.go under -trimpath:\n%s", out)
+	}
+	if strings.Contains(out, repo) {
+		t.Fatalf("repo root leaked under -trimpath:\n%s", out)
+	}
+}
+
+func TestLargeIntegerRendersWithoutScientificNotation(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_bigint_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "bigint", Title: "BigInt", Description: "Integer formatting."}
+
+func TestBigInt(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "INT-1",
+		Title:  "Large integers render without scientific notation",
+	}, func(c *claims.C) {
+		c.Record("rows", 1_000_000)
+		c.Case(claims.Case{
+			Name:   "million",
+			Params: claims.Params{"limit": 1_000_000},
+		}, func(sub *claims.C) {
+			sub.Record("rows", 1_000_000)
+		})
+	})
+}
+`,
+	})
+
+	if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	md, err := os.ReadFile(filepath.Join(repo, "claims", "bigint.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdStr := string(md)
+	if strings.Contains(mdStr, "1e+06") {
+		t.Fatalf("Markdown rendered scientific notation 1e+06:\n%s", mdStr)
+	}
+	if !strings.Contains(mdStr, "`1000000`") {
+		t.Fatalf("Markdown missing plain `1000000`:\n%s", mdStr)
 	}
 }

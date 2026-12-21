@@ -1,0 +1,209 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "packages_aggregated",
+              "value": 2
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate claims across two separate packages in one module"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-MULTIPKG",
+      "id_explicit": true,
+      "qualname": "TestRptMultiPackageAggregation",
+      "section": null,
+      "source": {
+        "path": "claim_reporting_test.go"
+      },
+      "status": "implemented",
+      "summary": "The CLI collects claim events from every package in a single `go test -json` stream, requiring no shared `TestMain` hook.",
+      "tags": [
+        "cli",
+        "reporting"
+      ],
+      "title": "Cross-package `go test -json` streams aggregate into one deterministic repository report without `TestMain`"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "schema_version",
+              "value": 1
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate reports for a project with both claim and plain unit tests"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-PAIRED",
+      "id_explicit": true,
+      "qualname": "TestRptPairedMarkdownAndJSON",
+      "section": null,
+      "source": {
+        "path": "claim_reporting_test.go"
+      },
+      "status": "implemented",
+      "summary": "Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, and `check` detects drift without mutating disk.",
+      "tags": [
+        "cli",
+        "reporting"
+      ],
+      "title": "Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain tests"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "preview_writes",
+              "value": 0
+            },
+            {
+              "key": "formats",
+              "value": [
+                "markdown"
+              ]
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Verify filtered preview writes zero files and markdown-only omits json/"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-PREVIEW",
+      "id_explicit": true,
+      "qualname": "TestRptPreviewAndFormats",
+      "section": null,
+      "source": {
+        "path": "claim_reporting_test.go"
+      },
+      "status": "implemented",
+      "summary": "Previewing a subset of tests prints rendered Markdown to stdout without touching `claims/`, and Markdown-only mode skips `claims/json/`.",
+      "tags": [
+        "cli",
+        "reporting"
+      ],
+      "title": "`preview -run` renders filtered Markdown without disk writes and `-formats markdown` omits JSON"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "pruned",
+              "value": "drop"
+            },
+            {
+              "key": "preserved",
+              "value": [
+                "CONTEXT.md",
+                "NOTES.md"
+              ]
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate two modules alongside CONTEXT.md and NOTES.md, then drop one module"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-PRUNE",
+      "id_explicit": true,
+      "qualname": "TestRptPrunePreservesContextAndUnowned",
+      "section": null,
+      "source": {
+        "path": "claim_reporting_test.go"
+      },
+      "status": "implemented",
+      "summary": "Removing a test file deletes only its previously owned report artifacts listed in `json/index.json`, leaving `CONTEXT.md` and custom notes intact.",
+      "tags": [
+        "reporting",
+        "storage"
+      ],
+      "title": "Regenerating reports prunes removed modules while preserving `CONTEXT.md` and unowned files"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "seeds_compared",
+              "value": 3
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate reports under multiple shuffle seeds and assert byte equality"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-DETERM",
+      "id_explicit": true,
+      "qualname": "TestRptDeterminismAcrossShuffle",
+      "section": "Determinism & Parallel Runs",
+      "section_description": "Verify byte-identical output across execution orders.",
+      "source": {
+        "path": "claim_reporting_test.go"
+      },
+      "status": "implemented",
+      "summary": "Reports sort modules, claims, tags, and keys deterministically and omit timestamps so different `-shuffle` seeds produce identical bytes.",
+      "tags": [
+        "determinism",
+        "reporting"
+      ],
+      "title": "Generated Markdown and JSON files are byte-identical across `-shuffle` seeds"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 5,
+    "skipped": 0,
+    "todo": 0,
+    "total": 5
+  },
+  "description": "Deterministic Markdown and JSON claim generation across packages, formats, and shuffled runs.",
+  "schema_version": 1,
+  "slug": "reporting",
+  "title": "Reporting"
+}

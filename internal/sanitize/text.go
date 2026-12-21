@@ -1,0 +1,309 @@
+// Package sanitize provides eager secret redaction, path scrubbing, Unicode stripping, and value normalization.
+package sanitize
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	TruncationMarker = "... [truncated]"
+	MaxStringLen     = 400
+	MaxRawCaptureLen = 4096
+	MaxSummaryLen    = 4000
+)
+
+var (
+	ValidIDRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+	ValidSlugRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+	reservedSlugs = map[string]struct{}{
+		"context": {},
+		"index":   {},
+		"readme":  {},
+	}
+
+	ansiRe          = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+	camelBoundaryRe = regexp.MustCompile(`([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])`)
+	nonAlnumRe      = regexp.MustCompile(`[^A-Za-z0-9]+`)
+	multiSpaceRe    = regexp.MustCompile(`[ ]{2,}`)
+	multiDashRe     = regexp.MustCompile(`-{2,}`)
+	multiNewlineRe  = regexp.MustCompile(`\n{3,}`)
+)
+
+// HasUnsafeUnicode reports whether text contains ANSI escapes or Unicode Cc, Cf, Cs, Zl, or Zp runes.
+func HasUnsafeUnicode(text string) bool {
+	if strings.ContainsRune(text, '\x1b') {
+		return true
+	}
+	for _, r := range text {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) ||
+			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// StripUnsafeUnicode strips ANSI escapes and hostile control/format/surrogate/separator characters.
+func StripUnsafeUnicode(text string, multiline bool) string {
+	res := stripUnsafe(text, multiline, true)
+	if !multiline {
+		res = strings.TrimSpace(multiSpaceRe.ReplaceAllString(res, " "))
+	}
+	return res
+}
+
+// StripCodeSpanUnsafe strips ANSI escapes, newlines, and hostile Unicode while preserving spaces.
+func StripCodeSpanUnsafe(text string) string {
+	return stripUnsafe(text, false, false)
+}
+
+func stripUnsafe(text string, multiline, expandTab bool) string {
+	cleaned := ansiRe.ReplaceAllString(text, "")
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+
+	var out strings.Builder
+	out.Grow(len(cleaned))
+	for _, r := range cleaned {
+		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) {
+			continue
+		}
+		if unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			if multiline {
+				out.WriteByte('\n')
+			} else {
+				out.WriteByte(' ')
+			}
+			continue
+		}
+		if unicode.Is(unicode.Cc, r) {
+			switch r {
+			case '\n':
+				if multiline {
+					out.WriteByte('\n')
+				} else {
+					out.WriteByte(' ')
+				}
+			case '\t':
+				if multiline && expandTab {
+					out.WriteString("    ")
+				} else {
+					out.WriteByte(' ')
+				}
+			}
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
+// StripHTMLComments removes HTML comments (including nested wrappers) in linear time and neutralizes residual openers.
+func StripHTMLComments(text string) string {
+	if !strings.Contains(text, "<!--") {
+		return text
+	}
+	out := make([]byte, 0, len(text))
+	var opens []int
+	for i := range len(text) {
+		out = append(out, text[i])
+		n := len(out)
+		if len(opens) > 0 && n >= 3 && out[n-3] == '-' && out[n-2] == '-' && out[n-1] == '>' {
+			top := opens[len(opens)-1]
+			if n-top >= 7 {
+				opens = opens[:len(opens)-1]
+				out = out[:top]
+				continue
+			}
+		}
+		if n >= 4 && out[n-4] == '<' && out[n-3] == '!' && out[n-2] == '-' && out[n-1] == '-' {
+			opens = append(opens, n-4)
+		}
+	}
+	if len(opens) > 0 {
+		out = out[:opens[0]]
+	}
+	return strings.ReplaceAll(string(out), "<!--", "&lt;!--")
+}
+
+// ClipUTF8 returns the longest prefix of s whose byte length does not exceed maxBytes without splitting a UTF-8 rune.
+func ClipUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// TruncateText deterministically bounds string length with an explicit marker on a UTF-8 rune boundary.
+func TruncateText(text string, maxLen int) string {
+	if maxLen <= 0 || len(text) <= maxLen {
+		return text
+	}
+	keep := max(0, maxLen-len(TruncationMarker))
+	return strings.TrimRightFunc(ClipUTF8(text, keep), unicode.IsSpace) + TruncationMarker
+}
+
+func augmentSecrets(secrets map[string]struct{}, scrubber *PathScrubber) map[string]struct{} {
+	if len(secrets) == 0 {
+		return nil
+	}
+	augmented := make(map[string]struct{}, len(secrets))
+	for s := range secrets {
+		augmented[s] = struct{}{}
+		scrubbed := scrubber.Scrub(s)
+		if scrubbed != s && len(scrubbed) >= MinTransientSecretLen {
+			if _, isBare := barePathPlaceholders[scrubbed]; !isBare {
+				augmented[scrubbed] = struct{}{}
+			}
+		}
+	}
+	return augmented
+}
+
+// ScrubTextMultiline scrubs configured paths, embedded DSN credentials, and harvested secrets while preserving newlines.
+func ScrubTextMultiline(text string, scrubber *PathScrubber, secrets map[string]struct{}) string {
+	value := ScrubDSNCredentials(scrubber.Scrub(text))
+	if len(secrets) > 0 {
+		value = ScrubSecrets(value, augmentSecrets(secrets, scrubber))
+	}
+	return value
+}
+
+// SanitizeSingleLine strips unsafe Unicode, scrubs paths and secrets, and bounds length.
+func SanitizeSingleLine(text string, scrubber *PathScrubber, maxLen int, secrets map[string]struct{}) string {
+	value := ScrubTextMultiline(StripUnsafeUnicode(text, false), scrubber, secrets)
+	return TruncateText(value, maxLen)
+}
+
+// SanitizeHeadingText sanitizes authored heading text before JSON and Markdown emission.
+func SanitizeHeadingText(text string, scrubber *PathScrubber, maxLen int) string {
+	bounded := ClipUTF8(text, max(maxLen, MaxRawCaptureLen))
+	cleaned := StripHTMLComments(StripUnsafeUnicode(bounded, false))
+	return TruncateText(strings.TrimSpace(ScrubDSNCredentials(scrubber.Scrub(cleaned))), maxLen)
+}
+
+// SanitizeDocstring sanitizes a multiline doc description for the data model and JSON.
+func SanitizeDocstring(raw string, scrubber *PathScrubber) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	bounded := ClipUTF8(strings.TrimSpace(raw), MaxSummaryLen*4)
+	text := StripUnsafeUnicode(bounded, true)
+	text = ScrubDSNCredentials(scrubber.Scrub(text))
+	text = StripHTMLComments(text)
+	text = TruncateText(text, MaxSummaryLen)
+	return strings.TrimSpace(multiNewlineRe.ReplaceAllString(text, "\n\n"))
+}
+
+// IsReservedSlug reports whether slug collides with reserved report filenames.
+func IsReservedSlug(slug string) bool {
+	_, reserved := reservedSlugs[slug]
+	return reserved
+}
+
+func stripTestAffixes(name string) string {
+	name = strings.TrimSuffix(name, ".go")
+	switch {
+	case strings.HasSuffix(name, "_claims_test") && len(name) > len("_claims_test"):
+		name = strings.TrimSuffix(name, "_claims_test")
+	case strings.HasSuffix(name, "_test") && len(name) > len("_test"):
+		name = strings.TrimSuffix(name, "_test")
+	case strings.HasSuffix(name, "_claims") && len(name) > len("_claims"):
+		name = strings.TrimSuffix(name, "_claims")
+	}
+	switch {
+	case strings.HasPrefix(name, "claim_") && len(name) > len("claim_"):
+		name = strings.TrimPrefix(name, "claim_")
+	case strings.HasPrefix(name, "Test") && len(name) > len("Test"):
+		name = strings.TrimPrefix(name, "Test")
+	case strings.HasPrefix(name, "test_") && len(name) > len("test_"):
+		name = strings.TrimPrefix(name, "test_")
+	}
+	return name
+}
+
+func camelToUpperHyphen(s string) string {
+	expanded := camelBoundaryRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := camelBoundaryRe.FindStringSubmatch(m)
+		if sub[1] != "" {
+			return sub[1] + "-" + sub[2]
+		}
+		return sub[3] + "-" + sub[4]
+	})
+	return strings.Trim(nonAlnumRe.ReplaceAllString(strings.ToUpper(expanded), "-"), "-")
+}
+
+// DeriveModuleSlug derives a validated flat slug from a relative test filename or path.
+func DeriveModuleSlug(relPath string) (string, error) {
+	cleaned := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(relPath)), "./")
+	cleaned = strings.TrimSuffix(cleaned, ".go")
+	if cleaned == "" || cleaned == "." {
+		return "", fmt.Errorf("cannot derive module slug from empty path %q", relPath)
+	}
+	parts := strings.Split(cleaned, "/")
+	parts[len(parts)-1] = stripTestAffixes(parts[len(parts)-1])
+	var normParts []string
+	for _, p := range parts {
+		p = strings.ReplaceAll(strings.ToLower(p), "_", "-")
+		p = strings.Trim(nonAlnumRe.ReplaceAllString(p, "-"), "-")
+		if p != "" {
+			normParts = append(normParts, p)
+		}
+	}
+	slug := strings.Trim(multiDashRe.ReplaceAllString(strings.Join(normParts, "-"), "-"), "-")
+	if slug == "" || !ValidSlugRe.MatchString(slug) {
+		return "", fmt.Errorf("invalid claim module slug %q derived from %q", slug, relPath)
+	}
+	if IsReservedSlug(slug) {
+		return "", fmt.Errorf("reserved claim module slug %q derived from %q", slug, relPath)
+	}
+	return slug, nil
+}
+
+// DeriveClaimID derives an uppercase-hyphen claim ID from module slug, optional section, and test function name.
+func DeriveClaimID(moduleSlug, section, funcName string) (string, error) {
+	prefix := strings.Trim(multiDashRe.ReplaceAllString(strings.ReplaceAll(strings.ToUpper(moduleSlug), "_", "-"), "-"), "-")
+	body := camelToUpperHyphen(stripTestAffixes(funcName))
+	secPart := ""
+	if section != "" {
+		rawSec := section
+		if strings.HasPrefix(rawSec, "Test") && len(rawSec) > 4 {
+			rawSec = rawSec[4:]
+		}
+		secPart = camelToUpperHyphen(rawSec)
+	}
+
+	combined := body
+	if secPart != "" && secPart != prefix && body != secPart && !strings.HasPrefix(body, secPart+"-") {
+		if body != "" {
+			combined = secPart + "-" + body
+		} else {
+			combined = secPart
+		}
+	}
+	claimID := combined
+	if combined != prefix && !strings.HasPrefix(combined, prefix+"-") {
+		if combined == "" {
+			claimID = prefix
+		} else {
+			claimID = prefix + "-" + combined
+		}
+	}
+	if !ValidIDRe.MatchString(claimID) {
+		return "", fmt.Errorf("derived claim ID %q exceeds bounds or contains invalid characters", claimID)
+	}
+	return claimID, nil
+}

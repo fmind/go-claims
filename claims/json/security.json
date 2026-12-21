@@ -1,0 +1,139 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "symlink_rejected",
+              "value": true
+            },
+            {
+              "key": "tampered_index",
+              "value": "rejected"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Reject escaping and symlinked -dir values"
+            },
+            {
+              "status": "passed",
+              "title": "Refuse overwriting unowned files and tampered index.json entries"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-CONFINE",
+      "id_explicit": true,
+      "qualname": "TestSecConfinementAndTamperedIndex",
+      "section": null,
+      "source": {
+        "path": "claim_security_test.go"
+      },
+      "status": "implemented",
+      "summary": "All file operations run through `os.Root` with `Lstat` checks, failing closed on escaping `-dir` paths, symlinks, unowned files, and path-traversal index entries.",
+      "tags": [
+        "security",
+        "storage"
+      ],
+      "title": "Output directories stay confined via `os.Root`, refuse symlinks and unowned overwrites, and reject tampered indexes"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "html_escaped",
+              "value": true
+            },
+            {
+              "key": "json_plain",
+              "value": true
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Verify active HTML and JS links are escaped in Markdown while JSON stays unescaped"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-MARKDOWN",
+      "id_explicit": true,
+      "qualname": "TestSecMarkdownSafety",
+      "section": null,
+      "source": {
+        "path": "claim_security_test.go"
+      },
+      "status": "implemented",
+      "summary": "Markdown rendering escapes raw tags like `<script>` and blocks `javascript:` URLs while keeping safe `https://` links and leaving JSON values unescaped.",
+      "tags": [
+        "markdown",
+        "security"
+      ],
+      "title": "Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON stays plain"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "partial_write",
+              "value": "refused"
+            },
+            {
+              "key": "partial_check",
+              "value": "failed"
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Generate baseline across two packages and verify partial runs are rejected"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-PARTIAL",
+      "id_explicit": true,
+      "qualname": "TestSecPartialRunGuards",
+      "section": null,
+      "source": {
+        "path": "claim_security_test.go"
+      },
+      "status": "implemented",
+      "summary": "Running `generate` or `check` on a subset of packages or with `-run` exits non-zero without altering committed reports.",
+      "tags": [
+        "cli",
+        "security"
+      ],
+      "title": "Filtered or partial runs refuse to overwrite `claims/` under `generate` and fail closed under `check`"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 3,
+    "skipped": 0,
+    "todo": 0,
+    "total": 3
+  },
+  "description": "Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and partial-run guards.",
+  "schema_version": 1,
+  "slug": "security",
+  "title": "Security"
+}

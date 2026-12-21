@@ -1,0 +1,604 @@
+package sanitize_test
+
+import (
+	"math"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/fmind/go-claims/internal/sanitize"
+)
+
+type testMasked struct{ raw any }
+
+func (m testMasked) Raw() any { return m.raw }
+
+func TestIsSensitiveKeyAndShouldMaskEntry(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		key       string
+		val       any
+		sensitive bool
+		mask      bool
+	}{
+		{key: "password", val: "synth-pass", sensitive: true, mask: true},
+		{key: "api_key", val: "synth-val", sensitive: true, mask: true},
+		{key: "apiKey", val: "synth-val", sensitive: true, mask: true},
+		{key: "client-secret", val: "synth-val", sensitive: true, mask: true},
+		{key: "authToken", val: "synth-val", sensitive: true, mask: true},
+		{key: "session_token", val: "synth-val", sensitive: true, mask: true},
+		{key: "token_count", val: 120, sensitive: false, mask: false},
+		{key: "auth_method", val: "oidc", sensitive: false, mask: false},
+		{key: "session_timeout", val: "synth-val", sensitive: true, mask: true},
+		{key: "prompt_tokens", val: 42, sensitive: true, mask: false},
+		{key: "password_count", val: 2, sensitive: true, mask: true},
+		{key: "role", val: "editor", sensitive: false, mask: false},
+		{key: "note", val: testMasked{raw: "synth-secret-123"}, sensitive: false, mask: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Parallel()
+			if got := sanitize.IsSensitiveKey(tc.key); got != tc.sensitive {
+				t.Errorf("IsSensitiveKey(%q) = %v, want %v", tc.key, got, tc.sensitive)
+			}
+			if got := sanitize.ShouldMaskEntry(tc.key, tc.val); got != tc.mask {
+				t.Errorf("ShouldMaskEntry(%q, %T) = %v, want %v", tc.key, tc.val, got, tc.mask)
+			}
+		})
+	}
+}
+
+func TestStripUnsafeUnicodeAndHTMLComments(t *testing.T) {
+	t.Parallel()
+
+	raw := "\x1b[31mred\x1b[0m\u200b\u202ehi\r\nline\u2028two"
+	if !sanitize.HasUnsafeUnicode(raw) {
+		t.Fatal("expected HasUnsafeUnicode to return true")
+	}
+	gotSingle := sanitize.StripUnsafeUnicode(raw, false)
+	if gotSingle != "redhi line two" {
+		t.Errorf("StripUnsafeUnicode(single) = %q, want %q", gotSingle, "redhi line two")
+	}
+	gotMulti := sanitize.StripUnsafeUnicode(raw, true)
+	if gotMulti != "redhi\nline\ntwo" {
+		t.Errorf("StripUnsafeUnicode(multi) = %q, want %q", gotMulti, "redhi\nline\ntwo")
+	}
+
+	nested := "a<!<!--x-->--b-->c<!--d"
+	if got := sanitize.StripHTMLComments(nested); got != "ac" {
+		t.Errorf("StripHTMLComments(%q) = %q, want %q", nested, got, "ac")
+	}
+}
+
+func TestPathScrubber(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{
+		RepoRoot: "/work/repo",
+		HomeDir:  "/home/ada",
+		TempDirs: []string{"/tmp/TestFoo123/001", "/tmp"},
+	})
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "open /work/repo/claims/README.md", want: "open claims/README.md"},
+		{in: "root is /work/repo", want: "root is ."},
+		{in: "sibling /work/repo-other/file", want: "sibling /work/repo-other/file"},
+		{in: "cfg /home/ada/.config/app", want: "cfg ~/.config/app"},
+		{in: "home /home/ada", want: "home ~"},
+		{in: "tmp /tmp/TestFoo123/001/out.txt", want: "tmp <tmp>/out.txt"},
+		{in: "base /tmp/file.txt", want: "base <tmp>/file.txt"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.in, func(t *testing.T) {
+			t.Parallel()
+			if got := scrubber.Scrub(tc.in); got != tc.want {
+				t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScrubSecretsAndTruncatedPrefix(t *testing.T) {
+	t.Parallel()
+
+	longSecret := "synth-very-long-secret-token-abcdef123456"
+	secrets := map[string]struct{}{
+		longSecret: {},
+		"short":    {},
+		"abc":      {}, // below MinTransientSecretLen (4)
+	}
+
+	in := "seen short and abc and " + longSecret[:20] + sanitize.TruncationMarker
+	got := sanitize.ScrubSecrets(in, secrets)
+	want := "seen *** and abc and ***" + sanitize.TruncationMarker
+	if got != want {
+		t.Errorf("ScrubSecrets() = %q, want %q", got, want)
+	}
+}
+
+func TestNormalizeValueAndHarvestPastCap(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	secrets := make(map[string]struct{})
+
+	// Arbitrary struct is rejected.
+	type opaque struct{ X int }
+	if _, err := sanitize.NormalizeValue(opaque{X: 1}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err == nil {
+		t.Fatal("expected NormalizeValue to reject arbitrary struct")
+	}
+
+	// Non-finite float becomes string.
+	nanVal, err := sanitize.NormalizeValue(math.NaN(), scrubber, false, secrets, sanitize.MaxStringLen, 0)
+	if err != nil {
+		t.Fatalf("unexpected error for NaN: %v", err)
+	}
+	if nanVal != "NaN" {
+		t.Errorf("NaN normalized to %#v, want \"NaN\"", nanVal)
+	}
+
+	// Collection past cap still harvests secrets.
+	big := make([]any, 0, sanitize.MaxCollectionItems+2)
+	for range sanitize.MaxCollectionItems + 1 {
+		big = append(big, "ok")
+	}
+	pastCapSecret := "synth-past-cap-secret-7890"
+	big = append(big, testMasked{raw: pastCapSecret})
+
+	norm, err := sanitize.NormalizeValue(big, scrubber, false, secrets, sanitize.MaxStringLen, 0)
+	if err != nil {
+		t.Fatalf("NormalizeValue(big) unexpected error: %v", err)
+	}
+	list, ok := norm.([]any)
+	if !ok {
+		t.Fatalf("expected []any, got %T", norm)
+	}
+	if len(list) != sanitize.MaxCollectionItems+1 {
+		t.Fatalf("len(list) = %d, want %d", len(list), sanitize.MaxCollectionItems+1)
+	}
+	if list[sanitize.MaxCollectionItems] != sanitize.TruncationMarker {
+		t.Errorf("last item = %#v, want %q", list[sanitize.MaxCollectionItems], sanitize.TruncationMarker)
+	}
+	if _, ok := secrets[pastCapSecret]; !ok {
+		t.Errorf("expected past-cap secret %q to be harvested", pastCapSecret)
+	}
+
+	// Map keys sorted and sensitive values redacted.
+	pwKey := "password"
+	pwVal := "synth-" + "map-val"
+	gotMap, err := sanitize.NormalizeValue(map[string]any{
+		pwKey:  pwVal,
+		"role": "viewer",
+	}, scrubber, false, secrets, sanitize.MaxStringLen, 0)
+	if err != nil {
+		t.Fatalf("NormalizeValue(map) unexpected error: %v", err)
+	}
+	wantMap := map[string]any{
+		pwKey:  sanitize.RedactedPlaceholder,
+		"role": "viewer",
+	}
+	if diff := cmp.Diff(wantMap, gotMap); diff != "" {
+		t.Errorf("normalized map mismatch (-want +got):\n%s", diff)
+	}
+	if _, ok := secrets[pwVal]; !ok {
+		t.Error("expected sensitive map value to be harvested")
+	}
+}
+
+func TestHarvestTypedSecretsAndNamedScalars(t *testing.T) {
+	t.Parallel()
+
+	type APIKey string
+	type TokenBytes []byte
+	type Role string
+	type Code int
+	type Flag bool
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+
+	keySecret := APIKey("synth-typed-key-11111")
+	byteSecret := TokenBytes("synth-typed-bytes-22222")
+	ptrSecret := "synth-ptr-secret-33333"
+	dsn, err := url.Parse("https://user:synth-dsn-secret-44444@db.example/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secrets := make(map[string]struct{})
+	for _, tc := range []struct {
+		name string
+		val  any
+		want string
+	}{
+		{name: "defined string", val: keySecret, want: string(keySecret)},
+		{name: "defined byte slice", val: byteSecret, want: string(byteSecret)},
+		{name: "pointer to string", val: &ptrSecret, want: ptrSecret},
+		{name: "url Stringer", val: dsn, want: "synth-dsn-secret-44444"},
+		{name: "string DSN password", val: "postgres://user:synth-str-dsn-44444@db.example/app?sslmode=require", want: "synth-str-dsn-44444"},
+		{name: "byte slice DSN password", val: []byte("https://svc:synth-bytes-dsn-55555@api.example/v1"), want: "synth-bytes-dsn-55555"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			localSecrets := make(map[string]struct{})
+			norm, err := sanitize.NormalizeValue(testMasked{raw: tc.val}, scrubber, false, localSecrets, sanitize.MaxStringLen, 0)
+			if err != nil {
+				t.Fatalf("NormalizeValue(testMasked{%s}) error: %v", tc.name, err)
+			}
+			if norm != sanitize.RedactedPlaceholder {
+				t.Fatalf("got %#v, want %q", norm, sanitize.RedactedPlaceholder)
+			}
+			scrubbed := sanitize.ScrubSecrets("leaked "+tc.want, localSecrets)
+			if strings.Contains(scrubbed, tc.want) {
+				t.Fatalf("secret for %s leaked after harvesting: %q", tc.name, scrubbed)
+			}
+		})
+	}
+
+	// Defined scalar types normalize cleanly.
+	if got, err := sanitize.NormalizeValue(Role("admin"), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != "admin" {
+		t.Fatalf("Role normalization got (%#v, %v), want (\"admin\", nil)", got, err)
+	}
+	if got, err := sanitize.NormalizeValue(Code(201), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != int64(201) && got != 201 {
+		t.Fatalf("Code normalization got (%#v, %v), want (201, nil)", got, err)
+	}
+	if got, err := sanitize.NormalizeValue(Flag(true), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != true {
+		t.Fatalf("Flag normalization got (%#v, %v), want (true, nil)", got, err)
+	}
+
+	// Unmasked []byte is rejected with an explicit hint.
+	if _, err := sanitize.NormalizeValue([]byte("raw-bytes"), scrubber, false, secrets, sanitize.MaxStringLen, 0); err == nil {
+		t.Fatal("expected unmasked []byte to be rejected")
+	}
+
+	// Masked []byte still succeeds and harvests its secret.
+	rawSecret := []byte("synth-masked-bytes-55555")
+	if got, err := sanitize.NormalizeValue(testMasked{raw: rawSecret}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != sanitize.RedactedPlaceholder {
+		t.Fatalf("testMasked{[]byte} got (%#v, %v)", got, err)
+	}
+	if scrubbed := sanitize.ScrubSecrets("seen "+string(rawSecret), secrets); strings.Contains(scrubbed, string(rawSecret)) {
+		t.Fatalf("masked []byte secret leaked: %q", scrubbed)
+	}
+
+	// Struct fields under MaskedValueOf are harvested cleanly under the node budget.
+	type creds struct {
+		Password string
+		hidden   string
+	}
+	structSecret := "synth-struct-secret-66778"
+	if got, err := sanitize.NormalizeValue(testMasked{raw: creds{Password: structSecret, hidden: "ignored"}}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != sanitize.RedactedPlaceholder {
+		t.Fatalf("testMasked{struct} got (%#v, %v)", got, err)
+	}
+	if scrubbed := sanitize.ScrubSecrets("leak "+structSecret, secrets); strings.Contains(scrubbed, structSecret) {
+		t.Fatalf("masked struct secret leaked: %q", scrubbed)
+	}
+}
+
+func TestScrubJSONValueDeterministicOnCollidingKeys(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	secrets := map[string]struct{}{
+		"synth-sec-alpha-1111": {},
+		"synth-sec-bravo-2222": {},
+	}
+	input := map[string]any{
+		"k-synth-sec-alpha-1111": "from-alpha",
+		"k-synth-sec-bravo-2222": "from-bravo",
+		"\u200b":                 "empty-after-strip",
+	}
+
+	first := sanitize.ScrubJSONValue(input, secrets, scrubber, sanitize.MaxStringLen)
+	firstMap, ok := first.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map[string]any, got %T", first)
+	}
+	if _, hasEmpty := firstMap[""]; hasEmpty {
+		t.Fatalf("ScrubJSONValue retained empty key: %#v", firstMap)
+	}
+	for range 40 {
+		got := sanitize.ScrubJSONValue(input, secrets, scrubber, sanitize.MaxStringLen)
+		if diff := cmp.Diff(first, got); diff != "" {
+			t.Fatalf("ScrubJSONValue nondeterministic on colliding keys (-first +got):\n%s", diff)
+		}
+	}
+}
+
+func TestStripHTMLCommentsLinearOnNestedInput(t *testing.T) {
+	t.Parallel()
+
+	deep := strings.Repeat("<!-", 2000) + "<!--a-->" + strings.Repeat("-x-->", 2000)
+	got := sanitize.StripHTMLComments(deep)
+	if strings.Contains(got, "<!--") {
+		t.Fatalf("unneutralized comment opener remained in output (len=%d)", len(got))
+	}
+}
+
+func TestRecordSecretBudgetCapsLargeMaskedSlice(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	items := make([]string, sanitize.MaxSecretHarvestNodes+100)
+	for i := range items {
+		items[i] = "synth-item-" + strings.Repeat("x", 10) + string(rune('a'+(i%26))) + string(rune('0'+(i%10)))
+	}
+	secrets := make(map[string]struct{})
+	if _, err := sanitize.NormalizeValue(testMasked{raw: items}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil {
+		t.Fatalf("NormalizeValue error: %v", err)
+	}
+	if len(secrets) > sanitize.MaxSecretHarvestNodes*4 {
+		t.Fatalf("secrets map exceeded bounded budget: got %d entries", len(secrets))
+	}
+}
+
+func TestPathScrubberAddTempDirConcurrent(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	var wg sync.WaitGroup
+	for i := range 8 {
+		dir := t.TempDir()
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			scrubber.AddTempDir(dir)
+		}()
+		go func(idx int) {
+			defer wg.Done()
+			_ = scrubber.Scrub(dir + "/out-" + string(rune('a'+idx)) + ".txt")
+		}(i)
+	}
+	wg.Wait()
+	finalDir := t.TempDir()
+	scrubber.AddTempDir(finalDir)
+	if got := scrubber.Scrub(finalDir + "/file.txt"); got != "<tmp>/file.txt" {
+		t.Fatalf("Scrub(AddTempDir) = %q, want %q", got, "<tmp>/file.txt")
+	}
+}
+
+func TestClipUTF8RespectsRuneBoundaries(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		in     string
+		maxLen int
+	}{
+		{name: "em dash", in: "ab—cd", maxLen: 4},
+		{name: "accented", in: "café!", maxLen: 4},
+		{name: "emoji", in: "hi🚀end", maxLen: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := sanitize.ClipUTF8(tc.in, tc.maxLen)
+			if len(got) > tc.maxLen || !utf8.ValidString(got) {
+				t.Fatalf("ClipUTF8(%q, %d) = %q (len=%d, valid=%v)", tc.in, tc.maxLen, got, len(got), utf8.ValidString(got))
+			}
+		})
+	}
+}
+
+func TestDeriveModuleSlugAndClaimID(t *testing.T) {
+	t.Parallel()
+
+	slugCases := []struct {
+		file    string
+		want    string
+		wantErr bool
+	}{
+		{file: "acceptance_reporting_test.go", want: "acceptance-reporting"},
+		{file: "auth_claims_test.go", want: "auth"},
+		{file: "auth_test.go", want: "auth"},
+		{file: "claim_auth_test.go", want: "auth"},
+		{file: "claim_lifecycle_test.go", want: "lifecycle"},
+		{file: "claim_context_test.go", wantErr: true},
+		{file: "context_test.go", wantErr: true},
+		{file: "index_test.go", wantErr: true},
+		{file: "readme_test.go", wantErr: true},
+	}
+
+	for _, tc := range slugCases {
+		t.Run(tc.file, func(t *testing.T) {
+			t.Parallel()
+			got, err := sanitize.DeriveModuleSlug(tc.file)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("DeriveModuleSlug(%q) expected error, got %q", tc.file, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("DeriveModuleSlug(%q) unexpected error: %v", tc.file, err)
+			}
+			if got != tc.want {
+				t.Errorf("DeriveModuleSlug(%q) = %q, want %q", tc.file, got, tc.want)
+			}
+		})
+	}
+
+	idCases := []struct {
+		slug    string
+		section string
+		fn      string
+		want    string
+	}{
+		{slug: "auth", section: "", fn: "TestAuthLogin", want: "AUTH-LOGIN"},
+		{slug: "auth", section: "RoleHierarchy", fn: "TestRoleInheritance", want: "AUTH-ROLE-HIERARCHY-ROLE-INHERITANCE"},
+		{slug: "reporting", section: "", fn: "TestPairedReports", want: "REPORTING-PAIRED-REPORTS"},
+	}
+
+	for _, tc := range idCases {
+		t.Run(tc.want, func(t *testing.T) {
+			t.Parallel()
+			got, err := sanitize.DeriveClaimID(tc.slug, tc.section, tc.fn)
+			if err != nil {
+				t.Fatalf("DeriveClaimID() unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("DeriveClaimID(%q, %q, %q) = %q, want %q", tc.slug, tc.section, tc.fn, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScrubDSNCredentialsAndHarvestStrings(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+
+	scrubCases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "postgres user and pass",
+			in:   "connect postgres://app:s3cr3tPass@db.example:5432/prod?sslmode=require",
+			want: "connect postgres://***@db.example:5432/prod?sslmode=require",
+		},
+		{
+			name: "redis empty user",
+			in:   "redis://" + ":s3cr3tPass" + "@cache:6379/0",
+			want: "redis://***@cache:6379/0",
+		},
+		{
+			name: "https token userinfo",
+			in:   "https://tok1234@api.example.com/v1",
+			want: "https://***@api.example.com/v1",
+		},
+		{
+			name: "at sign inside password",
+			in:   "postgres://u:p@ssword@host/db",
+			want: "postgres://***@host/db",
+		},
+		{
+			name: "plain email untouched",
+			in:   "contact alice@example.com for access",
+			want: "contact alice@example.com for access",
+		},
+		{
+			name: "mailto untouched",
+			in:   "mailto:alice@example.com",
+			want: "mailto:alice@example.com",
+		},
+		{
+			name: "at sign in path untouched",
+			in:   "https://example.com/alice@example.com",
+			want: "https://example.com/alice@example.com",
+		},
+		{
+			name: "at sign in query untouched",
+			in:   "https://example.com?email=alice@example.com",
+			want: "https://example.com?email=alice@example.com",
+		},
+		{
+			name: "at sign in fragment untouched",
+			in:   "https://example.com#alice@example.com",
+			want: "https://example.com#alice@example.com",
+		},
+	}
+
+	for _, tc := range scrubCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := sanitize.ScrubTextMultiline(tc.in, scrubber, nil)
+			if got != tc.want {
+				t.Errorf("ScrubTextMultiline(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("harvests DSN from plain string", func(t *testing.T) {
+		t.Parallel()
+		secrets := make(map[string]struct{})
+		sanitize.HarvestSecrets("postgres://app:synth-plain-dsn-9182@db.example/prod", secrets, "", 0, nil)
+		if got := sanitize.ScrubSecrets("err synth-plain-dsn-9182", secrets); strings.Contains(got, "synth-plain-dsn-9182") {
+			t.Fatalf("DSN password not harvested from string: %q", got)
+		}
+	})
+
+	t.Run("harvests nested masked value from struct field", func(t *testing.T) {
+		t.Parallel()
+		type payload struct {
+			Secret testMasked
+			Note   string
+		}
+		secrets := make(map[string]struct{})
+		sanitize.HarvestSecrets(payload{
+			Secret: testMasked{raw: "synth-struct-harvest-4411"},
+			Note:   "redis://" + ":synth-struct-dsn-5522" + "@cache:6379/0",
+		}, secrets, "", 0, nil)
+		for _, leaked := range []string{"synth-struct-harvest-4411", "synth-struct-dsn-5522"} {
+			if got := sanitize.ScrubSecrets("leak "+leaked, secrets); strings.Contains(got, leaked) {
+				t.Fatalf("secret %q not harvested from struct: %q", leaked, got)
+			}
+		}
+	})
+
+	t.Run("normalize value harvests DSN from non-sensitive key", func(t *testing.T) {
+		t.Parallel()
+		secrets := make(map[string]struct{})
+		got, err := sanitize.NormalizeValue("postgres://app:synth-norm-dsn-7733@db.example/prod", scrubber, false, secrets, sanitize.MaxStringLen, 0)
+		if err != nil {
+			t.Fatalf("NormalizeValue error: %v", err)
+		}
+		s, _ := got.(string)
+		if strings.Contains(s, "synth-norm-dsn-7733") {
+			t.Fatalf("NormalizeValue leaked DSN password: %q", s)
+		}
+		if scrubbed := sanitize.ScrubSecrets("err synth-norm-dsn-7733", secrets); strings.Contains(scrubbed, "synth-norm-dsn-7733") {
+			t.Fatalf("NormalizeValue did not harvest DSN password: %q", scrubbed)
+		}
+	})
+}
+
+func FuzzStripUnsafeUnicode(f *testing.F) {
+	f.Add("hello")
+	f.Add("\x1b[31mred\x1b[0m\u200b\u202e\r\n")
+	f.Add("\x00\x07\t\u2028\u2029")
+	f.Fuzz(func(t *testing.T, s string) {
+		out := sanitize.StripUnsafeUnicode(s, false)
+		if strings.ContainsRune(out, '\x1b') {
+			t.Fatalf("ESC leaked in %q", out)
+		}
+		if strings.ContainsAny(out, "\r\n") {
+			t.Fatalf("newline leaked in single-line output %q", out)
+		}
+	})
+}
+
+func FuzzIsSensitiveKey(f *testing.F) {
+	f.Add("api_key")
+	f.Add("authToken")
+	f.Add("token_count")
+	f.Add("client-secret-2")
+	f.Fuzz(func(t *testing.T, key string) {
+		// Ensure no panic and determinism across repeated calls.
+		a := sanitize.IsSensitiveKey(key)
+		b := sanitize.IsSensitiveKey(key)
+		if a != b {
+			t.Fatalf("non-deterministic IsSensitiveKey(%q)", key)
+		}
+	})
+}
+
+func FuzzScrubSecrets(f *testing.F) {
+	f.Add("text with synth-secret-1234", "synth-secret-1234")
+	f.Add("prefix synth-very-long-se... [truncated]", "synth-very-long-secret-token-1234")
+	f.Fuzz(func(t *testing.T, text, secret string) {
+		secrets := map[string]struct{}{secret: {}}
+		out := sanitize.ScrubSecrets(text, secrets)
+		if len(secret) >= sanitize.MinTransientSecretLen && strings.Contains(out, secret) {
+			t.Fatalf("secret %q leaked in %q", secret, out)
+		}
+	})
+}
