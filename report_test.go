@@ -2,6 +2,8 @@ package claims_test
 
 import (
 	"bytes"
+	"encoding/json/v2"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -239,5 +241,75 @@ func TestOnlyTodo(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "-draft") {
 		t.Fatalf("expected check on all-todo suite to suggest -draft, got:\n%s", stderr)
+	}
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (w failingWriter) Write([]byte) (int, error) {
+	return 0, w.err
+}
+
+func TestOptionsTestJSONStreamsSubprocessAndFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	repo := writeFixtureModule(t, "reporting_paired", nil)
+
+	var genBuf bytes.Buffer
+	if _, err := claims.Generate(t.Context(), claims.Options{
+		Root:     repo,
+		Dir:      "claims",
+		TestJSON: &genBuf,
+	}); err != nil {
+		t.Fatalf("Generate(TestJSON) error: %v", err)
+	}
+	assertValidNDJSONStream(t, genBuf.String())
+
+	var checkBuf bytes.Buffer
+	if _, err := claims.Check(t.Context(), claims.Options{
+		Root:     repo,
+		Dir:      "claims",
+		TestJSON: &checkBuf,
+	}); err != nil {
+		t.Fatalf("Check(TestJSON) error: %v", err)
+	}
+	assertValidNDJSONStream(t, checkBuf.String())
+
+	// Fail closed when TestJSON writer fails.
+	freshRepo := writeFixtureModule(t, "reporting_paired", nil)
+	wantErr := errors.New("broken pipe")
+	if _, err := claims.Generate(t.Context(), claims.Options{
+		Root:     freshRepo,
+		Dir:      "claims",
+		TestJSON: failingWriter{err: wantErr},
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("Generate(failing TestJSON) err = %v, want errors.Is(_, %v)", err, wantErr)
+	}
+	if _, err := os.Stat(filepath.Join(freshRepo, "claims")); !os.IsNotExist(err) {
+		t.Fatalf("expected claims/ not to be created on TestJSON write failure, stat err = %v", err)
+	}
+}
+
+func assertValidNDJSONStream(t *testing.T, raw string) {
+	t.Helper()
+	var lines int
+	for line := range strings.SplitSeq(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+			t.Fatalf("invalid NDJSON line %q: %v", line, err)
+		}
+		lines++
+	}
+	if lines == 0 {
+		t.Fatal("expected non-empty NDJSON stream")
+	}
+	if !strings.Contains(raw, `"Action":"pass"`) || !strings.Contains(raw, `"claims.event"`) {
+		t.Fatalf("expected pass and claims.event records in NDJSON stream:\n%s", raw)
 	}
 }

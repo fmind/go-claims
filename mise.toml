@@ -91,14 +91,7 @@ run = ["go mod download", "lefthook install"]
 alias = "t"
 description = "Run offline tests and verify claims/ drift in one pass"
 env.TZ = "UTC"
-shell = "sh -c"
-run = '''
-set -eu
-tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
-gotestsum --jsonfile "$tmp" --format pkgname --format-hide-empty-pkg -- -race -count=1 -shuffle=on ./...
-go run ./cmd/go-claims check -stdin < "$tmp"
-'''
+run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go run ./cmd/go-claims check -test-json -race ./... -- -shuffle=on"
 
 [tasks.upgrade]
 alias = "u"

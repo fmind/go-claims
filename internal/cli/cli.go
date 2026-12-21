@@ -100,6 +100,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		race        = fs.Bool("race", false, "pass -race to go test")
 		formatsRaw  string
 		draft       bool
+		testJSON    bool
 		runPat      string
 	)
 	if mode == "preview" {
@@ -107,6 +108,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	} else {
 		fs.StringVar(&formatsRaw, "formats", "json,markdown", "comma-separated output formats (json,markdown)")
 		fs.BoolVar(&draft, "draft", false, "allow zero claims or all-todo suites")
+		fs.BoolVar(&testJSON, "test-json", false, "stream raw go test -json events to stdout (omits summary on success)")
 	}
 
 	flagArgs, extraTestArgs := splitDashDash(args)
@@ -150,7 +152,14 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	if *useStdin {
 		opts.Stdin = stdin
 	}
+	if testJSON {
+		opts.TestJSON = stdout
+	}
 
+	return dispatchReport(ctx, mode, *dir, opts, testJSON, stdout, stderr)
+}
+
+func dispatchReport(ctx context.Context, mode, dir string, opts claims.Options, testJSON bool, stdout, stderr io.Writer) int {
 	switch mode {
 	case "generate":
 		res, err := claims.Generate(ctx, opts)
@@ -158,8 +167,10 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 			_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
 			return exitFail
 		}
-		_, _ = fmt.Fprintf(stdout, "go-claims: wrote %d module(s) (%d claim(s): %d implemented, %d todo, %d skipped, %d broken) to %s/\n",
-			res.Modules, res.Total, res.Implemented, res.Todo, res.Skipped, res.Broken, *dir)
+		if !testJSON {
+			_, _ = fmt.Fprintf(stdout, "go-claims: wrote %d module(s) (%d claim(s): %d implemented, %d todo, %d skipped, %d broken) to %s/\n",
+				res.Modules, res.Total, res.Implemented, res.Todo, res.Skipped, res.Broken, dir)
+		}
 		return exitOK
 
 	case "check":
@@ -171,8 +182,10 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 			}
 			return exitFail
 		}
-		_, _ = fmt.Fprintf(stdout, "go-claims: verified %d module(s) (%d claim(s): %d implemented, %d todo, %d skipped, %d broken) in %s/\n",
-			res.Modules, res.Total, res.Implemented, res.Todo, res.Skipped, res.Broken, *dir)
+		if !testJSON {
+			_, _ = fmt.Fprintf(stdout, "go-claims: verified %d module(s) (%d claim(s): %d implemented, %d todo, %d skipped, %d broken) in %s/\n",
+				res.Modules, res.Total, res.Implemented, res.Todo, res.Skipped, res.Broken, dir)
+		}
 		return exitOK
 
 	case "preview":

@@ -170,12 +170,18 @@ Put background decisions, assumptions, and non-goals in hand-written `claims/CON
 | `version`  | Print the `go-claims` version from Go build info                        |
 
 - **Shared flags:** `-dir` (default `claims`), `-root` (default cwd), `-source-lines`, `-race`, and `-stdin`.
-- **Command-specific flags:** `-formats` (default `json,markdown`) and `-draft` on `generate` and `check`; `-run` on `preview`.
+- **Command-specific flags:** `-formats` (default `json,markdown`), `-draft`, and `-test-json` on `generate` and `check`; `-run` on `preview`.
 - **Extra `go test` flags:** Pass build or test flags after `--`.
 
 ### Single-Pass CI and Build Tags
 
-Pipe a full `go test -json -count=1` run into `check -stdin` to avoid running slow suites twice in CI:
+Stream raw `go test -json` events through `-test-json` into `gotestsum --raw-command` to keep compact package output and verify `claims/` in one pass:
+
+```bash
+gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go tool go-claims check -test-json -race ./... -- -shuffle=on
+```
+
+With `-test-json`, `go-claims` omits its summary line on success and writes errors or diffs to `stderr`. You can also pipe a pre-recorded `go test -json -count=1` stream into `check -stdin`:
 
 ```bash
 go test -json -race -count=1 ./... > test.jsonl

@@ -240,14 +240,14 @@ func TestCheckPartialRunBuildTagsAndTransitiveHelper(t *testing.T) {
 			}
 		}
 		// Run only ./pkg/a with -tags=acceptance.
-		res, err := runner.RunGoTest(t.Context(), repo, []string{"./pkg/a"}, []string{"-tags=acceptance"})
+		res, err := runner.RunGoTest(t.Context(), repo, []string{"./pkg/a"}, []string{"-tags=acceptance"}, nil)
 		if err != nil {
 			t.Fatalf("RunGoTest(./pkg/a) error: %v", err)
 		}
 		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./pkg/a"}, []string{"-tags=acceptance"}, res, true); !strings.Contains(reason, "example.com/tagged/pkg/b") {
 			t.Fatalf("expected CheckPartialRun to report missing pkg/b, got %q", reason)
 		}
-		allRes, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, []string{"-tags=acceptance"})
+		allRes, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, []string{"-tags=acceptance"}, nil)
 		if err != nil {
 			t.Fatalf("RunGoTest(./...) error: %v", err)
 		}
@@ -280,7 +280,7 @@ func TestCheckPartialRunBuildTagsAndTransitiveHelper(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(repo, "pkg/b/b_test.go"), []byte(bTest), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		res, err := runner.RunGoTest(t.Context(), repo, []string{"./pkg/a"}, nil)
+		res, err := runner.RunGoTest(t.Context(), repo, []string{"./pkg/a"}, nil, nil)
 		if err != nil {
 			t.Fatalf("RunGoTest(./pkg/a) error: %v", err)
 		}
@@ -387,7 +387,7 @@ func TestRealClaim(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "claim_tm_test.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil)
+	res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
 	if err != nil {
 		t.Fatalf("RunGoTest error: %v", err)
 	}
@@ -423,7 +423,7 @@ func TestBBlockForever(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
-	_, err := runner.RunGoTest(ctx, repo, []string{"./..."}, nil)
+	_, err := runner.RunGoTest(ctx, repo, []string{"./..."}, nil, nil)
 	if err == nil {
 		t.Fatal("expected context cancellation error after failure, got nil")
 	}

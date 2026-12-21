@@ -62,7 +62,9 @@ func TestAdminAssignsRole(t *testing.T) {
 go tool go-claims generate ./...
 go tool go-claims preview -run TestAdminAssignsRole ./...
 go tool go-claims check ./...
-# Single-pass CI (avoids running slow suites twice):
+# Single-pass CI with gotestsum (avoids running slow suites twice):
+gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go tool go-claims check -test-json -race ./... -- -shuffle=on
+# Or reuse a pre-recorded go test -json stream:
 go test -json -race -count=1 ./... > test.jsonl
 go tool go-claims check -stdin < test.jsonl
 # With build tags:

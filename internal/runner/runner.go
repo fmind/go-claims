@@ -292,8 +292,8 @@ func ParseStream(r io.Reader, repoRoot string) (StreamResult, error) {
 	return p.result(), nil
 }
 
-// RunGoTest runs `go test -json -count=1` in repoRoot and parses the resulting stream.
-func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []string) (StreamResult, error) {
+// RunGoTest runs `go test -json -count=1` in repoRoot, optionally tees raw NDJSON to tee, and parses the stream.
+func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []string, tee io.Writer) (StreamResult, error) {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
@@ -319,7 +319,11 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 		return StreamResult{}, fmt.Errorf("start go test: %w", err)
 	}
 
-	res, parseErr := ParseStream(stdout, repoRoot)
+	var r io.Reader = stdout
+	if tee != nil {
+		r = io.TeeReader(stdout, tee)
+	}
+	res, parseErr := ParseStream(r, repoRoot)
 	_, _ = io.Copy(io.Discard, stdout)
 	waitErr := cmd.Wait()
 

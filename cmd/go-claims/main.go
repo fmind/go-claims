@@ -22,8 +22,9 @@
 //	-race           pass -race to go test
 //	-stdin          read go test -json stream from stdin instead of invoking go test
 //
-// generate and check add -formats (default "json,markdown") and -draft (allow
-// zero claims or all-todo suites). preview adds -run.
+// generate and check add -formats (default "json,markdown"), -draft (allow
+// zero claims or all-todo suites), and -test-json (stream raw go test -json
+// events to stdout). preview adds -run.
 //
 // Exit codes:
 //

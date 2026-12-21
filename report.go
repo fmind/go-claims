@@ -45,6 +45,8 @@ type Options struct {
 	Draft bool
 	// Stdin reads an existing go test -json stream instead of running go test.
 	Stdin io.Reader
+	// TestJSON receives the raw go test -json event stream as it is read.
+	TestJSON io.Writer
 }
 
 // Result summarizes the outcome of Generate, Check, or Preview.
@@ -90,9 +92,13 @@ func resolveOptions(opts Options) (Options, []model.OutputFormat, error) {
 
 func collectStream(ctx context.Context, opts Options) (runner.StreamResult, error) {
 	if opts.Stdin != nil {
-		return runner.ParseStream(opts.Stdin, opts.Root)
+		r := opts.Stdin
+		if opts.TestJSON != nil {
+			r = io.TeeReader(r, opts.TestJSON)
+		}
+		return runner.ParseStream(r, opts.Root)
 	}
-	return runner.RunGoTest(ctx, opts.Root, opts.Patterns, opts.TestArgs)
+	return runner.RunGoTest(ctx, opts.Root, opts.Patterns, opts.TestArgs, opts.TestJSON)
 }
 
 func formatFailureError(prefix string, stream runner.StreamResult) error {

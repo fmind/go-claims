@@ -2,6 +2,9 @@ package cli_test
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -158,6 +161,7 @@ func TestCLISchemaVersionAndHelp(t *testing.T) {
 		{"schema", "--bogus"},
 		{"preview", "-formats", "json"},
 		{"preview", "-draft"},
+		{"preview", "-test-json"},
 	} {
 		t.Run("rejects bad args "+strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
@@ -232,7 +236,7 @@ func TestCLIRejectsEmptyFormats(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
 			var out, errBuf bytes.Buffer
-			fullArgs := append(args, "-root", t.TempDir(), "-stdin")
+			fullArgs := append(slices.Clone(args), "-root", t.TempDir(), "-stdin")
 			code := cli.Run(t.Context(), fullArgs, strings.NewReader(""), &out, &errBuf)
 			if code != 2 {
 				t.Errorf("cli.Run(%v) code = %d, want 2 (stderr: %q)", args, code, errBuf.String())
@@ -241,5 +245,60 @@ func TestCLIRejectsEmptyFormats(t *testing.T) {
 				t.Errorf("cli.Run(%v) stderr = %q, want mention of -formats", args, errBuf.String())
 			}
 		})
+	}
+}
+
+func TestCLITestJSONPassthrough(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestOne"}`,
+		`{"Action":"attr","Package":"example.com/demo","Test":"TestOne","Key":"claims.event","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"CLI-1\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_description\":\"CLI demo.\",\"module_slug\":\"cli\",\"module_title\":\"CLI\",\"params\":{},\"qualname\":\"TestOne\",\"reason\":null,\"records\":[],\"section\":null,\"source\":{\"path\":\"claim_cli_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[\"cli\"],\"title\":\"CLI works\"}"}`,
+		`{"Action":"pass","Package":"example.com/demo","Test":"TestOne","Elapsed":0.01}`,
+		`{"Action":"pass","Package":"example.com/demo","Elapsed":0.01}`,
+	}, "\n") + "\n"
+
+	// generate -test-json passes raw NDJSON to stdout without summary and leaves stderr empty.
+	var out, errBuf bytes.Buffer
+	code := cli.Run(t.Context(), []string{"generate", "-root", repo, "-stdin", "-test-json"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 0 || out.String() != stream || errBuf.Len() != 0 {
+		t.Fatalf("generate -test-json code=%d out=%q err=%q, want code=0 exact stream and empty stderr", code, out.String(), errBuf.String())
+	}
+
+	// check -test-json synced: exit 0, exact stream, empty stderr.
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin", "-test-json"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 0 || out.String() != stream || errBuf.Len() != 0 {
+		t.Fatalf("check -test-json (synced) code=%d out=%q err=%q, want code=0 exact stream and empty stderr", code, out.String(), errBuf.String())
+	}
+
+	// check -test-json drifted: exit 1, exact stream, unified diff on stderr.
+	readmePath := filepath.Join(repo, "claims", "README.md")
+	if err := os.WriteFile(readmePath, []byte("# Drift\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin", "-test-json"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 1 || out.String() != stream || !strings.Contains(errBuf.String(), "-# Drift") {
+		t.Fatalf("check -test-json (drift) code=%d out=%q err=%q, want code=1 exact stream and diff in stderr", code, out.String(), errBuf.String())
+	}
+
+	// check -test-json failing stream: exit 1, exact failing stream, failing test in stderr.
+	failStream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestBoom"}`,
+		`{"Action":"output","Package":"example.com/demo","Test":"TestBoom","OutputType":"error","Output":"    boom_test.go:10: assertion failed\n"}`,
+		`{"Action":"fail","Package":"example.com/demo","Test":"TestBoom","Elapsed":0.01}`,
+		`{"Action":"fail","Package":"example.com/demo","Elapsed":0.01}`,
+	}, "\n") + "\n"
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin", "-test-json"}, strings.NewReader(failStream), &out, &errBuf)
+	if code != 1 || out.String() != failStream || !strings.Contains(errBuf.String(), "TestBoom") {
+		t.Fatalf("check -test-json (fail) code=%d out=%q err=%q, want code=1 exact stream and TestBoom in stderr", code, out.String(), errBuf.String())
 	}
 }
