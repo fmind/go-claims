@@ -413,3 +413,53 @@ func TestExtractModuleSummaryUTF8Safe(t *testing.T) {
 		t.Fatalf("encoding/json/v2 failed to marshal summary: %v", err)
 	}
 }
+
+func TestRecordEntryJSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	t.Run("text entry", func(t *testing.T) {
+		t.Parallel()
+		var got model.RecordEntry
+		if err := json.Unmarshal([]byte(`{"text":"note line"}`), &got); err != nil {
+			t.Fatalf("Unmarshal text entry: %v", err)
+		}
+		if got.Text != "note line" || got.Key != "" || got.Value != nil {
+			t.Fatalf("got %+v, want text=%q", got, "note line")
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("Marshal text entry: %v", err)
+		}
+		if string(raw) != `{"text":"note line"}` {
+			t.Errorf("round-trip = %s, want %s", raw, `{"text":"note line"}`)
+		}
+	})
+
+	t.Run("key-value entry", func(t *testing.T) {
+		t.Parallel()
+		var got model.RecordEntry
+		if err := json.Unmarshal([]byte(`{"key":"role","value":"editor"}`), &got); err != nil {
+			t.Fatalf("Unmarshal kv entry: %v", err)
+		}
+		if got.Key != "role" || got.Value != "editor" || got.Text != "" {
+			t.Fatalf("got %+v, want key=role value=editor", got)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("Marshal kv entry: %v", err)
+		}
+		if string(raw) != `{"key":"role","value":"editor"}` {
+			t.Errorf("round-trip = %s, want %s", raw, `{"key":"role","value":"editor"}`)
+		}
+	})
+
+	t.Run("rejects empty and unknown members", func(t *testing.T) {
+		t.Parallel()
+		for _, payload := range []string{`{}`, `{"extra":"x","text":"ok"}`} {
+			var got model.RecordEntry
+			if err := json.Unmarshal([]byte(payload), &got); err == nil {
+				t.Errorf("Unmarshal(%s) succeeded, want error", payload)
+			}
+		}
+	})
+}

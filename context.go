@@ -313,6 +313,11 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 	if cs.Status != "" {
 		st, err := normalizeDeclaredStatus(cs.Status)
 		if err != nil {
+			paramSecrets := make(map[string]struct{})
+			for k, v := range cs.Params {
+				sanitize.HarvestSecrets(v, paramSecrets, k, 0, nil)
+			}
+			c.col.addSecrets(paramSecrets)
 			c.Fatalf("claims.Case(%q): %v", cs.Name, err)
 		}
 		caseStatus = st
@@ -324,6 +329,7 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 
 	normParams, paramSecrets, err := normalizeParams(cs.Params, c.col.scrubber)
 	if err != nil {
+		c.col.addSecrets(paramSecrets)
 		c.Fatalf("claims.Case(%q): %v", cs.Name, err)
 	}
 	mergedSecrets := c.col.snapshotSecrets()

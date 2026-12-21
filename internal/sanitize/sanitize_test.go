@@ -34,6 +34,9 @@ func TestIsSensitiveKeyAndShouldMaskEntry(t *testing.T) {
 		{key: "session_token", val: "synth-val", sensitive: true, mask: true},
 		{key: "token_count", val: 120, sensitive: false, mask: false},
 		{key: "auth_method", val: "oidc", sensitive: false, mask: false},
+		{key: "auth_status", val: "active", sensitive: false, mask: false},
+		{key: "session_status", val: "valid", sensitive: false, mask: false},
+		{key: "token_status", val: "expired", sensitive: false, mask: false},
 		{key: "session_timeout", val: "synth-val", sensitive: true, mask: true},
 		{key: "prompt_tokens", val: 42, sensitive: true, mask: false},
 		{key: "password_count", val: 2, sensitive: true, mask: true},
@@ -599,6 +602,74 @@ func FuzzScrubSecrets(f *testing.F) {
 		out := sanitize.ScrubSecrets(text, secrets)
 		if len(secret) >= sanitize.MinTransientSecretLen && strings.Contains(out, secret) {
 			t.Fatalf("secret %q leaked in %q", secret, out)
+		}
+	})
+}
+
+func TestPathScrubberCloneIsolation(t *testing.T) {
+	t.Parallel()
+
+	orig := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	clone := orig.Clone()
+	clone.AddTempDir("/work/cloned-tmp")
+
+	sample := "open /work/cloned-tmp/out.txt"
+	if got := clone.Scrub(sample); got != "open <tmp>/out.txt" {
+		t.Errorf("clone.Scrub = %q, want %q", got, "open <tmp>/out.txt")
+	}
+	if got := orig.Scrub(sample); got != sample {
+		t.Errorf("orig.Scrub mutated by clone: got %q, want %q", got, sample)
+	}
+}
+
+func TestHarvestSecretsMaskedCollections(t *testing.T) {
+	t.Parallel()
+
+	mapSec := "synth-map-sec-1111"
+	sliceSec := "synth-slice-sec-2222"
+	secrets := make(map[string]struct{})
+	sanitize.HarvestSecrets(testMasked{raw: map[string]any{"k": mapSec}}, secrets, "", 0, nil)
+	sanitize.HarvestSecrets(testMasked{raw: []any{sliceSec}}, secrets, "", 0, nil)
+
+	if _, ok := secrets[mapSec]; !ok {
+		t.Errorf("missing harvested map secret %q", mapSec)
+	}
+	if _, ok := secrets[sliceSec]; !ok {
+		t.Errorf("missing harvested slice secret %q", sliceSec)
+	}
+}
+
+func TestTextSanitizeHelpers(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+
+	t.Run("StripCodeSpanUnsafe", func(t *testing.T) {
+		t.Parallel()
+		got := sanitize.StripCodeSpanUnsafe("\x1b[31mhi\x1b[0m  there\n\u202e!")
+		if got != "hi  there !" {
+			t.Errorf("StripCodeSpanUnsafe = %q, want %q", got, "hi  there !")
+		}
+	})
+
+	t.Run("SanitizeHeadingText", func(t *testing.T) {
+		t.Parallel()
+		dsn := "postgres://" + "app:" + "synth-heading-pw-42@db.example/prod"
+		raw := "  \x1b[1mTitle\x1b[0m <!-- hidden --> " + dsn + "  "
+		got := sanitize.SanitizeHeadingText(raw, scrubber, sanitize.MaxStringLen)
+		if got != "Title  postgres://***@db.example/prod" {
+			t.Errorf("SanitizeHeadingText = %q, want %q", got, "Title  postgres://***@db.example/prod")
+		}
+	})
+
+	t.Run("SanitizeDocstring", func(t *testing.T) {
+		t.Parallel()
+		dsn := "postgres://" + "app:" + "synth-doc-pw-42@db.example/prod"
+		raw := "Line 1 <!-- drop -->\n\n\n\nLine 2 " + dsn + "\x1b[0m"
+		got := sanitize.SanitizeDocstring(raw, scrubber)
+		want := "Line 1 \n\nLine 2 postgres://***@db.example/prod"
+		if got != want {
+			t.Errorf("SanitizeDocstring = %q, want %q", got, want)
 		}
 	})
 }

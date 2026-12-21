@@ -110,8 +110,26 @@ func TestCLISchemaVersionAndHelp(t *testing.T) {
 		t.Parallel()
 		var out, errBuf bytes.Buffer
 		code := cli.Run(t.Context(), []string{"generate", "./...", "-short"}, nil, &out, &errBuf)
-		if code == 0 {
-			t.Errorf("expected non-zero exit code for flag-like trailing pattern")
+		if code != 2 {
+			t.Errorf("code = %d, want 2 (stderr: %s)", code, errBuf.String())
+		}
+	})
+
+	t.Run("invalid formats rejected with exit code 2", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"generate", "-formats", "yaml", "./..."}, nil, &out, &errBuf)
+		if code != 2 {
+			t.Errorf("code = %d, want 2 (stderr: %s)", code, errBuf.String())
+		}
+	})
+
+	t.Run("narrowing flag after dash-dash rejected with exit code 2", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"generate", "./...", "--", "-run", "TestFoo"}, nil, &out, &errBuf)
+		if code != 2 {
+			t.Errorf("code = %d, want 2 (stderr: %s)", code, errBuf.String())
 		}
 	})
 

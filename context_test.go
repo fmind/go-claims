@@ -531,3 +531,94 @@ func TestEmptyParamKeyHarvestsSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestCaseErrorStillRedactsParamSecrets(t *testing.T) {
+	t.Parallel()
+
+	sec1 := "synth-case-err-before-1122"
+	sec2 := "synth-case-err-after-3344"
+	sec3 := "synth-case-status-err-5566"
+
+	t.Run("unsupported param type", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_err_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "err", Title: "Err", Description: "Param error redaction."}
+
+func TestCaseUnsupportedParam(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "ERR-1",
+		Title:  "Unsupported param still redacts secrets",
+	}, func(c *claims.C) {
+		c.Case(claims.Case{
+			Name: "case-` + sec1 + `-` + sec2 + `",
+			Params: claims.Params{
+				"api_key": claims.Mask("` + sec1 + `"),
+				"bad":     struct{}{},
+				"z_token": claims.Mask("` + sec2 + `"),
+			},
+		}, func(sub *claims.C) {
+			sub.Record("ok", true)
+		})
+	})
+}
+`,
+		})
+
+		out, code := runGoTestCmd(t, repo, "-json", "./...")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for unsupported param, output:\n%s", out)
+		}
+		if strings.Contains(out, sec1) || strings.Contains(out, sec2) {
+			t.Fatalf("secret leaked in go test -json output:\n%s", out)
+		}
+	})
+
+	t.Run("invalid case status", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_err_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "err", Title: "Err", Description: "Status error redaction."}
+
+func TestCaseInvalidStatus(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "ERR-2",
+		Title:  "Invalid status still redacts secrets",
+	}, func(c *claims.C) {
+		c.Case(claims.Case{
+			Name:   "status-` + sec3 + `",
+			Status: claims.Status("bogus"),
+			Params: claims.Params{
+				"api_key": claims.Mask("` + sec3 + `"),
+			},
+		}, func(sub *claims.C) {
+			sub.Record("ok", true)
+		})
+	})
+}
+`,
+		})
+
+		out, code := runGoTestCmd(t, repo, "-json", "./...")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for invalid status, output:\n%s", out)
+		}
+		if strings.Contains(out, sec3) {
+			t.Fatalf("secret leaked in go test -json output:\n%s", out)
+		}
+	})
+}

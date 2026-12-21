@@ -37,52 +37,52 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func repoRootDir(t *testing.T) string {
-	t.Helper()
+func repoRootDir(tb testing.TB) string {
+	tb.Helper()
 	wd, err := os.Getwd()
 	if err != nil {
-		t.Fatalf("Getwd: %v", err)
+		tb.Fatalf("Getwd: %v", err)
 	}
 	return wd
 }
 
-func buildCLIBinary(t *testing.T) string {
-	t.Helper()
+func buildCLIBinary(tb testing.TB) string {
+	tb.Helper()
 	if errCLIBuild != nil {
-		t.Fatalf("buildCLIBinary: %v", errCLIBuild)
+		tb.Fatalf("buildCLIBinary: %v", errCLIBuild)
 	}
 	if cliBinPath == "" {
-		t.Fatal("buildCLIBinary: CLI binary path not initialized")
+		tb.Fatal("buildCLIBinary: CLI binary path not initialized")
 	}
 	return cliBinPath
 }
 
-func writeTempModule(t *testing.T, files map[string]string) string {
-	t.Helper()
-	root := t.TempDir()
-	repo := repoRootDir(t)
+func writeTempModule(tb testing.TB, files map[string]string) string {
+	tb.Helper()
+	root := tb.TempDir()
+	repo := repoRootDir(tb)
 
 	if _, hasMod := files["go.mod"]; !hasMod {
 		goMod := "module example.com/demo\n\ngo 1.27\n\nrequire github.com/fmind/go-claims v0.0.0\n\nreplace github.com/fmind/go-claims => " + repo + "\n"
 		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(goMod), 0o644); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 	}
 	for rel, content := range files {
 		full := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 	}
 	return root
 }
 
-func writeFixtureModule(t *testing.T, fixture string, overrides map[string]string, repls ...string) string {
-	t.Helper()
-	srcRoot := filepath.Join(repoRootDir(t), "testdata", fixture)
+func writeFixtureModule(tb testing.TB, fixture string, overrides map[string]string, repls ...string) string {
+	tb.Helper()
+	srcRoot := filepath.Join(repoRootDir(tb), "testdata", fixture)
 	files := make(map[string]string, len(overrides))
 	replacer := strings.NewReplacer(repls...)
 	err := filepath.WalkDir(srcRoot, func(p string, d fs.DirEntry, err error) error {
@@ -104,14 +104,14 @@ func writeFixtureModule(t *testing.T, fixture string, overrides map[string]strin
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("read fixture %q: %v", fixture, err)
+		tb.Fatalf("read fixture %q: %v", fixture, err)
 	}
 	maps.Copy(files, overrides)
-	return writeTempModule(t, files)
+	return writeTempModule(tb, files)
 }
 
-func cleanGoEnv(t *testing.T) []string {
-	t.Helper()
+func cleanGoEnv(tb testing.TB) []string {
+	tb.Helper()
 	env := make([]string, 0, len(os.Environ())+3)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "TZ=") || strings.HasPrefix(kv, "GOPROXY=") || strings.HasPrefix(kv, "GOTOOLCHAIN=") {
@@ -122,12 +122,12 @@ func cleanGoEnv(t *testing.T) []string {
 	return append(env, "TZ=UTC", "GOPROXY=off", "GOTOOLCHAIN=local")
 }
 
-func runCLICmd(t *testing.T, workDir string, args ...string) (stdout, stderr string, exitCode int) {
-	t.Helper()
-	bin := buildCLIBinary(t)
-	cmd := exec.CommandContext(t.Context(), bin, args...)
+func runCLICmd(tb testing.TB, workDir string, args ...string) (stdout, stderr string, exitCode int) {
+	tb.Helper()
+	bin := buildCLIBinary(tb)
+	cmd := exec.CommandContext(tb.Context(), bin, args...)
 	cmd.Dir = workDir
-	cmd.Env = cleanGoEnv(t)
+	cmd.Env = cleanGoEnv(tb)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -136,17 +136,17 @@ func runCLICmd(t *testing.T, workDir string, args ...string) (stdout, stderr str
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return outBuf.String(), errBuf.String(), exitErr.ExitCode()
 		}
-		t.Fatalf("run %v: %v (stderr: %s)", args, err, errBuf.String())
+		tb.Fatalf("run %v: %v (stderr: %s)", args, err, errBuf.String())
 	}
 	return outBuf.String(), errBuf.String(), 0
 }
 
-func runGoTestCmd(t *testing.T, workDir string, args ...string) (output string, exitCode int) {
-	t.Helper()
+func runGoTestCmd(tb testing.TB, workDir string, args ...string) (output string, exitCode int) {
+	tb.Helper()
 	fullArgs := append([]string{"test"}, args...)
-	cmd := exec.CommandContext(t.Context(), "go", fullArgs...)
+	cmd := exec.CommandContext(tb.Context(), "go", fullArgs...)
 	cmd.Dir = workDir
-	cmd.Env = cleanGoEnv(t)
+	cmd.Env = cleanGoEnv(tb)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
@@ -155,13 +155,13 @@ func runGoTestCmd(t *testing.T, workDir string, args ...string) (output string, 
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return buf.String(), exitErr.ExitCode()
 		}
-		t.Fatalf("go test %v: %v (out: %s)", args, err, buf.String())
+		tb.Fatalf("go test %v: %v (out: %s)", args, err, buf.String())
 	}
 	return buf.String(), 0
 }
 
-func readDirTree(t *testing.T, dir string) map[string][]byte {
-	t.Helper()
+func readDirTree(tb testing.TB, dir string) map[string][]byte {
+	tb.Helper()
 	out := make(map[string][]byte)
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -182,7 +182,7 @@ func readDirTree(t *testing.T, dir string) map[string][]byte {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("readDirTree(%q): %v", dir, err)
+		tb.Fatalf("readDirTree(%q): %v", dir, err)
 	}
 	return out
 }

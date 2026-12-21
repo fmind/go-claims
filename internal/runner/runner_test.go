@@ -428,3 +428,67 @@ func TestBBlockForever(t *testing.T) {
 		t.Fatal("expected context cancellation error after failure, got nil")
 	}
 }
+
+func TestParseStreamAndRunGoTestCaptureGo127Panic(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ParseStream captures panic without OutputType", func(t *testing.T) {
+		t.Parallel()
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/panicprobe"}`,
+			`{"Action":"run","Package":"example.com/panicprobe","Test":"TestBoom"}`,
+			`{"Action":"attr","Package":"example.com/panicprobe","Test":"TestBoom","Key":"` + model.AttrName + `","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"PAN-1\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_slug\":\"pan\",\"module_title\":\"Pan\",\"params\":{},\"qualname\":\"TestBoom\",\"reason\":null,\"records\":[],\"section\":null,\"source\":{\"path\":\"claim_pan_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[],\"title\":\"Panic claim\"}"}`,
+			`{"Action":"output","Package":"example.com/panicprobe","Test":"TestBoom","Output":"=== RUN   TestBoom\n","OutputType":"frame"}`,
+			`{"Action":"output","Package":"example.com/panicprobe","Test":"TestBoom","Output":"--- FAIL: TestBoom (0.00s)\n","OutputType":"frame"}`,
+			`{"Action":"output","Package":"example.com/panicprobe","Test":"TestBoom","Output":"panic: kaboom-sentinel [recovered, repanicked]\n"}`,
+			`{"Action":"fail","Package":"example.com/panicprobe","Test":"TestBoom","Elapsed":0}`,
+			`{"Action":"fail","Package":"example.com/panicprobe","Elapsed":0.007}`,
+		}, "\n") + "\n"
+
+		res, err := runner.ParseStream(strings.NewReader(stream), "")
+		if err != nil {
+			t.Fatalf("ParseStream() error: %v", err)
+		}
+		if !res.HasFailure {
+			t.Fatalf("HasFailure = false, want true")
+		}
+		if !strings.Contains(res.FailureSummary, "panic: kaboom-sentinel") {
+			t.Errorf("FailureSummary = %q, want substring %q", res.FailureSummary, "panic: kaboom-sentinel")
+		}
+		if len(res.Events) != 1 || res.Events[0].Status != model.StatusBroken {
+			t.Fatalf("events = %+v, want 1 broken event", res.Events)
+		}
+		if res.Events[0].Reason == nil || !strings.Contains(*res.Events[0].Reason, "panic: kaboom-sentinel") {
+			t.Errorf("event reason = %v, want substring %q", res.Events[0].Reason, "panic: kaboom-sentinel")
+		}
+	})
+
+	t.Run("RunGoTest captures live Go 1.27 panic", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/paniclive\n\ngo 1.27\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		src := `package paniclive_test
+
+import "testing"
+
+func TestBoom(t *testing.T) {
+	panic("live-kaboom-sentinel")
+}
+`
+		if err := os.WriteFile(filepath.Join(repo, "panic_test.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest() error: %v", err)
+		}
+		if !res.HasFailure {
+			t.Fatalf("HasFailure = false, want true")
+		}
+		if !strings.Contains(res.FailureSummary, "panic: live-kaboom-sentinel") {
+			t.Errorf("FailureSummary = %q, want substring %q", res.FailureSummary, "panic: live-kaboom-sentinel")
+		}
+	})
+}

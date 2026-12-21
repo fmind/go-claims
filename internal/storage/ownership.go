@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -273,7 +274,21 @@ func atomicWriteFile(root *os.Root, base string, data []byte) error {
 }
 
 func pruneStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]struct{}) error {
-	for _, stale := range slices.Sorted(maps.Keys(owned)) {
+	// Remove json/index.json last so an interrupted prune keeps the ownership ledger intact.
+	staleFiles := slices.Collect(maps.Keys(owned))
+	slices.SortFunc(staleFiles, func(a, b string) int {
+		if a == b {
+			return 0
+		}
+		if a == IndexJSONRel {
+			return 1
+		}
+		if b == IndexJSONRel {
+			return -1
+		}
+		return cmp.Compare(a, b)
+	})
+	for _, stale := range staleFiles {
 		if _, keep := desired[stale]; keep {
 			continue
 		}

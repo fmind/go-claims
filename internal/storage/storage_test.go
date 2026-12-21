@@ -439,6 +439,84 @@ func TestFormatTransitionPruningAndDiffTruncation(t *testing.T) {
 		}
 	})
 
+	t.Run("json,markdown to markdown-only prunes slugs after index before index.json", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("chmod 0o555 does not block unlink as root")
+		}
+		repo := t.TempDir()
+		paired := map[string]string{
+			"README.md":       "# Claims\n",
+			"zulu.md":         "# Zulu\n",
+			"json/index.json": `{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"formats":["json","markdown"],"modules":[{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"json":"json/zulu.json","markdown":"zulu.md","slug":"zulu","title":"Zulu"}],"open_items":[],"schema_version":1,"tags":[]}` + "\n",
+			"json/zulu.json":  "{\"schema_version\":1,\"slug\":\"zulu\"}\n",
+		}
+		if err := storage.WriteClaimsDir(repo, "claims", paired); err != nil {
+			t.Fatalf("WriteClaimsDir(paired) error: %v", err)
+		}
+		jsonDir := filepath.Join(repo, "claims", "json")
+		if err := os.Chmod(jsonDir, 0o555); err != nil {
+			t.Fatalf("chmod 0o555 failed: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(jsonDir, 0o755) })
+
+		mdOnly := map[string]string{
+			"README.md": "# Claims\n",
+			"zulu.md":   "# Zulu\n",
+		}
+		err := storage.WriteClaimsDir(repo, "claims", mdOnly)
+		if err == nil {
+			t.Fatal("expected prune failure on read-only json dir")
+		}
+		if !strings.Contains(err.Error(), "json/zulu.json") {
+			t.Fatalf("expected prune to fail on json/zulu.json before json/index.json, got: %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(jsonDir, "index.json")); statErr != nil {
+			t.Fatalf("expected json/index.json to remain intact after failed prune, err=%v", statErr)
+		}
+
+		if err := os.Chmod(jsonDir, 0o755); err != nil {
+			t.Fatalf("chmod 0o755 failed: %v", err)
+		}
+		if err := storage.WriteClaimsDir(repo, "claims", mdOnly); err != nil {
+			t.Fatalf("WriteClaimsDir(mdOnly) after restoring perms error: %v", err)
+		}
+		if _, statErr := os.Stat(jsonDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected claims/json dir to be removed, err=%v", statErr)
+		}
+		if err := storage.WriteClaimsDir(repo, "claims", paired); err != nil {
+			t.Fatalf("WriteClaimsDir(paired) re-enable error: %v", err)
+		}
+	})
+
+	t.Run("empty vs trailing newline produces valid diff", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		indexJSON := `{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"formats":["json","markdown"],"modules":[{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"json":"json/alpha.json","markdown":"alpha.md","slug":"alpha","title":"Alpha"}],"open_items":[],"schema_version":1,"tags":[]}` + "\n"
+		files := map[string]string{
+			"README.md":       "# Claims\n",
+			"alpha.md":        "\n",
+			"json/index.json": indexJSON,
+			"json/alpha.json": "{\"schema_version\":1,\"slug\":\"alpha\"}\n",
+		}
+		if err := storage.WriteClaimsDir(repo, "claims", files); err != nil {
+			t.Fatalf("WriteClaimsDir error: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "claims", "alpha.md"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		diffs, unified, err := storage.CheckClaimsDir(repo, "claims", files)
+		if err != nil {
+			t.Fatalf("CheckClaimsDir error: %v", err)
+		}
+		if !slices.Contains(diffs, "outdated: alpha.md") {
+			t.Fatalf("diffs = %v, want outdated: alpha.md", diffs)
+		}
+		if !strings.Contains(unified, "@@ -0,0 +1,1 @@") {
+			t.Errorf("unified diff missing empty newline hunk:\n%s", unified)
+		}
+	})
+
 	t.Run("unified diff truncates at MaxDiffLines", func(t *testing.T) {
 		t.Parallel()
 		repo := t.TempDir()

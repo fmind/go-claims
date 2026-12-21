@@ -124,7 +124,7 @@ func normalizeKeyWords(name string) []string {
 		if base == "" {
 			base = raw
 		}
-		if len(base) > 3 && strings.HasSuffix(base, "s") && !strings.HasSuffix(base, "ss") {
+		if _, keep := nonSecretMetadataSuffixes[base]; !keep && len(base) > 3 && strings.HasSuffix(base, "s") && !strings.HasSuffix(base, "ss") && !strings.HasSuffix(base, "us") && !strings.HasSuffix(base, "is") {
 			base = base[:len(base)-1]
 		}
 		words = append(words, base)

@@ -469,8 +469,13 @@ func scrubParams(params map[string]any, secrets map[string]struct{}, scrubber *s
 func normalizeParams(params Params, scrubber *sanitize.PathScrubber) (map[string]any, map[string]struct{}, error) {
 	out := make(map[string]any, len(params))
 	secrets := make(map[string]struct{})
+	var firstErr error
 	for _, k := range slices.Sorted(maps.Keys(params)) {
 		raw := params[k]
+		if firstErr != nil {
+			sanitize.HarvestSecrets(raw, secrets, k, 0, nil)
+			continue
+		}
 		cleanKey := sanitize.SanitizeSingleLine(k, scrubber, sanitize.MaxRawCaptureLen, nil)
 		if cleanKey == "" {
 			sanitize.HarvestSecrets(raw, secrets, k, 0, nil)
@@ -485,9 +490,13 @@ func normalizeParams(params Params, scrubber *sanitize.PathScrubber) (map[string
 		norm, err := sanitize.NormalizeValue(raw, scrubber, false, secrets, sanitize.MaxRawCaptureLen, 0)
 		if err != nil {
 			sanitize.HarvestSecrets(raw, secrets, k, 0, nil)
-			return nil, nil, fmt.Errorf("param %q: %w", k, err)
+			firstErr = fmt.Errorf("param %q: %w", k, err)
+			continue
 		}
 		out[cleanKey] = norm
+	}
+	if firstErr != nil {
+		return nil, secrets, firstErr
 	}
 	return out, secrets, nil
 }

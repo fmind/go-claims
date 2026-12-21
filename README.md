@@ -1,6 +1,6 @@
 # go-claims
 
-[![CI](https://github.com/fmind/go-claims/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/go-claims/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/go-claims.svg)](https://pkg.go.dev/github.com/fmind/go-claims) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/go-claims)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
+[![CI](https://github.com/fmind/go-claims/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/go-claims/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/go-claims.svg)](https://pkg.go.dev/github.com/fmind/go-claims) [![Release](https://img.shields.io/github/v/release/fmind/go-claims)](https://github.com/fmind/go-claims/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/go-claims)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
 
 Turn Go acceptance tests into living specifications that never go stale.
 
@@ -125,7 +125,7 @@ Metadata:
 - Tags: `auth` `security`
 ```
 
-It also writes a repository index at `claims/README.md` and JSON reports under `claims/json/` matching the embedded Draft 2020-12 JSON Schema v1.
+It also writes a repository index at `claims/README.md` and JSON reports under `claims/json/` matching the embedded [Draft 2020-12 JSON Schema v1](schemas/v1.json).
 
 ## How It Works
 
@@ -161,17 +161,18 @@ Put background decisions, assumptions, and non-goals in hand-written `claims/CON
 
 ## CLI Reference
 
-| Command    | Purpose                                                                 |
-| ---------- | ----------------------------------------------------------------------- |
-| `generate` | Run `go test -json -count=1`, validate full scope, and write `claims/`  |
-| `check`    | Verify committed `claims/` match test execution without writing to disk |
-| `preview`  | Print rendered Markdown to stdout without writing files (allows `-run`) |
-| `schema`   | Print the embedded Draft 2020-12 JSON Schema v1                         |
-| `version`  | Print the `go-claims` version from Go build info                        |
+| Command            | Purpose                                                                 |
+| ------------------ | ----------------------------------------------------------------------- |
+| `generate` (`gen`) | Run `go test -json -count=1`, validate full scope, and write `claims/`  |
+| `check`            | Verify committed `claims/` match test execution without writing to disk |
+| `preview`          | Print rendered Markdown to stdout without writing files (allows `-run`) |
+| `schema`           | Print the embedded [Draft 2020-12 JSON Schema v1](schemas/v1.json)      |
+| `version`          | Print the `go-claims` version from Go build info                        |
 
 - **Shared flags:** `-dir` (default `claims`), `-root` (default cwd), `-source-lines`, `-race`, and `-stdin`.
 - **Command-specific flags:** `-formats` (default `json,markdown`), `-draft`, and `-test-json` on `generate` and `check`; `-run` on `preview`.
 - **Extra `go test` flags:** Pass build or test flags after `--`.
+- **Exit codes:** `0` on success, `1` on runtime failure or report drift, and `2` on invalid usage.
 
 ### Single-Pass CI and Build Tags
 
@@ -203,7 +204,7 @@ go tool go-claims check ./... -- -tags=acceptance
 - **Keep claim files separate:** Put specs in `claim_<domain>_test.go` and avoid the reserved slugs `context`, `index`, and `readme`.
 - **Record JSON-safe values:** Pass scalars, slices, and string-keyed maps, converting raw `[]byte` with `string(b)` or `claims.Mask(b)`.
 - **Fail-closed safety:** Writes stay confined to the repo root while secrets, host paths, and HTML comments are scrubbed before emission.
-- **No filtering before `--`:** Full runs reject flags before `--`, `-count` values other than `1`, `-args`, and narrowing `-test.*` flags.
+- **No filtering on full runs:** Put `go-claims` flags before `--` and `go test` flags after `--`; full runs reject `go test` flags before `--`, narrowing flags or `-count` values other than `1`, and matching `GOFLAGS` entries.
 - **Right-sized scope:** Skip `go-claims` for browser screenshots, videos, timing histograms, trend dashboards, or Go older than 1.27.
 
 ### Agent Skill

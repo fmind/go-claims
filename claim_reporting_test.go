@@ -30,24 +30,24 @@ func TestRptPairedMarkdownAndJSON(t *testing.T) {
 		Tags:        []string{"cli", "reporting"},
 	}, func(c *claims.C) {
 		c.Step("Generate reports for a project with both claim and plain unit tests", func() {
-			repo := writeFixtureModule(t, "reporting_paired", nil)
-			_, stderr, code := runCLICmd(t, repo, "generate", "./...")
+			repo := writeFixtureModule(c, "reporting_paired", nil)
+			_, stderr, code := runCLICmd(c, repo, "generate", "./...")
 			if code != 0 {
 				c.Fatalf("generate failed: %s", stderr)
 			}
-			tree := readDirTree(t, filepath.Join(repo, "claims"))
+			tree := readDirTree(c, filepath.Join(repo, "claims"))
 			wantFiles := []string{"README.md", "alpha.md", "json/alpha.json", "json/index.json"}
 			if diff := cmp.Diff(wantFiles, slices.Sorted(maps.Keys(tree))); diff != "" {
 				c.Fatalf("generated file list mismatch (-want +got):\n%s", diff)
 			}
-			if _, _, code := runCLICmd(t, repo, "check", "./..."); code != 0 {
+			if _, _, code := runCLICmd(c, repo, "check", "./..."); code != 0 {
 				c.Fatal("expected check to pass immediately after generate")
 			}
 			// Introduce drift and verify check fails without overwriting disk.
 			if err := os.WriteFile(filepath.Join(repo, "claims", "alpha.md"), []byte("# Drift\n"), 0o644); err != nil {
 				c.Fatal(err)
 			}
-			_, errOut, code := runCLICmd(t, repo, "check", "./...")
+			_, errOut, code := runCLICmd(c, repo, "check", "./...")
 			if code == 0 {
 				c.Fatal("expected check to fail on drift")
 			}
@@ -73,8 +73,8 @@ func TestRptMultiPackageAggregation(t *testing.T) {
 		Tags:        []string{"cli", "reporting"},
 	}, func(c *claims.C) {
 		c.Step("Generate claims across two separate packages in one module", func() {
-			repo := writeFixtureModule(t, "reporting_multipkg", nil)
-			_, stderr, code := runCLICmd(t, repo, "generate", "./...")
+			repo := writeFixtureModule(c, "reporting_multipkg", nil)
+			_, stderr, code := runCLICmd(c, repo, "generate", "./...")
 			if code != 0 {
 				c.Fatalf("generate failed: %s", stderr)
 			}
@@ -100,8 +100,8 @@ func TestRptPreviewAndFormats(t *testing.T) {
 		Tags:        []string{"cli", "reporting"},
 	}, func(c *claims.C) {
 		c.Step("Verify filtered preview writes zero files and markdown-only omits json/", func() {
-			repo := writeFixtureModule(t, "reporting_preview", nil)
-			out, stderr, code := runCLICmd(t, repo, "preview", "-run", "TestFirst", "./...")
+			repo := writeFixtureModule(c, "reporting_preview", nil)
+			out, stderr, code := runCLICmd(c, repo, "preview", "-run", "TestFirst", "./...")
 			if code != 0 {
 				c.Fatalf("preview failed: %s", stderr)
 			}
@@ -112,11 +112,11 @@ func TestRptPreviewAndFormats(t *testing.T) {
 				c.Fatal("preview must not create claims/")
 			}
 
-			_, stderr, code = runCLICmd(t, repo, "generate", "-formats", "markdown", "./...")
+			_, stderr, code = runCLICmd(c, repo, "generate", "-formats", "markdown", "./...")
 			if code != 0 {
 				c.Fatalf("markdown-only generate failed: %s", stderr)
 			}
-			tree := readDirTree(t, filepath.Join(repo, "claims"))
+			tree := readDirTree(c, filepath.Join(repo, "claims"))
 			if diff := cmp.Diff([]string{"README.md", "fmt.md"}, slices.Sorted(maps.Keys(tree))); diff != "" {
 				c.Fatalf("markdown-only files mismatch (-want +got):\n%s", diff)
 			}
@@ -130,17 +130,17 @@ func TestRptPreviewAndFormats(t *testing.T) {
 			if err := os.WriteFile(fmtTestPath, []byte(updatedFmtTest), 0o644); err != nil {
 				c.Fatal(err)
 			}
-			_, driftOut, code := runCLICmd(t, repo, "check", "-formats", "markdown", "./...")
+			_, driftOut, code := runCLICmd(c, repo, "check", "-formats", "markdown", "./...")
 			if code == 0 {
 				c.Fatal("expected markdown-only check to fail on drift")
 			}
 			if !strings.Contains(driftOut, "FMT-1-UPDATED") {
 				c.Fatalf("expected unified diff in markdown-only check stderr:\n%s", driftOut)
 			}
-			if _, stderr, code = runCLICmd(t, repo, "generate", "-formats", "markdown", "./..."); code != 0 {
+			if _, stderr, code = runCLICmd(c, repo, "generate", "-formats", "markdown", "./..."); code != 0 {
 				c.Fatalf("markdown-only day-2 generate failed: %s", stderr)
 			}
-			if _, stderr, code = runCLICmd(t, repo, "check", "-formats", "markdown", "./..."); code != 0 {
+			if _, stderr, code = runCLICmd(c, repo, "check", "-formats", "markdown", "./..."); code != 0 {
 				c.Fatalf("markdown-only day-2 check failed: %s", stderr)
 			}
 			c.Record("preview_writes", 0)
@@ -159,20 +159,20 @@ func TestRptPrunePreservesContextAndUnowned(t *testing.T) {
 		Tags:        []string{"reporting", "storage"},
 	}, func(c *claims.C) {
 		c.Step("Generate two modules alongside CONTEXT.md and NOTES.md, then drop one module", func() {
-			repo := writeFixtureModule(t, "reporting_prune", map[string]string{
+			repo := writeFixtureModule(c, "reporting_prune", map[string]string{
 				"claims/CONTEXT.md": "# Context\n",
 				"claims/NOTES.md":   "# Notes\n",
 			})
-			if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+			if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
 				c.Fatalf("initial generate failed: %s", stderr)
 			}
 			if err := os.Remove(filepath.Join(repo, "claim_drop_test.go")); err != nil {
 				c.Fatal(err)
 			}
-			if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+			if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
 				c.Fatalf("second generate failed: %s", stderr)
 			}
-			tree := readDirTree(t, filepath.Join(repo, "claims"))
+			tree := readDirTree(c, filepath.Join(repo, "claims"))
 			want := []string{"CONTEXT.md", "NOTES.md", "README.md", "json/index.json", "json/keep.json", "keep.md"}
 			if diff := cmp.Diff(want, slices.Sorted(maps.Keys(tree))); diff != "" {
 				c.Fatalf("files after prune mismatch (-want +got):\n%s", diff)
@@ -197,13 +197,13 @@ func TestRptDeterminismAcrossShuffle(t *testing.T) {
 		Tags:        []string{"determinism", "reporting"},
 	}, func(c *claims.C) {
 		c.Step("Generate reports under multiple shuffle seeds and assert byte equality", func() {
-			repo := writeFixtureModule(t, "reporting_determinism", nil)
+			repo := writeFixtureModule(c, "reporting_determinism", nil)
 			var baseline map[string][]byte
 			for i, seed := range []string{"101", "202", "303"} {
-				if _, stderr, code := runCLICmd(t, repo, "generate", "./...", "--", "-shuffle="+seed); code != 0 {
+				if _, stderr, code := runCLICmd(c, repo, "generate", "./...", "--", "-shuffle="+seed); code != 0 {
 					c.Fatalf("generate with seed %s failed: %s", seed, stderr)
 				}
-				cur := readDirTree(t, filepath.Join(repo, "claims"))
+				cur := readDirTree(c, filepath.Join(repo, "claims"))
 				if i == 0 {
 					baseline = cur
 					continue

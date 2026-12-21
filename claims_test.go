@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fmind/go-claims"
 )
 
 func TestModuleTestSourceLocationAndSkippedReasonRedaction(t *testing.T) {
@@ -361,5 +363,20 @@ func TestBigInt(t *testing.T) {
 	}
 	if !strings.Contains(mdStr, "`1000000`") {
 		t.Fatalf("Markdown missing plain `1000000`:\n%s", mdStr)
+	}
+}
+
+func TestMaskedValueContract(t *testing.T) {
+	t.Parallel()
+
+	mv := claims.Mask("synth-val")
+	if got := mv.Raw(); got != "synth-val" {
+		t.Errorf("Raw() = %v, want %q", got, "synth-val")
+	}
+	if got := mv.String(); got != "***" {
+		t.Errorf("String() = %q, want %q", got, "***")
+	}
+	if got := mv.GoString(); got != `MaskedValue("***")` {
+		t.Errorf("GoString() = %q, want %q", got, `MaskedValue("***")`)
 	}
 }

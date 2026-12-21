@@ -448,3 +448,77 @@ func TestRenderTableAlignsUTF8RuneWidths(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RenderIndexJSON emits deterministic JSON", func(t *testing.T) {
+		t.Parallel()
+		idx := model.IndexReport{
+			SchemaVersion: model.SchemaVersion,
+			Formats:       model.DefaultFormats(),
+			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+			Modules:       []model.ModuleSummary{},
+			OpenItems:     []model.OpenItem{},
+			Tags:          []model.TagSummary{},
+		}
+		got, err := render.RenderIndexJSON(idx)
+		if err != nil {
+			t.Fatalf("RenderIndexJSON() error: %v", err)
+		}
+		if !strings.HasSuffix(got, "\n") || !strings.Contains(got, `"schema_version": 1`) {
+			t.Errorf("unexpected index JSON:\n%s", got)
+		}
+	})
+
+	t.Run("SortedPreviewFiles puts README.md first", func(t *testing.T) {
+		t.Parallel()
+		got := render.SortedPreviewFiles(map[string]string{
+			"zulu.md":   "",
+			"alpha.md":  "",
+			"README.md": "",
+		})
+		if diff := cmp.Diff([]string{"README.md", "alpha.md", "zulu.md"}, got); diff != "" {
+			t.Errorf("SortedPreviewFiles mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("single-case Reason vs Error lines", func(t *testing.T) {
+		t.Parallel()
+		todoReason := "pending milestone"
+		brokenReason := "assertion failed"
+		report := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "states",
+			Title:         "States",
+			Counts:        model.StatusCounts{Total: 2, Todo: 1, Broken: 1},
+			Claims: []model.ClaimRecord{
+				{
+					ID:             "ST-1",
+					IDExplicit:     true,
+					Title:          "Todo claim",
+					DeclaredStatus: model.DeclaredTodo,
+					Status:         model.StatusTodo,
+					Source:         &model.SourceLocation{Path: "claim_states_test.go"},
+					Cases:          []model.CaseRecord{{Status: model.StatusTodo, Reason: &todoReason}},
+				},
+				{
+					ID:             "ST-2",
+					IDExplicit:     true,
+					Title:          "Broken claim",
+					DeclaredStatus: model.DeclaredImplemented,
+					Status:         model.StatusBroken,
+					Source:         &model.SourceLocation{Path: "claim_states_test.go"},
+					Cases:          []model.CaseRecord{{Status: model.StatusBroken, Reason: &brokenReason}},
+				},
+			},
+		}
+		md := render.RenderModuleMarkdown(report, t.TempDir(), filepath.Join(t.TempDir(), "claims"))
+		if !strings.Contains(md, "Reason: pending milestone") {
+			t.Errorf("missing todo Reason line in markdown:\n%s", md)
+		}
+		if !strings.Contains(md, "Error: assertion failed") {
+			t.Errorf("missing broken Error line in markdown:\n%s", md)
+		}
+	})
+}

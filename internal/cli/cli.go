@@ -12,6 +12,8 @@ import (
 	"syscall"
 
 	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/internal/model"
+	"github.com/fmind/go-claims/internal/runner"
 )
 
 const (
@@ -129,6 +131,16 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 			_, _ = fmt.Fprintf(stderr, "go-claims %s: -formats must specify at least one format (json, markdown)\n", mode)
 			return exitUsage
 		}
+		if _, err := model.ParseFormats(fmts); err != nil {
+			_, _ = fmt.Fprintf(stderr, "go-claims %s: %v\n", mode, err)
+			return exitUsage
+		}
+	}
+	if len(patterns) > 0 {
+		if err := runner.ValidatePatterns(patterns); err != nil {
+			_, _ = fmt.Fprintf(stderr, "go-claims %s: %v\n", mode, err)
+			return exitUsage
+		}
 	}
 
 	testArgs := make([]string, 0, len(extraTestArgs)+3)
@@ -139,6 +151,12 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		testArgs = append(testArgs, "-run", runPat)
 	}
 	testArgs = append(testArgs, extraTestArgs...)
+	if mode != "preview" {
+		if err := runner.ValidateFullRunArgs(testArgs); err != nil {
+			_, _ = fmt.Fprintf(stderr, "go-claims %s: %v\n", mode, err)
+			return exitUsage
+		}
+	}
 
 	opts := claims.Options{
 		Root:        *root,

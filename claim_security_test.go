@@ -27,25 +27,25 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 		Tags:        []string{"security", "storage"},
 	}, func(c *claims.C) {
 		c.Step("Reject escaping and symlinked -dir values", func() {
-			repo := writeFixtureModule(t, "security_ok", nil)
-			outside := t.TempDir()
+			repo := writeFixtureModule(c, "security_ok", nil)
+			outside := c.TempDir()
 			if err := os.Symlink(outside, filepath.Join(repo, "symclaims")); err != nil {
 				c.Fatal(err)
 			}
-			if _, _, code := runCLICmd(t, repo, "generate", "-dir", "../escape", "./..."); code == 0 {
+			if _, _, code := runCLICmd(c, repo, "generate", "-dir", "../escape", "./..."); code == 0 {
 				c.Fatal("expected escaping -dir to be rejected")
 			}
-			if _, _, code := runCLICmd(t, repo, "generate", "-dir", "symclaims", "./..."); code == 0 {
+			if _, _, code := runCLICmd(c, repo, "generate", "-dir", "symclaims", "./..."); code == 0 {
 				c.Fatal("expected symlinked -dir to be rejected")
 			}
 			c.Record("symlink_rejected", true)
 		})
 
 		c.Step("Refuse overwriting unowned files and tampered index.json entries", func() {
-			repo := writeFixtureModule(t, "security_ok", map[string]string{
+			repo := writeFixtureModule(c, "security_ok", map[string]string{
 				"claims/ok.md": "hand-written content\n",
 			})
-			if _, _, code := runCLICmd(t, repo, "generate", "./..."); code == 0 {
+			if _, _, code := runCLICmd(c, repo, "generate", "./..."); code == 0 {
 				c.Fatal("expected unowned file overwrite to be refused")
 			}
 			if err := os.MkdirAll(filepath.Join(repo, "claims", "json"), 0o755); err != nil {
@@ -55,7 +55,7 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(repo, "claims", "json", "index.json"), []byte(tampered), 0o644); err != nil {
 				c.Fatal(err)
 			}
-			if _, _, code := runCLICmd(t, repo, "generate", "./..."); code == 0 {
+			if _, _, code := runCLICmd(c, repo, "generate", "./..."); code == 0 {
 				c.Fatal("expected tampered index.json to be rejected")
 			}
 			c.Record("tampered_index", "rejected")
@@ -73,8 +73,8 @@ func TestSecMarkdownSafety(t *testing.T) {
 		Tags:        []string{"markdown", "security"},
 	}, func(c *claims.C) {
 		c.Step("Verify active HTML and JS links are escaped in Markdown while JSON stays unescaped", func() {
-			repo := writeFixtureModule(t, "security_markdown", nil)
-			if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+			repo := writeFixtureModule(c, "security_markdown", nil)
+			if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
 				c.Fatalf("generate failed: %s", stderr)
 			}
 			md, err := os.ReadFile(filepath.Join(repo, "claims", "md.md"))
@@ -111,22 +111,22 @@ func TestSecPartialRunGuards(t *testing.T) {
 		Tags:        []string{"cli", "security"},
 	}, func(c *claims.C) {
 		c.Step("Generate baseline across two packages and verify partial runs are rejected", func() {
-			repo := writeFixtureModule(t, "security_partial", nil)
-			if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+			repo := writeFixtureModule(c, "security_partial", nil)
+			if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
 				c.Fatalf("baseline generate failed: %s", stderr)
 			}
-			before := readDirTree(t, filepath.Join(repo, "claims"))
+			before := readDirTree(c, filepath.Join(repo, "claims"))
 
-			if _, _, code := runCLICmd(t, repo, "generate", "./pkg/a"); code == 0 {
+			if _, _, code := runCLICmd(c, repo, "generate", "./pkg/a"); code == 0 {
 				c.Fatal("expected partial package generate to fail closed")
 			}
-			if _, _, code := runCLICmd(t, repo, "generate", "./...", "--", "-run", "TestA"); code == 0 {
+			if _, _, code := runCLICmd(c, repo, "generate", "./...", "--", "-run", "TestA"); code == 0 {
 				c.Fatal("expected filtered -run generate to fail closed")
 			}
-			if _, _, code := runCLICmd(t, repo, "check", "./pkg/a"); code == 0 {
+			if _, _, code := runCLICmd(c, repo, "check", "./pkg/a"); code == 0 {
 				c.Fatal("expected partial package check to fail closed")
 			}
-			after := readDirTree(t, filepath.Join(repo, "claims"))
+			after := readDirTree(c, filepath.Join(repo, "claims"))
 			if diff := cmp.Diff(before, after); diff != "" {
 				c.Fatalf("partial run modified claims/ contents (-before +after):\n%s", diff)
 			}

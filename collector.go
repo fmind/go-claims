@@ -180,6 +180,15 @@ func (col *collector) freezeRecords() []model.RecordEntry {
 	return out
 }
 
+func (col *collector) addSecrets(extra map[string]struct{}) {
+	if len(extra) == 0 {
+		return
+	}
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	maps.Copy(col.secrets, extra)
+}
+
 func (col *collector) snapshotSecrets() map[string]struct{} {
 	col.mu.Lock()
 	defer col.mu.Unlock()

@@ -25,8 +25,8 @@ func TestLifeTodoStrictExpectedFailure(t *testing.T) {
 		Tags:        []string{"lifecycle"},
 	}, func(c *claims.C) {
 		c.Step("Confirm failing todo spec succeeds in draft mode and records status as todo", func() {
-			repo := writeFixtureModule(t, "lifecycle_todo", nil)
-			_, stderr, code := runCLICmd(t, repo, "generate", "-draft", "./...")
+			repo := writeFixtureModule(c, "lifecycle_todo", nil)
+			_, stderr, code := runCLICmd(c, repo, "generate", "-draft", "./...")
 			if code != 0 {
 				c.Fatalf("expected draft generate to succeed, got code %d: %s", code, stderr)
 			}
@@ -41,15 +41,15 @@ func TestLifeTodoStrictExpectedFailure(t *testing.T) {
 		})
 
 		c.Step("Confirm passing todo spec fails loudly as broken on plain go test and generate", func() {
-			repo := writeFixtureModule(t, "lifecycle_xpass", nil)
-			out, code := runGoTestCmd(t, repo, "./...")
+			repo := writeFixtureModule(c, "lifecycle_xpass", nil)
+			out, code := runGoTestCmd(c, repo, "./...")
 			if code == 0 {
 				c.Fatalf("expected plain go test to fail on unexpected todo pass, got code 0:\n%s", out)
 			}
 			if !strings.Contains(out, "unexpectedly passed") {
 				c.Fatalf("expected explicit XPASS failure message, got:\n%s", out)
 			}
-			_, _, genCode := runCLICmd(t, repo, "generate", "-draft", "./...")
+			_, _, genCode := runCLICmd(c, repo, "generate", "-draft", "./...")
 			if genCode == 0 {
 				c.Fatal("expected generate to fail on unexpected todo pass")
 			}
@@ -68,8 +68,8 @@ func TestLifeStatesAndCaseOverrides(t *testing.T) {
 		Tags:        []string{"lifecycle"},
 	}, func(c *claims.C) {
 		c.Step("Run mixed lifecycle suite with skipped claim and per-case todo override", func() {
-			repo := writeFixtureModule(t, "lifecycle_states", nil)
-			_, stderr, code := runCLICmd(t, repo, "generate", "./...")
+			repo := writeFixtureModule(c, "lifecycle_states", nil)
+			_, stderr, code := runCLICmd(c, repo, "generate", "./...")
 			if code != 0 {
 				c.Fatalf("generate failed: %s", stderr)
 			}
@@ -99,8 +99,8 @@ func TestLifeStepsAndNestedRecording(t *testing.T) {
 		Tags:        []string{"lifecycle", "reporting"},
 	}, func(c *claims.C) {
 		c.Step("Verify nested steps and records appear in Markdown and JSON", func() {
-			repo := writeFixtureModule(t, "lifecycle_steps", nil)
-			_, stderr, code := runCLICmd(t, repo, "generate", "./...")
+			repo := writeFixtureModule(c, "lifecycle_steps", nil)
+			_, stderr, code := runCLICmd(c, repo, "generate", "./...")
 			if code != 0 {
 				c.Fatalf("generate failed: %s", stderr)
 			}
@@ -129,8 +129,8 @@ func TestLifeParallelRaceFree(t *testing.T) {
 		Tags:        []string{"determinism", "lifecycle"},
 	}, func(c *claims.C) {
 		c.Step("Run multiple parallel claims under -race and confirm isolated records", func() {
-			repo := writeFixtureModule(t, "lifecycle_parallel", nil)
-			_, stderr, code := runCLICmd(t, repo, "generate", "-race", "./...")
+			repo := writeFixtureModule(c, "lifecycle_parallel", nil)
+			_, stderr, code := runCLICmd(c, repo, "generate", "-race", "./...")
 			if code != 0 {
 				c.Fatalf("generate -race failed: %s", stderr)
 			}

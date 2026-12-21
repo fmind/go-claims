@@ -178,11 +178,15 @@ func (p *streamParser) recordAttr(te TestEvent) error {
 }
 
 func (p *streamParser) recordOutput(te TestEvent) {
-	if te.Test == "" || te.OutputType != "error" {
+	if te.Test == "" {
 		return
 	}
 	trimmed := strings.TrimSpace(te.Output)
 	if trimmed == "" {
+		return
+	}
+	isPanic := te.OutputType == "" && (strings.HasPrefix(trimmed, "panic:") || strings.HasPrefix(trimmed, "fatal error:"))
+	if te.OutputType != "error" && !isPanic {
 		return
 	}
 	tk := testKey{pkg: te.Package, test: te.Test}

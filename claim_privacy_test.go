@@ -25,12 +25,12 @@ func TestPrivRedactSecretsPathsAndUnicode(t *testing.T) {
 	}, func(c *claims.C) {
 		c.Step("Run a claim suite with synthetic secrets, local paths, AI metrics, and hostile Unicode", func() {
 			secret := "synth-secret-value-48291"
-			repo := writeFixtureModule(t, "privacy_redact", nil, "__SECRET__", secret)
-			_, stderr, code := runCLICmd(t, repo, "generate", "./...")
+			repo := writeFixtureModule(c, "privacy_redact", nil, "__SECRET__", secret)
+			_, stderr, code := runCLICmd(c, repo, "generate", "./...")
 			if code != 0 {
 				c.Fatalf("generate failed: %s", stderr)
 			}
-			tree := readDirTree(t, filepath.Join(repo, "claims"))
+			tree := readDirTree(c, filepath.Join(repo, "claims"))
 			for name, data := range tree {
 				text := string(data)
 				if strings.Contains(text, secret) {
@@ -69,12 +69,12 @@ func TestPrivTransientSecretsScrubErrorsAndParams(t *testing.T) {
 		c.Step("Run a failing todo case containing distinct masked secrets in sibling params and past record caps", func() {
 			paramSecret := "synth-runtime-secret-66420"
 			lateSecret := "synth-late-cap-secret-91357"
-			repo := writeFixtureModule(t, "privacy_transient", nil, "__PARAM_SECRET__", paramSecret, "__LATE_SECRET__", lateSecret)
-			_, stderr, code := runCLICmd(t, repo, "generate", "-draft", "./...")
+			repo := writeFixtureModule(c, "privacy_transient", nil, "__PARAM_SECRET__", paramSecret, "__LATE_SECRET__", lateSecret)
+			_, stderr, code := runCLICmd(c, repo, "generate", "-draft", "./...")
 			if code != 0 {
 				c.Fatalf("generate -draft failed: %s", stderr)
 			}
-			tree := readDirTree(t, filepath.Join(repo, "claims"))
+			tree := readDirTree(c, filepath.Join(repo, "claims"))
 			for name, data := range tree {
 				if strings.Contains(string(data), paramSecret) || strings.Contains(string(data), lateSecret) {
 					c.Fatalf("transient secret leaked in %s:\n%s", name, data)
