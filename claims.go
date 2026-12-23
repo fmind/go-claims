@@ -44,6 +44,7 @@ type Status string
 const (
 	// Implemented is the default active claim status.
 	Implemented Status = ""
+	//nolint:godox // Todo is the exported Status constant name
 	// Todo marks a planned claim that runs as a strict expected failure.
 	Todo Status = "todo"
 	// Skipped marks deferred behavior without executing the test body.

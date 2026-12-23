@@ -228,31 +228,35 @@ func ScrubSecrets(text string, secrets map[string]struct{}) string {
 			text = strings.ReplaceAll(text, secret, RedactedPlaceholder)
 		}
 		if len(secret) >= MinTruncatedSecretPrefixLen {
-			hasMarker := strings.HasSuffix(text, TruncationMarker)
-			body := text
-			if hasMarker {
-				body = strings.TrimSuffix(text, TruncationMarker)
-			}
-			prefix := secret[:MinTruncatedSecretPrefixLen]
-			start := 0
-			for {
-				idx := strings.Index(body[start:], prefix)
-				if idx == -1 {
-					break
-				}
-				abs := start + idx
-				if strings.HasPrefix(secret, body[abs:]) {
-					text = body[:abs] + RedactedPlaceholder
-					if hasMarker {
-						text += TruncationMarker
-					}
-					break
-				}
-				start = abs + 1
-			}
+			text = scrubTruncatedPrefix(text, secret)
 		}
 	}
 	return text
+}
+
+func scrubTruncatedPrefix(text, secret string) string {
+	hasMarker := strings.HasSuffix(text, TruncationMarker)
+	body := text
+	if hasMarker {
+		body = strings.TrimSuffix(text, TruncationMarker)
+	}
+	prefix := secret[:MinTruncatedSecretPrefixLen]
+	start := 0
+	for {
+		idx := strings.Index(body[start:], prefix)
+		if idx == -1 {
+			return text
+		}
+		abs := start + idx
+		if strings.HasPrefix(secret, body[abs:]) {
+			redacted := body[:abs] + RedactedPlaceholder
+			if hasMarker {
+				redacted += TruncationMarker
+			}
+			return redacted
+		}
+		start = abs + 1
+	}
 }
 
 func addSecretCandidate(candidate string, sink map[string]struct{}) {
@@ -466,29 +470,41 @@ func HarvestSecrets(value any, sink map[string]struct{}, key string, depth int, 
 			HarvestSecrets(rv.Elem().Interface(), sink, key, depth+1, budget)
 		}
 	case reflect.Map:
-		iter := rv.MapRange()
-		for iter.Next() && *budget > 0 {
-			childKey := ""
-			if iter.Key().Kind() == reflect.String {
-				childKey = iter.Key().String()
-			}
-			HarvestSecrets(iter.Value().Interface(), sink, childKey, depth+1, budget)
-		}
+		harvestMapSecrets(rv, sink, depth+1, budget)
 	case reflect.Slice, reflect.Array:
-		for i := range rv.Len() {
-			if *budget <= 0 {
-				break
-			}
-			HarvestSecrets(rv.Index(i).Interface(), sink, "", depth+1, budget)
-		}
+		harvestSeqSecrets(rv, sink, depth+1, budget)
 	case reflect.Struct:
-		for _, f := range rv.Fields() {
-			if *budget <= 0 {
-				break
-			}
-			if f.CanInterface() {
-				HarvestSecrets(f.Interface(), sink, "", depth+1, budget)
-			}
+		harvestStructSecrets(rv, sink, depth+1, budget)
+	}
+}
+
+func harvestMapSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int) {
+	iter := rv.MapRange()
+	for iter.Next() && *budget > 0 {
+		childKey := ""
+		if iter.Key().Kind() == reflect.String {
+			childKey = iter.Key().String()
+		}
+		HarvestSecrets(iter.Value().Interface(), sink, childKey, depth, budget)
+	}
+}
+
+func harvestSeqSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int) {
+	for i := range rv.Len() {
+		if *budget <= 0 {
+			return
+		}
+		HarvestSecrets(rv.Index(i).Interface(), sink, "", depth, budget)
+	}
+}
+
+func harvestStructSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int) {
+	for sf, f := range rv.Fields() {
+		if *budget <= 0 {
+			return
+		}
+		if f.CanInterface() {
+			HarvestSecrets(f.Interface(), sink, sf.Name, depth, budget)
 		}
 	}
 }
@@ -497,11 +513,11 @@ func HarvestSecrets(value any, sink map[string]struct{}, key string, depth int, 
 // Defined scalar types are accepted; raw byte slices, arbitrary structs, pointers, funcs, and chans are rejected.
 func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[string]struct{}, maxLen, depth int) (any, error) {
 	if forceMask {
-		recordSecret(value, sink, depth, nil)
+		recordSecret(value, sink, 0, nil)
 		return RedactedPlaceholder, nil
 	}
 	if inner, ok := unwrapMasked(value); ok {
-		recordSecret(inner, sink, depth, nil)
+		recordSecret(inner, sink, 0, nil)
 		return RedactedPlaceholder, nil
 	}
 	if value == nil {
@@ -523,7 +539,7 @@ func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return strconv.FormatFloat(f, 'g', -1, 32), nil
 		}
-		return f, nil
+		return float32(f), nil
 	case reflect.Float64:
 		f := rv.Float()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -537,7 +553,7 @@ func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[
 	}
 
 	if depth >= MaxRecordDepth {
-		HarvestSecrets(value, sink, "", depth, nil)
+		HarvestSecrets(value, sink, "", 0, nil)
 		return TruncationMarker, nil
 	}
 
@@ -566,7 +582,7 @@ func normalizeSlice(value any, rv reflect.Value, scrubber *PathScrubber, sink ma
 			if i == MaxCollectionItems {
 				items = append(items, TruncationMarker)
 			}
-			HarvestSecrets(rv.Index(i).Interface(), sink, "", depth+1, &budget)
+			HarvestSecrets(rv.Index(i).Interface(), sink, "", 0, &budget)
 			continue
 		}
 		elem, err := NormalizeValue(rv.Index(i).Interface(), scrubber, false, sink, maxLen, depth+1)
@@ -604,12 +620,12 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 			if i == MaxCollectionItems {
 				res["_truncated"] = TruncationMarker
 			}
-			HarvestSecrets(pair.v, sink, pair.k, depth+1, &budget)
+			HarvestSecrets(pair.v, sink, pair.k, 0, &budget)
 			continue
 		}
 		cleanKey := SanitizeSingleLine(pair.k, scrubber, maxLen, nil)
 		if ShouldMaskEntry(pair.k, pair.v) {
-			recordSecret(pair.v, sink, depth+1, &budget)
+			recordSecret(pair.v, sink, 0, &budget)
 			res[cleanKey] = RedactedPlaceholder
 			continue
 		}

@@ -44,6 +44,16 @@ func TestValidateTestArgsRejectsNarrowingFlags(t *testing.T) {
 		{"-o=out.test"},
 		{"-o", "out.test"},
 		{"-json"},
+		{"-cpu=1,2"},
+		{"-cpu", "1,2"},
+		{"-test.cpu=1,2"},
+		{"--cpu=1,2"},
+		{"-cpu=0"},
+		{"-cpu=-1"},
+		{"-cpu=1,"},
+		{"-cpu="},
+		{"-cpu"},
+		{"-cpu=abc"},
 	}
 	for _, args := range narrowing {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -58,6 +68,9 @@ func TestValidateTestArgsRejectsNarrowingFlags(t *testing.T) {
 		{},
 		{"-race"},
 		{"-count=1"},
+		{"-cpu=1"},
+		{"-cpu", "2"},
+		{"-test.cpu=4"},
 		{"-shuffle=on"},
 		{"-timeout=2m"},
 	}
@@ -308,6 +321,7 @@ func TestValidateGOFLAGS(t *testing.T) {
 	for _, bad := range []string{
 		"-short",
 		"-count=2",
+		"-cpu=1,2",
 		"-exec=echo",
 		"-toolexec=sh",
 		"-c",
@@ -373,6 +387,7 @@ import (
 
 func TestMain(m *testing.M) {
 	fmt.Println("Test DB ready")
+	fmt.Println("Testä")
 	os.Exit(m.Run())
 }
 
@@ -383,6 +398,8 @@ func TestRealClaim(t *testing.T) {
 		Title:  "Works with TestMain prose",
 	}, func(c *claims.C) {})
 }
+
+func TestΩ(t *testing.T) {}
 `
 	if err := os.WriteFile(filepath.Join(repo, "claim_tm_test.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -491,4 +508,40 @@ func TestBoom(t *testing.T) {
 			t.Errorf("FailureSummary = %q, want substring %q", res.FailureSummary, "panic: live-kaboom-sentinel")
 		}
 	})
+}
+
+func TestParseStreamPreserves64BitIntegers(t *testing.T) {
+	t.Parallel()
+
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/intprobe"}`,
+		`{"Action":"run","Package":"example.com/intprobe","Test":"TestBigInt"}`,
+		`{"Action":"attr","Package":"example.com/intprobe","Test":"TestBigInt","Key":"` + model.AttrName + `","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"INT-1\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_slug\":\"ints\",\"module_title\":\"Ints\",\"params\":{\"p_lo\":9007199254740992,\"p_hi\":9007199254740993,\"p_max\":18446744073709551615},\"qualname\":\"TestBigInt\",\"reason\":null,\"records\":[{\"key\":\"i64\",\"value\":9007199254740993},{\"key\":\"u64\",\"value\":18446744073709551615}],\"section\":null,\"source\":{\"path\":\"claim_ints_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[],\"title\":\"Big integers\"}"}`,
+		`{"Action":"pass","Package":"example.com/intprobe","Test":"TestBigInt","Elapsed":0}`,
+		`{"Action":"pass","Package":"example.com/intprobe","Elapsed":0.001}`,
+	}, "\n") + "\n"
+
+	res, err := runner.ParseStream(strings.NewReader(stream), "")
+	if err != nil {
+		t.Fatalf("ParseStream() error: %v", err)
+	}
+	if len(res.Events) != 1 {
+		t.Fatalf("got %d events, want 1", len(res.Events))
+	}
+	ev := res.Events[0]
+	if got, ok := ev.Params["p_lo"].(int64); !ok || got != 9007199254740992 {
+		t.Errorf("Params[p_lo] = %#v (%T), want int64(9007199254740992)", ev.Params["p_lo"], ev.Params["p_lo"])
+	}
+	if got, ok := ev.Params["p_hi"].(int64); !ok || got != 9007199254740993 {
+		t.Errorf("Params[p_hi] = %#v (%T), want int64(9007199254740993)", ev.Params["p_hi"], ev.Params["p_hi"])
+	}
+	if got, ok := ev.Params["p_max"].(uint64); !ok || got != 18446744073709551615 {
+		t.Errorf("Params[p_max] = %#v (%T), want uint64(18446744073709551615)", ev.Params["p_max"], ev.Params["p_max"])
+	}
+	if got, ok := ev.Records[0].Value.(int64); !ok || got != 9007199254740993 {
+		t.Errorf("Records[0].Value = %#v (%T), want int64(9007199254740993)", ev.Records[0].Value, ev.Records[0].Value)
+	}
+	if got, ok := ev.Records[1].Value.(uint64); !ok || got != 18446744073709551615 {
+		t.Errorf("Records[1].Value = %#v (%T), want uint64(18446744073709551615)", ev.Records[1].Value, ev.Records[1].Value)
+	}
 }

@@ -27,7 +27,7 @@ var (
 		"readme":  {},
 	}
 
-	ansiRe          = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+	ansiRe          = regexp.MustCompile(`\x1b(?:\[[0-?]*[\x20-\x2f]*[\x40-\x7e]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[\x40-\x5a\\-_])`)
 	camelBoundaryRe = regexp.MustCompile(`([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])`)
 	nonAlnumRe      = regexp.MustCompile(`[^A-Za-z0-9]+`)
 	multiSpaceRe    = regexp.MustCompile(`[ ]{2,}`)
@@ -71,37 +71,45 @@ func stripUnsafe(text string, multiline, expandTab bool) string {
 	var out strings.Builder
 	out.Grow(len(cleaned))
 	for _, r := range cleaned {
-		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) {
-			continue
-		}
-		if unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
-			if multiline {
-				out.WriteByte('\n')
-			} else {
-				out.WriteByte(' ')
-			}
-			continue
-		}
-		if unicode.Is(unicode.Cc, r) {
-			switch r {
-			case '\n':
-				if multiline {
-					out.WriteByte('\n')
-				} else {
-					out.WriteByte(' ')
-				}
-			case '\t':
-				if multiline && expandTab {
-					out.WriteString("    ")
-				} else {
-					out.WriteByte(' ')
-				}
-			}
-			continue
-		}
-		out.WriteRune(r)
+		writeSafeRune(&out, r, multiline, expandTab)
 	}
 	return out.String()
+}
+
+func writeSafeRune(out *strings.Builder, r rune, multiline, expandTab bool) {
+	if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) {
+		return
+	}
+	if unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+		if multiline {
+			out.WriteByte('\n')
+		} else {
+			out.WriteByte(' ')
+		}
+		return
+	}
+	if unicode.Is(unicode.Cc, r) {
+		writeSafeControlRune(out, r, multiline, expandTab)
+		return
+	}
+	out.WriteRune(r)
+}
+
+func writeSafeControlRune(out *strings.Builder, r rune, multiline, expandTab bool) {
+	switch r {
+	case '\n':
+		if multiline {
+			out.WriteByte('\n')
+		} else {
+			out.WriteByte(' ')
+		}
+	case '\t':
+		if multiline && expandTab {
+			out.WriteString("    ")
+		} else {
+			out.WriteByte(' ')
+		}
+	}
 }
 
 // StripHTMLComments removes HTML comments (including nested wrappers) in linear time and neutralizes residual openers.

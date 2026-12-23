@@ -77,6 +77,7 @@ go tool go-claims check ./... -- -tags=acceptance
 ### Test lifecycle and isolation
 
 - **Use `c.*`, not outer `t.*`, inside `claims.Test`**: Calling `t.Fatal` bypasses `claims.Todo` isolation, and calling `t.TempDir` skips deterministic `<tmp>/` path scrubbing.
+- **Record case evidence on the `c.Case` handle**: Each sub-case emits its own event; parent `c.Step`, `c.Note`, and `c.Record` entries are not emitted on success (parent `c.TempDir` and masked secrets still propagate).
 - **Remove `claims.Todo` once tests pass**: Planned specs stay green while failing and fail loudly the moment assertions pass.
 - **Skip `TestMain` hooks**: Cross-package aggregation runs in `cmd/go-claims`, so test packages need no `TestMain` boilerplate.
 

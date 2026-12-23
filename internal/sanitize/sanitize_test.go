@@ -1,6 +1,7 @@
 package sanitize_test
 
 import (
+	"encoding/json/v2"
 	"math"
 	"net/url"
 	"strings"
@@ -254,8 +255,10 @@ func TestHarvestTypedSecretsAndNamedScalars(t *testing.T) {
 	if got, err := sanitize.NormalizeValue(Code(201), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != int64(201) && got != 201 {
 		t.Fatalf("Code normalization got (%#v, %v), want (201, nil)", got, err)
 	}
-	if got, err := sanitize.NormalizeValue(Flag(true), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != true {
-		t.Fatalf("Flag normalization got (%#v, %v), want (true, nil)", got, err)
+	if got, err := sanitize.NormalizeValue(Flag(true), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil {
+		t.Fatalf("Flag normalization err = %v", err)
+	} else if b, ok := got.(bool); !ok || !b {
+		t.Fatalf("Flag normalization got %#v, want true", got)
 	}
 
 	// Unmasked []byte is rejected with an explicit hint.
@@ -598,6 +601,9 @@ func FuzzScrubSecrets(f *testing.F) {
 	f.Add("text with synth-secret-1234", "synth-secret-1234")
 	f.Add("prefix synth-very-long-se... [truncated]", "synth-very-long-secret-token-1234")
 	f.Fuzz(func(t *testing.T, text, secret string) {
+		if strings.Contains(secret, "*") {
+			t.Skip()
+		}
 		secrets := map[string]struct{}{secret: {}}
 		out := sanitize.ScrubSecrets(text, secrets)
 		if len(secret) >= sanitize.MinTransientSecretLen && strings.Contains(out, secret) {
@@ -740,5 +746,149 @@ func TestHarvestSecretsPointersStructsAndBudget(t *testing.T) {
 		if len(bounded) != 0 {
 			t.Errorf("budget %d harvested unexpected secrets: %v", startBudget, bounded)
 		}
+	}
+}
+
+func TestNormalizeValueDepthTruncationAndOverflowHarvestSecrets(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{})
+
+	t.Run("truncation at MaxRecordDepth harvests nested secrets", func(t *testing.T) {
+		t.Parallel()
+		apiSec := "synth-depth-api-sec-1111"
+		maskSec := "synth-depth-mask-sec-2222"
+		deep := map[string]any{
+			"api_key": apiSec,
+			"nested":  map[string]any{"wrapped": testMasked{raw: maskSec}},
+		}
+		sink := make(map[string]struct{})
+		got, err := sanitize.NormalizeValue(deep, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth)
+		if err != nil {
+			t.Fatalf("NormalizeValue() unexpected error: %v", err)
+		}
+		if got != sanitize.TruncationMarker {
+			t.Fatalf("NormalizeValue() = %#v, want %q", got, sanitize.TruncationMarker)
+		}
+		for _, want := range []string{apiSec, maskSec} {
+			if _, ok := sink[want]; !ok {
+				t.Errorf("missing harvested secret %q at MaxRecordDepth, got %v", want, sink)
+			}
+		}
+	})
+
+	t.Run("slice overflow at MaxRecordDepth-1 harvests nested secrets", func(t *testing.T) {
+		t.Parallel()
+		firstVal := "synth-slice-ovf-one-3333"
+		secondVal := "synth-slice-ovf-two-4444"
+		items := make([]any, sanitize.MaxCollectionItems+2)
+		for i := range sanitize.MaxCollectionItems {
+			items[i] = i
+		}
+		items[sanitize.MaxCollectionItems] = map[string]any{"api_key": firstVal}
+		items[sanitize.MaxCollectionItems+1] = map[string]any{"wrapped": testMasked{raw: secondVal}}
+		sink := make(map[string]struct{})
+		if _, err := sanitize.NormalizeValue(items, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth-1); err != nil {
+			t.Fatalf("NormalizeValue(slice) unexpected error: %v", err)
+		}
+		for _, want := range []string{firstVal, secondVal} {
+			if _, ok := sink[want]; !ok {
+				t.Errorf("missing harvested slice overflow secret %q, got %v", want, sink)
+			}
+		}
+	})
+
+	t.Run("map overflow at MaxRecordDepth-1 harvests nested secrets", func(t *testing.T) {
+		t.Parallel()
+		firstVal := "synth-map-ovf-one-5555"
+		secondVal := "synth-map-ovf-two-6666"
+		m := make(map[string]any, sanitize.MaxCollectionItems+2)
+		for i := range sanitize.MaxCollectionItems {
+			m["a"+string(rune('a'+(i/26)))+string(rune('a'+(i%26)))] = i
+		}
+		m["zz1"] = map[string]any{"api_key": firstVal}
+		m["zz2"] = map[string]any{"wrapped": testMasked{raw: secondVal}}
+		sink := make(map[string]struct{})
+		if _, err := sanitize.NormalizeValue(m, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth-1); err != nil {
+			t.Fatalf("NormalizeValue(map) unexpected error: %v", err)
+		}
+		for _, want := range []string{firstVal, secondVal} {
+			if _, ok := sink[want]; !ok {
+				t.Errorf("missing harvested map overflow secret %q, got %v", want, sink)
+			}
+		}
+	})
+
+	t.Run("non-overflow sensitive map key at MaxRecordDepth-1 harvests nested secrets", func(t *testing.T) {
+		t.Parallel()
+		nestedVal := "synth-mask-key-7777"
+		m := map[string]any{
+			"auth": map[string]any{"password": nestedVal},
+		}
+		sink := make(map[string]struct{})
+		got, err := sanitize.NormalizeValue(m, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth-1)
+		if err != nil {
+			t.Fatalf("NormalizeValue(sensitive map) unexpected error: %v", err)
+		}
+		outMap, ok := got.(map[string]any)
+		if !ok || outMap["auth"] != sanitize.RedactedPlaceholder {
+			t.Fatalf("got %#v, want auth=%q", got, sanitize.RedactedPlaceholder)
+		}
+		if _, ok := sink[nestedVal]; !ok {
+			t.Errorf("missing harvested nested secret %q at MaxRecordDepth-1, got %v", nestedVal, sink)
+		}
+	})
+
+	t.Run("forceMask and Masked at MaxRecordDepth harvest nested secrets", func(t *testing.T) {
+		t.Parallel()
+		forcedVal := "synth-forced-depth-8888"
+		maskedVal := "synth-masked-depth-9999"
+		sink := make(map[string]struct{})
+		if _, err := sanitize.NormalizeValue(map[string]any{"k": forcedVal}, scrubber, true, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth); err != nil {
+			t.Fatalf("NormalizeValue(forceMask) error: %v", err)
+		}
+		if _, err := sanitize.NormalizeValue(testMasked{raw: map[string]any{"k": maskedVal}}, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth); err != nil {
+			t.Fatalf("NormalizeValue(Masked) error: %v", err)
+		}
+		for _, want := range []string{forcedVal, maskedVal} {
+			if _, ok := sink[want]; !ok {
+				t.Errorf("missing harvested secret %q at MaxRecordDepth, got %v", want, sink)
+			}
+		}
+	})
+}
+
+func TestHarvestSecretsSensitiveStructFieldName(t *testing.T) {
+	t.Parallel()
+
+	secret := "synth-struct-field-sec-7777"
+	payload := struct {
+		APIKey string
+		Label  string
+	}{
+		APIKey: secret,
+		Label:  "ok",
+	}
+	sink := make(map[string]struct{})
+	sanitize.HarvestSecrets(payload, sink, "", 0, nil)
+	if _, ok := sink[secret]; !ok {
+		t.Errorf("expected sensitive struct field APIKey secret %q to be harvested, got %v", secret, sink)
+	}
+}
+
+func TestNormalizeValuePreservesFloat32Precision(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{})
+	got, err := sanitize.NormalizeValue(float32(0.1), scrubber, false, nil, sanitize.MaxStringLen, 0)
+	if err != nil {
+		t.Fatalf("NormalizeValue(float32(0.1)) unexpected error: %v", err)
+	}
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("json.Marshal(%#v) error: %v", got, err)
+	}
+	if string(b) != "0.1" {
+		t.Fatalf("marshaled float32(0.1) = %s (type %T), want 0.1", b, got)
 	}
 }

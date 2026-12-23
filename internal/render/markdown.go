@@ -50,8 +50,7 @@ func renderTable(headers []string, rows [][]string, rightAlign map[int]bool) []s
 		}
 	}
 	lines := make([]string, 0, len(rows)+2)
-	lines = append(lines, formatRow(headers, false))
-	lines = append(lines, "| "+strings.Join(seps, " | ")+" |")
+	lines = append(lines, formatRow(headers, false), "| "+strings.Join(seps, " | ")+" |")
 	for _, r := range rows {
 		lines = append(lines, formatRow(r, true))
 	}
@@ -246,38 +245,37 @@ func renderParametrizedCaseDetails(cases []model.CaseRecord, omitted int) []stri
 			}
 		}
 		if same {
-			var shared []string
-			if len(nonEmpty[0].steps) > 0 {
-				shared = append(shared, "")
-				shared = append(shared, nonEmpty[0].steps...)
-			}
-			if len(nonEmpty[0].recs) > 0 {
-				shared = append(shared, "")
-				shared = append(shared, nonEmpty[0].recs...)
-			}
-			return shared
+			return appendCaseBlocks(nil, nonEmpty[0].steps, nonEmpty[0].recs)
 		}
 	}
 	var lines []string
 	for _, d := range nonEmpty {
-		keys := slices.Sorted(maps.Keys(d.cs.Params))
-		parts := make([]string, len(keys))
-		for i, k := range keys {
-			parts[i] = k + "=" + formatValueDisplay(d.cs.Params[k])
-		}
-		label := string(d.cs.Status)
-		if len(parts) > 0 {
-			label = strings.Join(parts, ", ")
-		}
-		lines = append(lines, "", "Case "+FormatCodeSpan(label, false)+":")
-		if len(d.steps) > 0 {
-			lines = append(lines, "")
-			lines = append(lines, d.steps...)
-		}
-		if len(d.recs) > 0 {
-			lines = append(lines, "")
-			lines = append(lines, d.recs...)
-		}
+		lines = append(lines, "", "Case "+FormatCodeSpan(formatCaseLabel(d.cs), false)+":")
+		lines = appendCaseBlocks(lines, d.steps, d.recs)
+	}
+	return lines
+}
+
+func formatCaseLabel(cs model.CaseRecord) string {
+	if len(cs.Params) == 0 {
+		return string(cs.Status)
+	}
+	keys := slices.Sorted(maps.Keys(cs.Params))
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = k + "=" + formatValueDisplay(cs.Params[k])
+	}
+	return strings.Join(parts, ", ")
+}
+
+func appendCaseBlocks(lines, steps, recs []string) []string {
+	if len(steps) > 0 {
+		lines = append(lines, "")
+		lines = append(lines, steps...)
+	}
+	if len(recs) > 0 {
+		lines = append(lines, "")
+		lines = append(lines, recs...)
 	}
 	return lines
 }

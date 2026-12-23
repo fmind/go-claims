@@ -234,7 +234,7 @@ func parseFormatsFlag(raw string) []claims.Format {
 	return fmts
 }
 
-func splitDashDash(args []string) ([]string, []string) {
+func splitDashDash(args []string) (before, after []string) {
 	for i, a := range args {
 		if a == "--" {
 			return args[:i], args[i+1:]

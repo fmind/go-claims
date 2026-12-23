@@ -138,17 +138,16 @@ func unwrapSoftParagraphs(lines []string) []string {
 	inPara := false
 	for _, line := range lines {
 		rtrimmed := strings.TrimRight(line, " \t")
-		if openFence == "" {
-			if opener := isFenceOpener(line); opener != "" {
-				openFence = opener
-				inPara = false
-				merged = append(merged, rtrimmed)
-				continue
-			}
-		} else {
+		if openFence != "" {
 			if isFenceCloser(line, openFence) {
 				openFence = ""
 			}
+			merged = append(merged, rtrimmed)
+			continue
+		}
+		if opener := isFenceOpener(line); opener != "" {
+			openFence = opener
+			inPara = false
 			merged = append(merged, rtrimmed)
 			continue
 		}

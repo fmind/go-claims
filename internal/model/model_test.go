@@ -3,6 +3,7 @@ package model_test
 import (
 	"encoding/json/v2"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -461,6 +462,82 @@ func TestRecordEntryJSONRoundTrip(t *testing.T) {
 				t.Errorf("Unmarshal(%s) succeeded, want error", payload)
 			}
 		}
+	})
+
+	t.Run("preserves exact 64-bit integers", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			in   string
+		}{
+			{name: "int64 above 2^53", in: `{"key":"id","value":9007199254740993}`},
+			{name: "uint64 max", in: `{"key":"max_u64","value":18446744073709551615}`},
+			{name: "int64 min", in: `{"key":"min_i64","value":-9223372036854775808}`},
+			{name: "nested slice and map", in: `{"key":"nested","value":{"n":[9007199254740993,18446744073709551615]}}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var got model.RecordEntry
+				if err := json.Unmarshal([]byte(tc.in), &got); err != nil {
+					t.Fatalf("Unmarshal(%s) error: %v", tc.in, err)
+				}
+				raw, err := json.Marshal(got)
+				if err != nil {
+					t.Fatalf("Marshal(%+v) error: %v", got, err)
+				}
+				if string(raw) != tc.in {
+					t.Fatalf("round-trip = %s, want %s", raw, tc.in)
+				}
+			})
+		}
+	})
+
+	t.Run("handles floats, negative zero, >uint64, and extreme exponents", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("negative zero", func(t *testing.T) {
+			t.Parallel()
+			var got model.RecordEntry
+			if err := json.Unmarshal([]byte(`{"key":"neg_zero","value":-0}`), &got); err != nil {
+				t.Fatalf("Unmarshal(-0) error: %v", err)
+			}
+			v, ok := got.Value.(float64)
+			if !ok || v != 0 || !math.Signbit(v) {
+				t.Fatalf("got %#v (%T), want float64(-0.0)", got.Value, got.Value)
+			}
+		})
+
+		t.Run("scientific notation", func(t *testing.T) {
+			t.Parallel()
+			var got model.RecordEntry
+			if err := json.Unmarshal([]byte(`{"key":"sci","value":1.5e10}`), &got); err != nil {
+				t.Fatalf("Unmarshal(1.5e10) error: %v", err)
+			}
+			v, ok := got.Value.(float64)
+			if !ok || v != 1.5e10 {
+				t.Fatalf("got %#v (%T), want float64(1.5e10)", got.Value, got.Value)
+			}
+		})
+
+		t.Run("above uint64 falls back to float64", func(t *testing.T) {
+			t.Parallel()
+			var got model.RecordEntry
+			if err := json.Unmarshal([]byte(`{"key":"over_u64","value":18446744073709551616}`), &got); err != nil {
+				t.Fatalf("Unmarshal(2^64) error: %v", err)
+			}
+			v, ok := got.Value.(float64)
+			if !ok || v != float64(18446744073709551616) {
+				t.Fatalf("got %#v (%T), want float64(18446744073709551616)", got.Value, got.Value)
+			}
+		})
+
+		t.Run("extreme exponent overflow errors", func(t *testing.T) {
+			t.Parallel()
+			var got model.RecordEntry
+			if err := json.Unmarshal([]byte(`{"key":"overflow","value":1e999}`), &got); err == nil {
+				t.Fatalf("Unmarshal(1e999) succeeded with %#v (%T), want overflow error", got.Value, got.Value)
+			}
+		})
 	})
 }
 

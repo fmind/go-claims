@@ -326,6 +326,7 @@ func TestLargeIntegerRendersWithoutScientificNotation(t *testing.T) {
 		"claim_bigint_test.go": `package demo_test
 
 import (
+	"math"
 	"testing"
 	"github.com/fmind/go-claims"
 )
@@ -339,11 +340,26 @@ func TestBigInt(t *testing.T) {
 		Title:  "Large integers render without scientific notation",
 	}, func(c *claims.C) {
 		c.Record("rows", 1_000_000)
+		c.Record("i64_hi", int64(9007199254740993))
+		c.Record("u64_max", uint64(math.MaxUint64))
+		c.Record("ratio", float32(0.1))
+	})
+}
+
+func TestBigIntCase(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "INT-2",
+		Title:  "Large integers in case params and records render without scientific notation",
+	}, func(c *claims.C) {
 		c.Case(claims.Case{
 			Name:   "million",
-			Params: claims.Params{"limit": 1_000_000},
+			Params: claims.Params{"limit": 1_000_000, "id": int64(9007199254740993)},
 		}, func(sub *claims.C) {
 			sub.Record("rows", 1_000_000)
+			sub.Record("i64_hi", int64(9007199254740993))
+			sub.Record("u64_max", uint64(math.MaxUint64))
+			sub.Record("ratio", float32(0.1))
 		})
 	})
 }
@@ -361,8 +377,23 @@ func TestBigInt(t *testing.T) {
 	if strings.Contains(mdStr, "1e+06") {
 		t.Fatalf("Markdown rendered scientific notation 1e+06:\n%s", mdStr)
 	}
-	if !strings.Contains(mdStr, "`1000000`") {
-		t.Fatalf("Markdown missing plain `1000000`:\n%s", mdStr)
+	for _, want := range []string{"`1000000`", "`9007199254740993`", "`18446744073709551615`", "`0.1`"} {
+		if !strings.Contains(mdStr, want) {
+			t.Fatalf("Markdown missing exact %s:\n%s", want, mdStr)
+		}
+	}
+	js, err := os.ReadFile(filepath.Join(repo, "claims", "json", "bigint.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsStr := string(js)
+	for _, want := range []string{"9007199254740993", "18446744073709551615", "0.1"} {
+		if !strings.Contains(jsStr, want) {
+			t.Fatalf("JSON missing exact %s:\n%s", want, jsStr)
+		}
+	}
+	if strings.Contains(jsStr, "0.10000000149011612") {
+		t.Fatalf("JSON widened float32(0.1) to float64:\n%s", jsStr)
 	}
 }
 

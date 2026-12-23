@@ -48,7 +48,6 @@ jobs:
           minimum_release_age: 2d
           install_args: ${{ matrix.install_args }}
           cache: true
-          cache_save: ${{ matrix.full }}
           cache_key: "{{cache_key_prefix}}-{{platform}}-{{#if version}}{{version}}-{{/if}}p{{cache_period}}-${{ hashFiles('mise.lock') }}"
       - name: Download Go modules
         run: go mod download

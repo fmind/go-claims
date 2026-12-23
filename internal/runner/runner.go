@@ -170,7 +170,7 @@ func (p *streamParser) recordAttr(te TestEvent) error {
 		return nil
 	}
 	var ev model.WireEvent
-	if err := json.Unmarshal([]byte(te.Value), &ev); err != nil {
+	if err := json.Unmarshal([]byte(te.Value), &ev, json.WithUnmarshalers(model.ExactNumberUnmarshalers())); err != nil {
 		return fmt.Errorf("decode %s attribute on %s.%s: %w", model.AttrName, te.Package, te.Test, err)
 	}
 	p.events = append(p.events, indexedWireEvent{pkg: te.Package, test: te.Test, ev: ev})

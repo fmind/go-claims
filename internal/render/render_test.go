@@ -11,6 +11,7 @@ import (
 
 	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/render"
+	"github.com/fmind/go-claims/internal/sanitize"
 )
 
 func TestSanitizeMarkdownBody(t *testing.T) {
@@ -363,34 +364,81 @@ func FuzzSanitizeMarkdownBody(f *testing.F) {
 	f.Add("hello <script>alert(1)</script>")
 	f.Add("```go\nx := 1")
 	f.Add("[bad](javascript:alert(1)) [ok](https://example.com)")
+	f.Add("````\n```\n<script>\n````")
+	f.Add("`<script>`")
 	f.Fuzz(func(t *testing.T, s string) {
 		out := render.SanitizeMarkdownBody(s)
 		inFence := ""
 		for line := range strings.SplitSeq(out, "\n") {
-			trimmed := strings.TrimLeft(line, " ")
 			if inFence == "" {
-				if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-					marker := line[:3]
-					inFence = marker
+				if opener := fuzzFenceOpener(line); opener != "" {
+					inFence = opener
 					continue
 				}
-				if strings.Contains(line, "<script") {
-					t.Fatalf("unescaped <script outside code fence in %q (line %q)", out, line)
+				for _, seg := range model.SplitInlineCodeSpans(line) {
+					if !seg.IsCode && strings.Contains(strings.ToLower(seg.Text), "<script") {
+						t.Fatalf("unescaped <script outside code in %q (line %q)", out, line)
+					}
 				}
-			} else if strings.HasPrefix(trimmed, inFence) && strings.Trim(trimmed[len(inFence):], " \t") == "" {
+			} else if fuzzFenceCloser(line, inFence) {
 				inFence = ""
 			}
 		}
 	})
 }
 
+func fuzzFenceOpener(line string) string {
+	if len(line) < 3 || (line[0] != '`' && line[0] != '~') {
+		return ""
+	}
+	ch := line[0]
+	n := 0
+	for n < len(line) && line[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return ""
+	}
+	if ch == '`' && strings.Contains(line[n:], "`") {
+		return ""
+	}
+	return line[:n]
+}
+
+func fuzzFenceCloser(line, openFence string) bool {
+	spaces := 0
+	for spaces < len(line) && line[spaces] == ' ' {
+		spaces++
+	}
+	if spaces > 3 {
+		return false
+	}
+	trimmed := line[spaces:]
+	if len(trimmed) < len(openFence) || trimmed[0] != openFence[0] {
+		return false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == openFence[0] {
+		n++
+	}
+	return n >= len(openFence) && strings.Trim(trimmed[n:], " \t") == ""
+}
+
 func FuzzFormatCodeSpan(f *testing.F) {
 	f.Add("plain", false)
 	f.Add("a``b`c", false)
 	f.Add("x|y\\|z", true)
+	f.Add("\x00", true)
+	f.Add("\u200b", false)
 	f.Fuzz(func(t *testing.T, text string, inTable bool) {
 		out := render.FormatCodeSpan(text, inTable)
-		if text != "" && (!strings.HasPrefix(out, "`") || !strings.HasSuffix(out, "`")) {
+		if sanitize.StripCodeSpanUnsafe(text) == "" && inTable {
+			if out != "" {
+				t.Fatalf("expected empty table code span for %q, got %q", text, out)
+			}
+			return
+		}
+		if !strings.HasPrefix(out, "`") || !strings.HasSuffix(out, "`") {
 			t.Fatalf("invalid code span %q for %q", out, text)
 		}
 	})

@@ -97,38 +97,48 @@ func splitGOFLAGS(s string) ([]string, error) {
 		if i >= len(s) {
 			break
 		}
-		var buf strings.Builder
-		var quote byte
-		for i < len(s) {
-			ch := s[i]
-			if quote != 0 {
-				if ch == quote {
-					quote = 0
-					i++
-					continue
-				}
-				buf.WriteByte(ch)
-				i++
-				continue
-			}
-			if ch == '\'' || ch == '"' {
-				quote = ch
-				i++
-				continue
-			}
-			r, sz := utf8.DecodeRuneInString(s[i:])
-			if unicode.IsSpace(r) {
-				break
-			}
-			buf.WriteString(s[i : i+sz])
-			i += sz
+		token, next, err := readQuotedToken(s, i)
+		if err != nil {
+			return nil, err
 		}
-		if quote != 0 {
-			return nil, fmt.Errorf("unterminated %c quote", quote)
-		}
-		args = append(args, buf.String())
+		i = next
+		args = append(args, token)
 	}
 	return args, nil
+}
+
+func readQuotedToken(s string, start int) (string, int, error) {
+	var buf strings.Builder
+	var quote byte
+	i := start
+	for i < len(s) {
+		ch := s[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+				i++
+				continue
+			}
+			buf.WriteByte(ch)
+			i++
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			break
+		}
+		buf.WriteString(s[i : i+sz])
+		i += sz
+	}
+	if quote != 0 {
+		return "", i, fmt.Errorf("unterminated %c quote", quote)
+	}
+	return buf.String(), i, nil
 }
 
 // ValidateFullRunArgs rejects go test flags that narrow, skip, redirect, or repeat claim execution.
@@ -144,22 +154,38 @@ func ValidateFullRunArgs(args []string) error {
 		if _, bad := narrowingFlags[name]; bad {
 			return fmt.Errorf("narrowing flag -%s is not allowed for full claim runs (use preview for filtered runs)", rawName)
 		}
-		if name == "count" {
-			countVal := val
-			if !hasEq {
-				if i+1 >= len(args) {
-					return fmt.Errorf("flag -%s requires an integer value", rawName)
-				}
-				countVal = args[i+1]
-				i++
-			}
-			n, err := strconv.Atoi(countVal)
-			if err != nil || n != 1 {
-				return fmt.Errorf("flag -%s=%s is not allowed for full claim runs (only -count=1 is permitted)", rawName, countVal)
-			}
+		nextIdx, err := validateScalarTestFlag(name, rawName, val, hasEq, args, i)
+		if err != nil {
+			return err
 		}
+		i = nextIdx
 	}
 	return nil
+}
+
+func validateScalarTestFlag(name, rawName, val string, hasEq bool, args []string, i int) (int, error) {
+	if name != "count" && name != "cpu" {
+		return i, nil
+	}
+	flagVal := val
+	if !hasEq {
+		if i+1 >= len(args) {
+			return i, fmt.Errorf("flag -%s requires an integer value", rawName)
+		}
+		flagVal = args[i+1]
+		i++
+	}
+	n, err := strconv.Atoi(flagVal)
+	if name == "count" {
+		if err != nil || n != 1 {
+			return i, fmt.Errorf("flag -%s=%s is not allowed for full claim runs (only -count=1 is permitted)", rawName, flagVal)
+		}
+		return i, nil
+	}
+	if err != nil || n < 1 {
+		return i, fmt.Errorf("flag -%s=%s is not allowed for full claim runs (only a single positive -cpu value is permitted)", rawName, flagVal)
+	}
+	return i, nil
 }
 
 func extractBuildFlags(extraArgs []string) []string {
@@ -283,7 +309,7 @@ func isGoTestFuncName(s string) bool {
 		return false
 	}
 	for i, r := range s {
-		if i == 4 && r >= 'a' && r <= 'z' {
+		if i == 4 && unicode.IsLower(r) {
 			return false
 		}
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {

@@ -304,18 +304,8 @@ func BuildReports(events []WireEvent, formats []OutputFormat, opts BuildOptions)
 		if err != nil {
 			return nil, IndexReport{}, err
 		}
-		if prev, exists := moduleMeta[slug]; exists {
-			if prev[0] != modTitle {
-				return nil, IndexReport{}, fmt.Errorf("conflicting module title for slug %q: %q vs %q", slug, prev[0], modTitle)
-			}
-			if prev[1] != "" && modDesc != "" && prev[1] != modDesc {
-				return nil, IndexReport{}, fmt.Errorf("conflicting module description for slug %q", slug)
-			}
-			if prev[1] == "" && modDesc != "" {
-				moduleMeta[slug] = [2]string{prev[0], modDesc}
-			}
-		} else {
-			moduleMeta[slug] = [2]string{modTitle, modDesc}
+		if err := mergeModuleMeta(moduleMeta, slug, modTitle, modDesc); err != nil {
+			return nil, IndexReport{}, err
 		}
 		byModule[slug] = append(byModule[slug], rec)
 	}
@@ -455,7 +445,25 @@ func boundCases(items []keyedCase) ([]CaseRecord, int) {
 	return out, len(items) - MaxCasesPerClaim
 }
 
-func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (string, string, string, ClaimRecord, error) {
+func mergeModuleMeta(moduleMeta map[string][2]string, slug, modTitle, modDesc string) error {
+	prev, exists := moduleMeta[slug]
+	if !exists {
+		moduleMeta[slug] = [2]string{modTitle, modDesc}
+		return nil
+	}
+	if prev[0] != modTitle {
+		return fmt.Errorf("conflicting module title for slug %q: %q vs %q", slug, prev[0], modTitle)
+	}
+	if prev[1] != "" && modDesc != "" && prev[1] != modDesc {
+		return fmt.Errorf("conflicting module description for slug %q", slug)
+	}
+	if prev[1] == "" && modDesc != "" {
+		moduleMeta[slug] = [2]string{prev[0], modDesc}
+	}
+	return nil
+}
+
+func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (slug, modTitle, modDesc string, rec ClaimRecord, err error) {
 	items := buildSortedCases(events)
 	first := items[0].ev
 	firstSec := derefString(first.Section)
@@ -507,7 +515,7 @@ func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (strin
 		declared = DeclaredImplemented
 	}
 
-	rec := ClaimRecord{
+	rec = ClaimRecord{
 		Cases:              bounded,
 		DeclaredStatus:     declared,
 		ID:                 first.ClaimID,

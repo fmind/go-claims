@@ -91,34 +91,6 @@ func (s *PathScrubber) AddTempDir(dir string) {
 	}
 }
 
-func (s *PathScrubber) addLocked(raw, prefixRepl, bareRepl string) bool {
-	added := false
-	insert := func(candidate string) {
-		for _, v := range pathStringVariants(candidate) {
-			if _, ok := s.seen[v]; !ok {
-				s.seen[v] = pathReplacement{prefix: v, prefixRepl: prefixRepl, bareRepl: bareRepl}
-				added = true
-			}
-		}
-	}
-	insert(raw)
-	if resolved, err := filepath.EvalSymlinks(raw); err == nil && resolved != raw {
-		insert(resolved)
-	}
-	return added
-}
-
-func (s *PathScrubber) rebuildLocked() {
-	entries := slices.Collect(maps.Values(s.seen))
-	slices.SortFunc(entries, func(a, b pathReplacement) int {
-		if c := cmp.Compare(len(b.prefix), len(a.prefix)); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.prefix, b.prefix)
-	})
-	s.entries = entries
-}
-
 func pathStringVariants(p string) []string {
 	cleaned := strings.TrimRight(filepath.Clean(p), `/\`)
 	if cleaned == "" || cleaned == "." || cleaned == "/" {
@@ -169,6 +141,34 @@ func (s *PathScrubber) Scrub(text string) string {
 		i++
 	}
 	return out.String()
+}
+
+func (s *PathScrubber) addLocked(raw, prefixRepl, bareRepl string) bool {
+	added := false
+	insert := func(candidate string) {
+		for _, v := range pathStringVariants(candidate) {
+			if _, ok := s.seen[v]; !ok {
+				s.seen[v] = pathReplacement{prefix: v, prefixRepl: prefixRepl, bareRepl: bareRepl}
+				added = true
+			}
+		}
+	}
+	insert(raw)
+	if resolved, err := filepath.EvalSymlinks(raw); err == nil && resolved != raw {
+		insert(resolved)
+	}
+	return added
+}
+
+func (s *PathScrubber) rebuildLocked() {
+	entries := slices.Collect(maps.Values(s.seen))
+	slices.SortFunc(entries, func(a, b pathReplacement) int {
+		if c := cmp.Compare(len(b.prefix), len(a.prefix)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.prefix, b.prefix)
+	})
+	s.entries = entries
 }
 
 func matchPrefixAt(rest string, entries []pathReplacement) (repl string, consumed int, ok bool) {

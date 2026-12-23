@@ -5,6 +5,9 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -149,6 +152,114 @@ func (r RecordEntry) MarshalJSONTo(enc *jsontext.Encoder) error {
 	}{Text: r.Text}, json.Deterministic(true))
 }
 
+// ExactNumberUnmarshalers returns json/v2 unmarshalers that decode JSON integers
+// inside any as int64 or uint64 before falling back to float64.
+func ExactNumberUnmarshalers() *json.Unmarshalers {
+	return exactNumberUnmarshalers
+}
+
+var exactNumberUnmarshalers = json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *any) error {
+	val, err := decodeExactJSONValue(dec)
+	if err != nil {
+		return err
+	}
+	*dst = val
+	return nil
+})
+
+func decodeExactJSONValue(dec *jsontext.Decoder) (any, error) {
+	switch dec.PeekKind() {
+	case 'n':
+		_, err := dec.ReadToken()
+		return nil, err
+	case 't', 'f':
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		return tok.Bool(), nil
+	case '"':
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		return tok.String(), nil
+	case '0':
+		return decodeExactJSONNumber(dec)
+	case '[':
+		return decodeExactJSONArray(dec)
+	case '{':
+		return decodeExactJSONObject(dec)
+	default:
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("unexpected JSON token %s", tok.Kind())
+	}
+}
+
+func decodeExactJSONNumber(dec *jsontext.Decoder) (any, error) {
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return nil, err
+	}
+	raw := tok.String()
+	if !strings.ContainsAny(raw, ".eE") && raw != "-0" {
+		if i, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return i, nil
+		}
+		if u, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			return u, nil
+		}
+	}
+	return tok.Float()
+}
+
+func decodeExactJSONArray(dec *jsontext.Decoder) ([]any, error) {
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, err
+	}
+	out := []any{}
+	for dec.PeekKind() != ']' {
+		elem, err := decodeExactJSONValue(dec)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, elem)
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func decodeExactJSONObject(dec *jsontext.Decoder) (map[string]any, error) {
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	for dec.PeekKind() != '}' {
+		keyTok, err := dec.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		key := keyTok.String()
+		if _, dup := out[key]; dup {
+			return nil, fmt.Errorf("duplicate object member name %q", key)
+		}
+		val, err := decodeExactJSONValue(dec)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = val
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // UnmarshalJSONFrom decodes either {"key":...,"value":...} or {"text":...}.
 func (r *RecordEntry) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	var raw struct {
@@ -156,7 +267,7 @@ func (r *RecordEntry) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		Text  *string `json:"text"`
 		Value any     `json:"value"`
 	}
-	if err := json.UnmarshalDecode(dec, &raw, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.UnmarshalDecode(dec, &raw, json.RejectUnknownMembers(true), json.WithUnmarshalers(ExactNumberUnmarshalers())); err != nil {
 		return err
 	}
 	if raw.Key != nil {

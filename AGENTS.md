@@ -25,6 +25,7 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 
 ## Commands
 
+- **Install**: `mise run install`
 - **Format**: `mise run format`
 - **Test**: `mise run test` (offline suite and `claims/` drift check)
 - **Focused test**: `TZ=UTC go test -race -count=1 -run TestName ./...`

@@ -15,6 +15,7 @@ import (
 // C is the testing.TB-compatible handle passed to claim test callbacks.
 type C struct {
 	testing.TB
+
 	t              *testing.T
 	col            *collector
 	meta           claimMeta
@@ -31,35 +32,6 @@ type C struct {
 	todoMisuse     string
 	todoCleanups   []func()
 	todoErr        string
-}
-
-func (c *C) todoMode() bool {
-	return c.declaredStatus == model.DeclaredTodo
-}
-
-func (c *C) recordFailMsg(msg string) {
-	if c.todoMode() {
-		c.todoMu.Lock()
-		c.todoFailed = true
-		if c.todoErr == "" && strings.TrimSpace(msg) != "" {
-			c.todoErr = strings.TrimSpace(msg)
-		}
-		c.todoMu.Unlock()
-	}
-	c.col.recordError(msg)
-}
-
-func (c *C) recordSkipMsg(msg string) {
-	if c.todoMode() {
-		c.todoMu.Lock()
-		c.todoSkipped = true
-		c.todoMu.Unlock()
-	}
-	c.col.recordSkip(msg)
-}
-
-func (c *C) scrubTestMessage(msg string) string {
-	return sanitize.ScrubTextMultiline(msg, c.col.scrubber, c.col.snapshotSecrets())
 }
 
 // Log records a scrubbed message to the underlying testing.TB.
@@ -218,6 +190,8 @@ func (c *C) TempDir() string {
 }
 
 // Step records a named, optionally nested execution step inside the active claim.
+// In parameterized claims using [C.Case], call Step on the sub-case handle so it
+// is recorded on that case's event.
 func (c *C) Step(title string, fn func()) {
 	c.Helper()
 	raw := sanitize.ClipUTF8(title, sanitize.MaxRawCaptureLen)
@@ -281,12 +255,16 @@ func (c *C) Step(title string, fn func()) {
 }
 
 // Note records a deterministic plain-text note on the active claim.
+// In parameterized claims using [C.Case], call Note on the sub-case handle so it
+// is recorded on that case's event.
 func (c *C) Note(text string) {
 	c.col.addNote(text)
 }
 
 // Record records a deterministic key-value fact on the active claim.
 // Sensitive keys and MaskedValue inputs are redacted automatically.
+// In parameterized claims using [C.Case], call Record on the sub-case handle so
+// facts are emitted; secrets harvested on the parent still propagate into sub-cases.
 func (c *C) Record(key string, value any) {
 	c.Helper()
 	if err := c.col.addRecord(key, value); err != nil {
@@ -295,6 +273,9 @@ func (c *C) Record(key string, value any) {
 }
 
 // Case executes a parameterized sub-case under the active claim test.
+// Each sub-case emits its own claim event, so record steps, notes, and facts on
+// the sub-case handle (`sub`); parent steps, notes, and records are not emitted
+// on success (harvested parent secrets and TempDir paths still propagate to sub-cases).
 func (c *C) Case(cs Case, fn func(sub *C)) {
 	c.Helper()
 	if c.todoMode() {
@@ -359,4 +340,33 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 		}
 		runClaimBody(subT, sub, true, fn)
 	})
+}
+
+func (c *C) todoMode() bool {
+	return c.declaredStatus == model.DeclaredTodo
+}
+
+func (c *C) recordFailMsg(msg string) {
+	if c.todoMode() {
+		c.todoMu.Lock()
+		c.todoFailed = true
+		if c.todoErr == "" && strings.TrimSpace(msg) != "" {
+			c.todoErr = strings.TrimSpace(msg)
+		}
+		c.todoMu.Unlock()
+	}
+	c.col.recordError(msg)
+}
+
+func (c *C) recordSkipMsg(msg string) {
+	if c.todoMode() {
+		c.todoMu.Lock()
+		c.todoSkipped = true
+		c.todoMu.Unlock()
+	}
+	c.col.recordSkip(msg)
+}
+
+func (c *C) scrubTestMessage(msg string) string {
+	return sanitize.ScrubTextMultiline(msg, c.col.scrubber, c.col.snapshotSecrets())
 }
