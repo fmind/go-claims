@@ -171,7 +171,7 @@ go tool go-claims check -stdin < test.jsonl
 
 Because `-stdin` skips `go list` scope checks, always pass a complete suite stream rather than a filtered subset.
 
-Pass build tags after `--`. `go-claims` forwards `-tags`, `-mod`, and `-overlay` to scope checks automatically:
+Pass build tags after `--`. `go-claims` forwards `-tags`, `-mod`, `-overlay`, `-race`, `-msan`, and `-asan` to scope checks automatically:
 
 ```bash
 go tool go-claims generate ./... -- -tags=acceptance

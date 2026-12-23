@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -25,7 +26,11 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "create temp dir for go-claims CLI: %v\n", err)
 		os.Exit(1)
 	}
-	bin := filepath.Join(dir, "go-claims")
+	binName := "go-claims"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	bin := filepath.Join(dir, binName)
 	cmd := exec.CommandContext(context.Background(), "go", "build", "-trimpath", "-o", bin, "./cmd/go-claims")
 	if out, buildErr := cmd.CombinedOutput(); buildErr != nil {
 		errCLIBuild = fmt.Errorf("build cmd/go-claims: %w: %s", buildErr, string(out))

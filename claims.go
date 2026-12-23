@@ -174,6 +174,9 @@ func runTest(t *testing.T, spec Spec, fn func(c *C), callerSkip int) {
 	if err != nil {
 		t.Fatalf("claims.Test: %v", err)
 	}
+	if fn == nil && declared != model.DeclaredSkipped {
+		t.Fatal("claims.Test: callback fn is required")
+	}
 
 	_, callerFile, callerLine, ok := runtime.Caller(callerSkip)
 	if !ok {

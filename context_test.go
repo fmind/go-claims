@@ -1017,3 +1017,82 @@ func TestStepPanic(t *testing.T) {
 		}
 	})
 }
+
+func TestOutputAndArtifactDirScrubSecretsAndPaths(t *testing.T) {
+	t.Parallel()
+
+	sec := "synth-output-writer-secret-83920"
+	repo := writeTempModule(t, map[string]string{
+		"claim_tb127_test.go": `package demo_test
+
+import (
+	"fmt"
+	"path/filepath"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "tb127", Title: "TB127", Description: "Go 1.27 Output and ArtifactDir scrubbing."}
+
+func TestOutputAndArtifactDir(t *testing.T) {
+	sec := "` + sec + `"
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "TB127-1",
+		Title:  "Output scrubs secrets and ArtifactDir scrubs local path",
+	}, func(c *claims.C) {
+		c.Record("tok", claims.Mask(sec))
+		if _, err := fmt.Fprintf(c.Output(), "streamed %s\n", sec); err != nil {
+			c.Fatalf("Output write failed: %v", err)
+		}
+		artDir := c.ArtifactDir()
+		c.Record("artifact", filepath.Join(artDir, "trace.txt"))
+		if _, err := fmt.Fprintf(c.Output(), "artifact %s\n", filepath.Join(artDir, "trace.txt")); err != nil {
+			c.Fatalf("Output path write failed: %v", err)
+		}
+	})
+}
+
+func TestTodoOutputScrubsSecret(t *testing.T) {
+	sec := "` + sec + `"
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "TB127-2",
+		Title:  "Todo Output scrubs secrets without leaking",
+		Status: claims.Todo,
+		Reason: "pending",
+	}, func(c *claims.C) {
+		c.Record("tok", claims.Mask(sec))
+		if _, err := fmt.Fprintf(c.Output(), "todo %s\n", sec); err != nil {
+			c.Fatalf("Todo Output write failed: %v", err)
+		}
+		c.Fatal("expected todo failure")
+	})
+}
+`,
+	})
+
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, out)
+	}
+	if strings.Contains(out, sec) {
+		t.Fatalf("raw secret leaked via c.Output() in go test -json:\n%s", out)
+	}
+	if !strings.Contains(out, "streamed ***") || !strings.Contains(out, "todo ***") || !strings.Contains(out, `artifact \u003ctmp\u003e/trace.txt`) {
+		t.Fatalf("expected scrubbed c.Output() messages in go test -json:\n%s", out)
+	}
+	if _, stderr, genCode := runCLICmd(t, repo, "generate", "./..."); genCode != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "tb127.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"value": "<tmp>/trace.txt"`) {
+		t.Fatalf("expected deterministic <tmp>/trace.txt from ArtifactDir(), got:\n%s", string(data))
+	}
+	if _, stderr, checkCode := runCLICmd(t, repo, "check", "./..."); checkCode != 0 {
+		t.Fatalf("check failed due to ArtifactDir drift: %s", stderr)
+	}
+}

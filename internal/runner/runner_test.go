@@ -545,3 +545,99 @@ func TestParseStreamPreserves64BitIntegers(t *testing.T) {
 		t.Errorf("Records[1].Value = %#v (%T), want uint64(18446744073709551615)", ev.Records[1].Value, ev.Records[1].Value)
 	}
 }
+
+func TestCheckPartialRunForwardsRaceBuildFlagWithoutConsumingNextArg(t *testing.T) {
+	t.Parallel()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Clean(filepath.Join(cwd, "..", ".."))
+	repo := t.TempDir()
+	goMod := "module example.com/raceflags\n\ngo 1.27\n\nrequire github.com/fmind/go-claims v0.0.0\n\nreplace github.com/fmind/go-claims => " + repoRoot + "\n"
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	claimSrc := `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestClaimBase(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: claims.Module{Slug: "base", Title: "Base"},
+		ID:     "BASE-1",
+		Title:  "Base claim",
+	}, func(c *claims.C) {})
+}
+`
+	noRaceSrc := `//go:build !race
+
+package demo_test
+
+import "testing"
+
+func TestSkippedUnderRace(t *testing.T) {}
+`
+	raceOnlyDir := filepath.Join(repo, "pkg", "raceonly")
+	if err := os.MkdirAll(raceOnlyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raceOnlySrc := `//go:build race
+
+package raceonly_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestRaceOnlyClaim(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: claims.Module{Slug: "raceonly", Title: "RaceOnly"},
+		ID:     "RACE-1",
+		Title:  "Race-only claim",
+	}, func(c *claims.C) {})
+}
+`
+	if err := os.WriteFile(filepath.Join(repo, "claim_base_test.go"), []byte(claimSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "norace_test.go"), []byte(noRaceSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(raceOnlyDir, "claim_race_test.go"), []byte(raceOnlySrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass -race immediately before -shuffle=on and -tags=custom to prove boolean -race does NOT swallow the next flag.
+	extra := []string{"-race", "-shuffle=on"}
+	res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, extra, nil)
+	if err != nil {
+		t.Fatalf("RunGoTest(-race -shuffle=on) error: %v", err)
+	}
+	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, extra, res, true); reason != "" {
+		t.Fatalf("CheckPartialRun(-race -shuffle=on) falsely rejected full run: %q", reason)
+	}
+
+	// Running only root package under -race must detect missing //go:build race claim package.
+	partialRes, err := runner.RunGoTest(t.Context(), repo, []string{"."}, []string{"-race"}, nil)
+	if err != nil {
+		t.Fatalf("RunGoTest(. -race) error: %v", err)
+	}
+	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"."}, []string{"-race"}, partialRes, true); !strings.Contains(reason, "example.com/raceflags/pkg/raceonly") {
+		t.Fatalf("CheckPartialRun(. -race) reason = %q, want missing pkg/raceonly", reason)
+	}
+
+	// Running root package WITHOUT -race must succeed (pkg/raceonly excluded by build tag).
+	noRaceRes, err := runner.RunGoTest(t.Context(), repo, []string{"."}, nil, nil)
+	if err != nil {
+		t.Fatalf("RunGoTest(.) error: %v", err)
+	}
+	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"."}, nil, noRaceRes, true); reason != "" {
+		t.Fatalf("CheckPartialRun(.) without -race unexpected reason: %q", reason)
+	}
+}

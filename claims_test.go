@@ -411,3 +411,156 @@ func TestMaskedValueContract(t *testing.T) {
 		t.Errorf("GoString() = %q, want %q", got, `MaskedValue("***")`)
 	}
 }
+
+func TestNilCallbackFailsFastForNonSkippedSpecsAndCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Test rejects nil fn on Todo and Implemented", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			status string
+		}{
+			{name: "todo", status: "claims.Todo"},
+			{name: "implemented", status: "claims.Implemented"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				repo := writeTempModule(t, map[string]string{
+					"claim_nil_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "nilfn", Title: "NilFn", Description: "Nil callback guard."}
+
+func TestNilBody(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "NIL-1",
+		Title:  "Nil callback must fail fast",
+		Status: ` + tc.status + `,
+	}, nil)
+}
+`,
+				})
+				out, code := runGoTestCmd(t, repo, "-json", "./...")
+				if code == 0 {
+					t.Fatalf("expected non-zero exit code for nil fn (%s), got 0:\n%s", tc.name, out)
+				}
+				if !strings.Contains(out, "callback fn is required") {
+					t.Fatalf("expected explicit nil callback diagnostic (%s), got:\n%s", tc.name, out)
+				}
+			})
+		}
+	})
+
+	t.Run("Test allows nil fn on Skipped", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_nilskip_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "nilskip", Title: "NilSkip", Description: "Skipped nil callback."}
+
+func TestNilSkipped(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "NIL-SKIP",
+		Title:  "Skipped spec may omit callback",
+		Status: claims.Skipped,
+		Reason: "deferred",
+	}, nil)
+}
+`,
+		})
+		if out, code := runGoTestCmd(t, repo, "./..."); code != 0 {
+			t.Fatalf("expected Skipped with nil fn to pass, got code %d:\n%s", code, out)
+		}
+	})
+
+	t.Run("Case rejects nil fn on Todo and Implemented while scrubbing param secrets", func(t *testing.T) {
+		t.Parallel()
+		sec := "synth-nil-case-secret-55881"
+		for _, tc := range []struct {
+			name   string
+			status string
+		}{
+			{name: "todo", status: "claims.Todo"},
+			{name: "implemented", status: "claims.Implemented"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				repo := writeTempModule(t, map[string]string{
+					"claim_nilcase_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "nilcase", Title: "NilCase", Description: "Nil case callback guard."}
+
+func TestNilCase(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "NIL-CASE",
+		Title:  "Nil case callback must fail fast",
+	}, func(c *claims.C) {
+		c.Case(claims.Case{
+			Name:   "case-` + sec + `",
+			Status: ` + tc.status + `,
+			Params: claims.Params{"api_key": claims.Mask("` + sec + `")},
+		}, nil)
+	})
+}
+`,
+				})
+				out, code := runGoTestCmd(t, repo, "-json", "./...")
+				if code == 0 {
+					t.Fatalf("expected non-zero exit code for nil Case fn (%s), got 0:\n%s", tc.name, out)
+				}
+				if strings.Contains(out, sec) {
+					t.Fatalf("raw secret leaked on nil Case fn (%s):\n%s", tc.name, out)
+				}
+				if !strings.Contains(out, "callback fn is required") {
+					t.Fatalf("expected explicit nil callback diagnostic (%s), got:\n%s", tc.name, out)
+				}
+			})
+		}
+	})
+
+	t.Run("Case allows nil fn on Skipped", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_nilcaseskip_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "nilcaseskip", Title: "NilCaseSkip", Description: "Skipped nil case."}
+
+func TestNilSkippedCase(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "NIL-CSKIP",
+		Title:  "Skipped case may omit callback",
+	}, func(c *claims.C) {
+		c.Case(claims.Case{Name: "later", Status: claims.Skipped, Reason: "deferred"}, nil)
+	})
+}
+`,
+		})
+		if out, code := runGoTestCmd(t, repo, "./..."); code != 0 {
+			t.Fatalf("expected Skipped Case with nil fn to pass, got code %d:\n%s", code, out)
+		}
+	})
+}

@@ -38,6 +38,12 @@ var buildFlagNames = map[string]struct{}{
 	"overlay": {},
 }
 
+var boolBuildFlagNames = map[string]struct{}{
+	"race": {},
+	"msan": {},
+	"asan": {},
+}
+
 // ValidatePatterns rejects empty or flag-prefixed Go package patterns.
 func ValidatePatterns(patterns []string) error {
 	for _, p := range patterns {
@@ -200,6 +206,14 @@ func extractBuildFlags(extraArgs []string) []string {
 		}
 		trimmed := strings.TrimLeft(arg, "-")
 		name, val, hasEq := strings.Cut(trimmed, "=")
+		if _, ok := boolBuildFlagNames[name]; ok {
+			if hasEq {
+				out = append(out, "-"+name+"="+val)
+			} else {
+				out = append(out, "-"+name)
+			}
+			continue
+		}
 		if _, ok := buildFlagNames[name]; !ok {
 			continue
 		}

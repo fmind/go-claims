@@ -2,6 +2,7 @@ package claims
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"runtime"
 	"strings"
@@ -189,6 +190,32 @@ func (c *C) TempDir() string {
 	return dir
 }
 
+// ArtifactDir returns a per-test artifact directory and registers it for deterministic path scrubbing.
+func (c *C) ArtifactDir() string {
+	c.Helper()
+	dir := c.TB.ArtifactDir()
+	c.col.scrubber.AddTempDir(dir)
+	return dir
+}
+
+// Output returns a writer to the test output stream that scrubs harvested secrets and local paths.
+func (c *C) Output() io.Writer {
+	return scrubbingWriter{c: c, w: c.TB.Output()}
+}
+
+type scrubbingWriter struct {
+	c *C
+	w io.Writer
+}
+
+func (s scrubbingWriter) Write(p []byte) (int, error) {
+	scrubbed := s.c.scrubTestMessage(string(p))
+	if _, err := io.WriteString(s.w, scrubbed); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 // Step records a named, optionally nested execution step inside the active claim.
 // In parameterized claims using [C.Case], call Step on the sub-case handle so it
 // is recorded on that case's event.
@@ -294,14 +321,14 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 	if cs.Status != "" {
 		st, err := normalizeDeclaredStatus(cs.Status)
 		if err != nil {
-			paramSecrets := make(map[string]struct{})
-			for k, v := range cs.Params {
-				sanitize.HarvestSecrets(v, paramSecrets, k, 0, nil)
-			}
-			c.col.addSecrets(paramSecrets)
+			harvestCaseParamSecrets(c, cs.Params)
 			c.Fatalf("claims.Case(%q): %v", cs.Name, err)
 		}
 		caseStatus = st
+	}
+	if fn == nil && caseStatus != model.DeclaredSkipped {
+		harvestCaseParamSecrets(c, cs.Params)
+		c.Fatalf("claims.Case(%q): callback fn is required", cs.Name)
 	}
 	reason := c.reason
 	if cs.Reason != "" {
@@ -369,4 +396,15 @@ func (c *C) recordSkipMsg(msg string) {
 
 func (c *C) scrubTestMessage(msg string) string {
 	return sanitize.ScrubTextMultiline(msg, c.col.scrubber, c.col.snapshotSecrets())
+}
+
+func harvestCaseParamSecrets(c *C, params Params) {
+	if len(params) == 0 {
+		return
+	}
+	paramSecrets := make(map[string]struct{})
+	for k, v := range params {
+		sanitize.HarvestSecrets(v, paramSecrets, k, 0, nil)
+	}
+	c.col.addSecrets(paramSecrets)
 }
