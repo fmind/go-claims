@@ -42,7 +42,7 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 ## Layout
 
 - **Root package & `cmd/go-claims/`**: Public library API and thin CLI frontend.
-- **`internal/`**: Cohesive internals for schema modeling, sanitization, rendering, confined storage, test running, and CLI wiring.
+- **`internal/`**: Cohesive internals for schema modeling, sanitization, rendering, confined storage, test running, coverage gating (`cover`), and CLI wiring.
 - **`schemas/`**: Embedded Draft 2020-12 JSON Schema v1.
 - **`skills/go-claims/SKILL.md`**: Bundled agent skill published for external users.
 - **`claim_*_test.go` & `claims/`**: Dogfood black-box specs and committed living specifications (`claims/CONTEXT.md` is hand-written).

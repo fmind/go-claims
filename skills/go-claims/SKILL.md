@@ -57,7 +57,8 @@ func TestAdminAssignsRole(t *testing.T) {
 
 - Regenerate `claims/` after spec or behavior changes, preview a single test without touching disk, and verify zero drift in CI.
 - Pass build tags or extra `go test` flags only after `--`. `generate` and `check` forward `-tags`, `-mod`, `-modfile`, `-overlay`, `-race`, `-msan`, and `-asan` to scope checks automatically.
-- Pass `-json` on `generate`, `check`, or `version` for machine-readable stdout JSON and stderr error envelopes (`error_code`, `message`, optional `diffs` and `hint`).
+- Pass `-json` on `generate`, `check`, `cover`, or `version` for machine-readable stdout JSON and stderr error envelopes (`error_code`, `message`, optional `diffs` and `hint`).
+- Use `go tool go-claims cover` (with `-blackbox-env <VAR>`, `-check-claims`, `-gotestsum`, `-min`, `-min-pkg`) to merge unit and black-box `GOCOVERDIR` profiles and enforce coverage floors without duplicating helper code per repo.
 
 ```bash
 go tool go-claims generate ./...

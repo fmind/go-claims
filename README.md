@@ -149,6 +149,7 @@ Put background decisions, assumptions, and non-goals in hand-written `claims/CON
 | :----------------- | :---------------------------------------------------------------------- |
 | `generate` (`gen`) | Run `go test -json -count=1`, validate full scope, and write `claims/`  |
 | `check`            | Verify committed `claims/` match test execution without writing to disk |
+| `cover`            | Run merged unit + black-box `GOCOVERDIR` coverage floors (80% / 70%)    |
 | `preview`          | Print rendered Markdown to stdout without writing files (allows `-run`) |
 | `schema`           | Print the embedded [Draft 2020-12 JSON Schema v1](schemas/v1.json)      |
 | `version`          | Print the `go-claims` version from Go build info                        |

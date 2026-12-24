@@ -124,6 +124,24 @@ func TestCLISchemaVersionAndHelp(t *testing.T) {
 		}
 	})
 
+	t.Run("cover help and validation errors", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		if code := cli.Run(t.Context(), []string{"cover", "-h"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "min-pkg") {
+			t.Fatalf("cover -h = (%d, %q, %q)", code, out.String(), errBuf.String())
+		}
+		out.Reset()
+		errBuf.Reset()
+		if code := cli.Run(t.Context(), []string{"cover", "-min", "101", "-json"}, nil, &out, &errBuf); code != 2 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"usage_error"`) {
+			t.Fatalf("cover -min 101 -json = (%d, %q, %q)", code, out.String(), errBuf.String())
+		}
+		out.Reset()
+		errBuf.Reset()
+		if code := cli.Run(t.Context(), []string{"cover", "extra"}, nil, &out, &errBuf); code != 2 {
+			t.Fatalf("cover extra = %d, want 2", code)
+		}
+	})
+
 	t.Run("narrowing flag after dash-dash rejected with exit code 2", func(t *testing.T) {
 		t.Parallel()
 		var out, errBuf bytes.Buffer

@@ -9,6 +9,7 @@
 //
 //	generate (gen)  Run go test and write deterministic claims/ reports
 //	check           Verify committed claims/ reports match test execution
+//	cover           Run merged unit + black-box GOCOVERDIR coverage gate
 //	preview         Print rendered Markdown to stdout without writing disk
 //	schema          Print the embedded Draft 2020-12 JSON Schema v1
 //	version         Print the go-claims version

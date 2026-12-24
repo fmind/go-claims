@@ -78,7 +78,7 @@ run = "rm -rf bin dist tmp coverage.out"
 
 [tasks.coverage]
 description = "Run unit and black-box GOCOVERDIR tests and enforce coverage floors"
-run = "go run ./internal/covcheck"
+run = "go run ./cmd/go-claims cover -pkg-patterns ./... -blackbox-env GO_CLAIMS_TEST_GOCOVERDIR"
 
 [tasks.format]
 description = "Format Go sources, docs, and config files"
@@ -97,8 +97,14 @@ env.TZ = "UTC"
 run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go run ./cmd/go-claims check -test-json -race ./... -- -shuffle=on"
 
 [tasks.upgrade]
-description = "Upgrade Go dependencies within compatible majors and tidy go.mod"
-run = ["go get -u ./...", "go mod tidy"]
+description = "Upgrade Go deps, mise pins, GitHub Actions SHAs, and dprint plugins"
+run = [
+  "go get -u ./...",
+  "go mod tidy",
+  "dot tool mise upgrade",
+  "arbitre update --apply",
+  "dprint config update --minimum-dependency-age P2D --yes",
+]
 
 [tasks.vuln]
 description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"

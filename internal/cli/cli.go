@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/internal/cover"
 	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/runner"
 )
@@ -29,6 +30,7 @@ const usageText = `Usage: go-claims <command> [flags] [packages...] [-- <go test
 Commands:
   generate (gen)  Run go test and write deterministic claims/ reports
   check           Verify committed claims/ reports match test execution
+  cover           Run merged unit + black-box GOCOVERDIR coverage gate
   preview         Print rendered Markdown to stdout without writing disk
   schema          Print the embedded Draft 2020-12 JSON Schema v1
   version         Print the go-claims version
@@ -158,6 +160,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runReportCmd(ctx, "generate", rest, stdin, stdout, stderr)
 	case "check":
 		return runReportCmd(ctx, "check", rest, stdin, stdout, stderr)
+	case "cover":
+		return runCoverCmd(ctx, rest, stdout, stderr)
 	case "preview":
 		return runReportCmd(ctx, "preview", rest, stdin, stdout, stderr)
 	default:
@@ -481,6 +485,114 @@ func parseFormatsFlag(raw string) []claims.Format {
 		}
 	}
 	return fmts
+}
+
+func splitCommaList(raw string) []string {
+	var out []string
+	for part := range strings.SplitSeq(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+var coverValueFlags = map[string]bool{
+	"-root":          true,
+	"--root":         true,
+	"-pkg-patterns":  true,
+	"--pkg-patterns": true,
+	"-exclude":       true,
+	"--exclude":      true,
+	"-blackbox-env":  true,
+	"--blackbox-env": true,
+	"-claims-dir":    true,
+	"--claims-dir":   true,
+	"-min":           true,
+	"--min":          true,
+	"-min-pkg":       true,
+	"--min-pkg":      true,
+}
+
+func runCoverCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	asJSON := prescanJSONFlag(args, coverValueFlags)
+	fs := flag.NewFlagSet("go-claims cover", flag.ContinueOnError)
+	var parseBuf bytes.Buffer
+	fs.SetOutput(&parseBuf)
+
+	root := fs.String("root", "", "repository root directory (defaults to cwd)")
+	pkgPatterns := fs.String("pkg-patterns", "", "comma-separated go list package patterns (default: ./cmd/...,./internal/... or ./...")
+	exclude := fs.String("exclude", "", "comma-separated package suffixes to exclude from coverage floors")
+	blackboxEnv := fs.String("blackbox-env", "", "env var passed a temp GOCOVERDIR for black-box binary coverage")
+	checkClaims := fs.Bool("check-claims", false, "verify committed claims/ drift in the same test pass")
+	claimsDir := fs.String("claims-dir", "claims", "claims directory when -check-claims is set")
+	useGotest := fs.Bool("gotestsum", false, "run tests via gotestsum instead of plain go test")
+	race := fs.Bool("race", true, "pass -race to go test")
+	minTotal := fs.Float64("min", cover.DefaultMinTotal, "minimum total statement coverage percentage")
+	minPkg := fs.Float64("min-pkg", cover.DefaultMinPackage, "minimum per-package statement coverage percentage")
+	jsonOut := fs.Bool("json", false, "emit deterministic JSON summary on stdout and error envelope on stderr")
+
+	if err := fs.Parse(args); err != nil {
+		return handleReportParseErr(stdout, stderr, &parseBuf, err, asJSON)
+	}
+	asJSON = *jsonOut || asJSON
+	if fs.NArg() > 0 {
+		return failUsage(stderr, "cover", "unexpected argument(s): "+strings.Join(fs.Args(), " "), asJSON)
+	}
+	opts := cover.Options{
+		Root:        *root,
+		PkgPatterns: splitCommaList(*pkgPatterns),
+		Exclude:     splitCommaList(*exclude),
+		BlackboxEnv: strings.TrimSpace(*blackboxEnv),
+		CheckClaims: *checkClaims,
+		ClaimsDir:   *claimsDir,
+		UseGotest:   *useGotest,
+		Race:        *race,
+		MinTotal:    *minTotal,
+		MinPackage:  *minPkg,
+		Stdout:      stdout,
+		Stderr:      stderr,
+	}
+	if err := opts.Validate(); err != nil {
+		return failUsage(stderr, "cover", err.Error(), asJSON)
+	}
+	if asJSON {
+		opts.Stdout = io.Discard
+		if *useGotest {
+			opts.Stderr = io.Discard
+		}
+	}
+	rep, err := cover.Run(ctx, opts)
+	if asJSON {
+		return emitCoverJSON(stdout, stderr, rep, err)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
+		return exitFail
+	}
+	return exitOK
+}
+
+func emitCoverJSON(stdout, stderr io.Writer, rep cover.Report, err error) int {
+	if len(rep.Packages) > 0 {
+		if werr := writeJSON(stdout, rep); werr != nil && !isBrokenPipe(werr) {
+			writeJSONError(stderr, errorEnvelope{ErrorCode: "runtime_error", Message: werr.Error()})
+			return exitFail
+		}
+		if err != nil {
+			return exitFail
+		}
+		return exitOK
+	}
+	if err != nil {
+		code := "runtime_error"
+		if errors.Is(err, context.DeadlineExceeded) {
+			code = "timeout"
+		}
+		writeJSONError(stderr, errorEnvelope{ErrorCode: code, Message: err.Error()})
+		return exitFail
+	}
+	return exitOK
 }
 
 func splitDashDash(args []string) (before, after []string) {
