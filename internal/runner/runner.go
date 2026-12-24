@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/sanitize"
@@ -406,6 +407,8 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 
 	cmd := exec.CommandContext(cmdCtx, "go", args...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices
 	cmd.Dir = repoRoot
+	cmd.WaitDelay = 5 * time.Second
+	configureProcessTree(cmd)
 	var stderr boundedBuffer
 	stderr.limit = maxStderrBytes
 	cmd.Stderr = &stderr
