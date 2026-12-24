@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/fmind/go-claims/internal/model"
@@ -21,6 +22,7 @@ const (
 	// ModulePath identifies the library import path for full-module coverage checks.
 	ModulePath      = "github.com/fmind/go-claims"
 	maxLineBytes    = 4 << 20 // 4 MiB per NDJSON event line
+	maxAttrParts    = 2048
 	maxStderrBytes  = 64 << 10
 	maxGoListOutput = 8 << 20
 )
@@ -64,12 +66,19 @@ type indexedWireEvent struct {
 	ev   model.WireEvent
 }
 
+type pendingAttrPart struct {
+	total   int
+	nextIdx int
+	buf     strings.Builder
+}
+
 type streamParser struct {
 	scrubber           *sanitize.PathScrubber
 	started            map[string]struct{}
 	finished           map[string]string
 	execTop            map[string]map[string]struct{}
 	events             []indexedWireEvent
+	attrParts          map[testKey]*pendingAttrPart
 	firstErr           map[testKey]string
 	testFailed         map[testKey]bool
 	failedTestSet      map[string]struct{}
@@ -85,6 +94,7 @@ func newStreamParser(repoRoot string) *streamParser {
 		started:       make(map[string]struct{}),
 		finished:      make(map[string]string),
 		execTop:       make(map[string]map[string]struct{}),
+		attrParts:     make(map[testKey]*pendingAttrPart),
 		firstErr:      make(map[testKey]string),
 		testFailed:    make(map[testKey]bool),
 		failedTestSet: make(map[string]struct{}),
@@ -165,22 +175,91 @@ func (p *streamParser) recordRun(te TestEvent) {
 	p.execTop[te.Package][te.Test] = struct{}{}
 }
 
-func (p *streamParser) recordAttr(te TestEvent) error {
-	if te.Key != model.AttrName {
-		return nil
-	}
+func (p *streamParser) decodeAndAppendWireEvent(pkg, test, raw string) error {
 	var ev model.WireEvent
-	if err := json.Unmarshal([]byte(te.Value), &ev, json.WithUnmarshalers(model.ExactNumberUnmarshalers())); err != nil {
-		return fmt.Errorf("decode %s attribute on %s.%s: %w", model.AttrName, te.Package, te.Test, err)
+	if err := json.Unmarshal([]byte(raw), &ev, json.WithUnmarshalers(model.ExactNumberUnmarshalers())); err != nil {
+		return fmt.Errorf("decode %s attribute on %s.%s: %w", model.AttrName, pkg, test, err)
 	}
-	p.events = append(p.events, indexedWireEvent{pkg: te.Package, test: te.Test, ev: ev})
+	p.events = append(p.events, indexedWireEvent{pkg: pkg, test: test, ev: ev})
 	return nil
 }
 
-func (p *streamParser) recordOutput(te TestEvent) {
-	if te.Test == "" {
-		return
+func (p *streamParser) recordAttr(te TestEvent) error {
+	switch te.Key {
+	case model.AttrName:
+		return p.decodeAndAppendWireEvent(te.Package, te.Test, te.Value)
+	case model.AttrPartName:
+		return p.recordAttrPart(te)
+	default:
+		return nil
 	}
+}
+
+func (p *streamParser) recordAttrPart(te TestEvent) error {
+	header, chunk, ok := strings.Cut(te.Value, ":")
+	if !ok {
+		return fmt.Errorf("malformed %s header on %s.%s", model.AttrPartName, te.Package, te.Test)
+	}
+	idxStr, totalStr, ok := strings.Cut(header, "/")
+	if !ok {
+		return fmt.Errorf("malformed %s index on %s.%s", model.AttrPartName, te.Package, te.Test)
+	}
+	idx, err := strconv.Atoi(idxStr)
+	if err != nil {
+		return fmt.Errorf("invalid %s index %q on %s.%s", model.AttrPartName, idxStr, te.Package, te.Test)
+	}
+	total, err := strconv.Atoi(totalStr)
+	if err != nil {
+		return fmt.Errorf("invalid %s total %q on %s.%s", model.AttrPartName, totalStr, te.Package, te.Test)
+	}
+	if total < 1 || total > maxAttrParts {
+		return fmt.Errorf("invalid %s total %d on %s.%s (must be 1..%d)", model.AttrPartName, total, te.Package, te.Test, maxAttrParts)
+	}
+	if idx < 1 || idx > total {
+		return fmt.Errorf("out-of-range %s index %d/%d on %s.%s", model.AttrPartName, idx, total, te.Package, te.Test)
+	}
+
+	tk := testKey{pkg: te.Package, test: te.Test}
+	part, err := p.ensureAttrPart(tk, idx, total)
+	if err != nil {
+		return err
+	}
+	if part.buf.Len()+len(chunk) > maxLineBytes {
+		return fmt.Errorf("%s payload exceeded %d bytes on %s.%s", model.AttrPartName, maxLineBytes, te.Package, te.Test)
+	}
+	part.buf.WriteString(chunk)
+	part.nextIdx++
+	if idx == total {
+		raw := part.buf.String()
+		delete(p.attrParts, tk)
+		return p.decodeAndAppendWireEvent(te.Package, te.Test, raw)
+	}
+	return nil
+}
+
+func (p *streamParser) ensureAttrPart(tk testKey, idx, total int) (*pendingAttrPart, error) {
+	part := p.attrParts[tk]
+	if idx == 1 {
+		if part != nil {
+			return nil, fmt.Errorf("overlapping %s stream on %s.%s", model.AttrPartName, tk.pkg, tk.test)
+		}
+		part = &pendingAttrPart{total: total, nextIdx: 1}
+		p.attrParts[tk] = part
+		return part, nil
+	}
+	if part == nil {
+		return nil, fmt.Errorf("unexpected %s chunk %d/%d without part 1 on %s.%s", model.AttrPartName, idx, total, tk.pkg, tk.test)
+	}
+	if part.total != total {
+		return nil, fmt.Errorf("mismatched %s total %d (want %d) on %s.%s", model.AttrPartName, total, part.total, tk.pkg, tk.test)
+	}
+	if part.nextIdx != idx {
+		return nil, fmt.Errorf("out-of-order %s chunk %d/%d (want %d) on %s.%s", model.AttrPartName, idx, total, part.nextIdx, tk.pkg, tk.test)
+	}
+	return part, nil
+}
+
+func (p *streamParser) recordOutput(te TestEvent) {
 	trimmed := strings.TrimSpace(te.Output)
 	if trimmed == "" {
 		return
@@ -189,9 +268,11 @@ func (p *streamParser) recordOutput(te TestEvent) {
 	if te.OutputType != "error" && !isPanic {
 		return
 	}
-	tk := testKey{pkg: te.Package, test: te.Test}
-	if _, exists := p.firstErr[tk]; !exists {
-		p.firstErr[tk] = trimmed
+	if te.Test != "" {
+		tk := testKey{pkg: te.Package, test: te.Test}
+		if _, exists := p.firstErr[tk]; !exists {
+			p.firstErr[tk] = trimmed
+		}
 	}
 	if p.failureSummary == "" {
 		p.failureSummary = sanitize.SanitizeSingleLine(trimmed, p.scrubber, sanitize.MaxStringLen, nil)
@@ -293,6 +374,17 @@ func ParseStream(r io.Reader, repoRoot string) (StreamResult, error) {
 	if err := scanner.Err(); err != nil {
 		return StreamResult{}, fmt.Errorf("read go test JSON stream: %w", err)
 	}
+	if len(p.attrParts) > 0 {
+		keys := slices.Collect(maps.Keys(p.attrParts))
+		slices.SortFunc(keys, func(a, b testKey) int {
+			if c := strings.Compare(a.pkg, b.pkg); c != 0 {
+				return c
+			}
+			return strings.Compare(a.test, b.test)
+		})
+		first := keys[0]
+		return StreamResult{}, fmt.Errorf("incomplete %s stream on %s.%s", model.AttrPartName, first.pkg, first.test)
+	}
 	return p.result(), nil
 }
 
@@ -309,7 +401,10 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 	args = append(args, extraArgs...)
 	args = append(args, patterns...)
 
-	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices
+	cmdCtx, cancelCmd := context.WithCancel(ctx)
+	defer cancelCmd()
+
+	cmd := exec.CommandContext(cmdCtx, "go", args...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices
 	cmd.Dir = repoRoot
 	var stderr boundedBuffer
 	stderr.limit = maxStderrBytes
@@ -328,6 +423,9 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 		r = io.TeeReader(stdout, tee)
 	}
 	res, parseErr := ParseStream(r, repoRoot)
+	if parseErr != nil {
+		cancelCmd()
+	}
 	_, _ = io.Copy(io.Discard, stdout)
 	waitErr := cmd.Wait()
 

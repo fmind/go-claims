@@ -2,9 +2,12 @@ package sanitize
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,11 +21,27 @@ var barePathPlaceholders = map[string]struct{}{
 	"<tmp>/": {},
 }
 
+// CleanRepoRelativePath validates raw is a clean, safe, repo-relative POSIX path.
+func CleanRepoRelativePath(raw string) (string, error) {
+	if raw == "" || HasUnsafeUnicode(raw) {
+		return "", fmt.Errorf("invalid source path %q", raw)
+	}
+	if strings.ContainsAny(raw, `\:`) || filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") {
+		return "", fmt.Errorf("source path %q must be a clean repo-relative POSIX path", raw)
+	}
+	clean := path.Clean(raw)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return "", fmt.Errorf("source path %q escapes repository root", raw)
+	}
+	return clean, nil
+}
+
 // PathConfig configures PathScrubber replacement prefixes.
 type PathConfig struct {
-	RepoRoot string
-	HomeDir  string
-	TempDirs []string
+	RepoRoot        string
+	HomeDir         string
+	TempDirs        []string
+	CaseInsensitive bool
 }
 
 type pathReplacement struct {
@@ -34,14 +53,18 @@ type pathReplacement struct {
 // PathScrubber replaces repository, home, and temp absolute paths with portable placeholders.
 // Methods are safe for concurrent use.
 type PathScrubber struct {
-	mu      sync.RWMutex
-	seen    map[string]pathReplacement
-	entries []pathReplacement
+	mu              sync.RWMutex
+	caseInsensitive bool
+	seen            map[string]pathReplacement
+	entries         []pathReplacement
 }
 
 // NewPathScrubber constructs a deterministic longest-prefix PathScrubber.
 func NewPathScrubber(cfg PathConfig) *PathScrubber {
-	s := &PathScrubber{seen: make(map[string]pathReplacement)}
+	s := &PathScrubber{
+		caseInsensitive: cfg.CaseInsensitive || runtime.GOOS == "windows",
+		seen:            make(map[string]pathReplacement),
+	}
 	if cfg.RepoRoot != "" {
 		s.addLocked(cfg.RepoRoot, "", ".")
 	}
@@ -74,9 +97,23 @@ func (s *PathScrubber) Clone() *PathScrubber {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return &PathScrubber{
-		seen:    maps.Clone(s.seen),
-		entries: slices.Clone(s.entries),
+		caseInsensitive: s.caseInsensitive,
+		seen:            maps.Clone(s.seen),
+		entries:         slices.Clone(s.entries),
 	}
+}
+
+// MaxPrefixLen returns the length of the longest configured path prefix, or 0 if empty.
+func (s *PathScrubber) MaxPrefixLen() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.entries) == 0 {
+		return 0
+	}
+	return len(s.entries[0].prefix)
 }
 
 // AddTempDir registers an additional temporary directory prefix (such as t.TempDir()) thread-safely.
@@ -124,6 +161,7 @@ func (s *PathScrubber) Scrub(text string) string {
 	}
 	s.mu.RLock()
 	entries := s.entries
+	caseInsensitive := s.caseInsensitive
 	s.mu.RUnlock()
 	if len(entries) == 0 {
 		return text
@@ -131,7 +169,7 @@ func (s *PathScrubber) Scrub(text string) string {
 	var out strings.Builder
 	for i := 0; i < len(text); {
 		if i == 0 || !isPathWordChar(text[i-1]) {
-			if repl, consumed, ok := matchPrefixAt(text[i:], entries); ok {
+			if repl, consumed, ok := matchPrefixAt(text[i:], entries, caseInsensitive); ok {
 				out.WriteString(repl)
 				i += consumed
 				continue
@@ -171,9 +209,13 @@ func (s *PathScrubber) rebuildLocked() {
 	s.entries = entries
 }
 
-func matchPrefixAt(rest string, entries []pathReplacement) (repl string, consumed int, ok bool) {
+func matchPrefixAt(rest string, entries []pathReplacement, caseInsensitive bool) (repl string, consumed int, ok bool) {
 	for _, e := range entries {
-		if !strings.HasPrefix(rest, e.prefix) {
+		matched := strings.HasPrefix(rest, e.prefix)
+		if !matched && caseInsensitive && len(rest) >= len(e.prefix) {
+			matched = strings.EqualFold(rest[:len(e.prefix)], e.prefix)
+		}
+		if !matched {
 			continue
 		}
 		after := len(e.prefix)

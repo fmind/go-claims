@@ -892,3 +892,73 @@ func TestNormalizeValuePreservesFloat32Precision(t *testing.T) {
 		t.Fatalf("marshaled float32(0.1) = %s (type %T), want 0.1", b, got)
 	}
 }
+
+func TestMaskedDSNFullRedactionAndUnrelatedPreserved(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	dsn := "https://svc:" + "synth-dsn-pw-1111" + "@api.example.invalid/hook/synth-path-tok-2222?sig=synth-sig-3333"
+	secrets := make(map[string]struct{})
+	if _, err := sanitize.NormalizeValue(testMasked{raw: dsn}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil {
+		t.Fatalf("NormalizeValue(masked dsn) error: %v", err)
+	}
+
+	got := sanitize.ScrubTextMultiline("called "+dsn, scrubber, secrets)
+	if got != "called ***" {
+		t.Errorf("ScrubTextMultiline(masked dsn) = %q, want %q", got, "called ***")
+	}
+
+	// Simulate an earlier record normalized with secrets=nil before the masked DSN was seen.
+	earlyNorm, err := sanitize.NormalizeValue("earlier "+dsn, scrubber, false, nil, sanitize.MaxStringLen, 0)
+	if err != nil {
+		t.Fatalf("NormalizeValue(early) error: %v", err)
+	}
+	scrubbedEarly := sanitize.ScrubJSONValue(earlyNorm, secrets, scrubber, sanitize.MaxStringLen)
+	if scrubbedEarly != "earlier ***" {
+		t.Errorf("ScrubJSONValue(early dsn) = %#v, want %q", scrubbedEarly, "earlier ***")
+	}
+
+	// Unrelated DSN keeps its host/path intact with only userinfo redacted.
+	other := "https://other:" + "synth-other-pw-4444" + "@safe.example.invalid/ok"
+	gotOther := sanitize.ScrubTextMultiline("other "+other, scrubber, secrets)
+	if gotOther != "other https://***@safe.example.invalid/ok" {
+		t.Errorf("ScrubTextMultiline(other dsn) = %q, want %q", gotOther, "other https://***@safe.example.invalid/ok")
+	}
+
+	// Secret matching a DSN delimiter must not prevent ScrubDSNCredentials from redacting unrelated DSNs.
+	delimSecrets := map[string]struct{}{"@db.internal": {}, "postgres://": {}}
+	unrelated := "connect postgres://admin:" + "synth-other-pw-9999" + "@db.internal:5432/app"
+	gotDelim := sanitize.ScrubTextMultiline(unrelated, scrubber, delimSecrets)
+	if strings.Contains(gotDelim, "synth-other-pw-9999") || strings.Contains(gotDelim, "admin:") {
+		t.Errorf("ScrubTextMultiline(delimiter secret) leaked DSN credential: %q", gotDelim)
+	}
+
+	// Short-host masked DSN (after '@' shorter than 4 chars) still redacts fully.
+	shortDSN := "https://user:" + "synth-short-pw" + "@db"
+	shortSecrets := map[string]struct{}{shortDSN: {}}
+	if gotShort := sanitize.ScrubTextMultiline("call "+shortDSN, scrubber, shortSecrets); gotShort != "call ***" {
+		t.Errorf("ScrubTextMultiline(short-host masked dsn) = %q, want %q", gotShort, "call ***")
+	}
+}
+
+func TestPathScrubberCaseInsensitive(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{
+		HomeDir:         `C:\Users\Ada`,
+		TempDirs:        []string{`C:\Users\Ada\AppData\Local\Temp`},
+		CaseInsensitive: true,
+	})
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: `open c:\users\ada\.config\app`, want: `open ~/.config\app`},
+		{in: `tmp c:\USERS\ada\AppData\Local\Temp\x.txt`, want: `tmp <tmp>/x.txt`},
+	}
+	for _, tc := range cases {
+		if got := scrubber.Scrub(tc.in); got != tc.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

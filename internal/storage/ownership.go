@@ -41,7 +41,7 @@ func targetRootAndBase(claimsRoot, jsonRoot *os.Root, name string) (*os.Root, st
 
 func parseIndexFormats(formats []string) (bool, error) {
 	if formats == nil {
-		return true, nil
+		return false, fmt.Errorf("missing formats list in %s", IndexJSONRel)
 	}
 	if len(formats) == 0 {
 		return false, fmt.Errorf("empty formats list in %s", IndexJSONRel)
@@ -288,6 +288,7 @@ func pruneStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]st
 		}
 		return cmp.Compare(a, b)
 	})
+	var toRemove []string
 	for _, stale := range staleFiles {
 		if _, keep := desired[stale]; keep {
 			continue
@@ -304,8 +305,12 @@ func pruneStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]st
 			return fmt.Errorf("lstat stale file %q: %w", stale, err)
 		}
 		if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			continue
+			return fmt.Errorf("refusing symlink or non-regular stale file %q", stale)
 		}
+		toRemove = append(toRemove, stale)
+	}
+	for _, stale := range toRemove {
+		targetRoot, base := targetRootAndBase(claimsRoot, jsonRoot, stale)
 		if err := targetRoot.Remove(base); err != nil {
 			return fmt.Errorf("remove stale file %q: %w", stale, err)
 		}
@@ -471,7 +476,7 @@ func diffExpectedFiles(claimsRoot, jsonRoot *os.Root, expected map[string][]byte
 	return diffs, diffPairs, nil
 }
 
-func collectStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]struct{}) []string {
+func collectStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]struct{}) ([]string, error) {
 	var staleList []string
 	for _, stale := range slices.Sorted(maps.Keys(owned)) {
 		if _, keep := desired[stale]; keep {
@@ -481,11 +486,19 @@ func collectStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]
 		if targetRoot == nil {
 			continue
 		}
-		if _, err := targetRoot.Lstat(base); err == nil {
-			staleList = append(staleList, "stale: "+stale)
+		info, err := targetRoot.Lstat(base)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if err != nil {
+			return nil, fmt.Errorf("lstat stale file %q: %w", stale, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("refusing symlink or non-regular stale file %q", stale)
+		}
+		staleList = append(staleList, "stale: "+stale)
 	}
-	return staleList
+	return staleList, nil
 }
 
 // CheckClaimsDir verifies committed reports match expected files without modifying disk.
@@ -545,6 +558,10 @@ func CheckClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) ([]s
 	if err != nil {
 		return nil, "", err
 	}
-	diffs = append(diffs, collectStaleFiles(claimsRoot, jsonRoot, owned, desired)...)
+	staleList, err := collectStaleFiles(claimsRoot, jsonRoot, owned, desired)
+	if err != nil {
+		return nil, "", err
+	}
+	diffs = append(diffs, staleList...)
 	return diffs, formatUnifiedDiff(diffPairs, MaxDiffLines), nil
 }

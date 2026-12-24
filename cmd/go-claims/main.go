@@ -23,49 +23,69 @@
 //	-stdin          read go test -json stream from stdin instead of invoking go test
 //
 // generate and check add -formats (default "json,markdown"), -draft (allow
-// zero claims or all-todo suites), and -test-json (stream raw go test -json
-// events to stdout). preview adds -run.
+// zero claims or all-todo suites), -json (emit machine-readable JSON summary
+// and stderr error envelopes), and -test-json (stream raw go test -json events
+// to stdout). version adds -json. preview adds -run.
 //
 // Exit codes:
 //
 //	0  success
 //	1  runtime failure or report drift
 //	2  invalid usage or arguments
+//	130  interrupted by SIGINT
+//	143  terminated by SIGTERM
 package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
-	"sync/atomic"
 	"syscall"
 
 	"github.com/fmind/go-claims/internal/cli"
 )
 
-func main() {
-	signal.Ignore(syscall.SIGPIPE)
-	ctx, cancel := context.WithCancel(context.Background())
+var (
+	errSIGINT  = errors.New("interrupted by SIGINT")
+	errSIGTERM = errors.New("terminated by SIGTERM")
+)
+
+func signalContext() (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(context.Background())
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-
-	var termSig atomic.Int64
 	go func() {
 		select {
 		case sig := <-sigCh:
-			if s, ok := sig.(syscall.Signal); ok {
-				termSig.Store(int64(s))
+			// Restore default handling so a second signal terminates immediately.
+			signal.Stop(sigCh)
+			if sig == syscall.SIGTERM {
+				cancel(errSIGTERM)
+			} else {
+				cancel(errSIGINT)
 			}
-			cancel()
 		case <-ctx.Done():
 		}
 	}()
+	return ctx, func() {
+		signal.Stop(sigCh)
+		cancel(nil)
+	}
+}
 
+func main() {
+	// Handle SIGPIPE in Go so broken stdout pipes return EPIPE without leaking SIG_IGN to children.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	ctx, stop := signalContext()
 	code := cli.Run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
-	signal.Stop(sigCh)
-	cancel()
-	if s := termSig.Load(); s > 0 {
-		os.Exit(128 + int(s))
+	cause := context.Cause(ctx)
+	stop()
+	if errors.Is(cause, errSIGTERM) {
+		os.Exit(143)
+	}
+	if errors.Is(cause, errSIGINT) {
+		os.Exit(130)
 	}
 	os.Exit(code)
 }

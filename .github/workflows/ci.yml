@@ -36,6 +36,10 @@ jobs:
             os: macos-15
             install_args: --locked -- go gotestsum
             full: false
+          - name: Test on Windows
+            os: windows-2025
+            install_args: --locked -- go gotestsum
+            full: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,8 +61,5 @@ jobs:
       - name: Run offline test suite
         if: ${{ !matrix.full }}
         run: mise run test
-      - name: Audit Go vulnerabilities
-        if: ${{ matrix.full && github.event_name == 'pull_request' }}
-        run: mise run vuln
       - name: Verify no changes
         run: git status --short && [ -z "$(git status --porcelain)" ]

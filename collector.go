@@ -127,16 +127,12 @@ func (col *collector) addRecord(key string, value any) error {
 		col.recordsTruncated = true
 		return nil
 	}
-	cleanKey := sanitize.SanitizeSingleLine(key, col.scrubber, sanitize.MaxRawCaptureLen, nil)
-	if cleanKey == "" {
-		sanitize.HarvestSecrets(value, col.secrets, key, 0, nil)
-		return nil
-	}
-	forceMask := sanitize.ShouldMaskEntry(key, value)
-	norm, err := sanitize.NormalizeValue(value, col.scrubber, forceMask, col.secrets, sanitize.MaxRawCaptureLen, 0)
+	cleanKey, norm, ok, err := normalizeEntry(key, value, col.scrubber, col.secrets)
 	if err != nil {
-		sanitize.HarvestSecrets(value, col.secrets, key, 0, nil)
 		return err
+	}
+	if !ok {
+		return nil
 	}
 	col.records = append(col.records, pendingRecord{kind: "kw", rawKey: cleanKey, rawVal: norm})
 	return nil

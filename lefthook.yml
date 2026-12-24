@@ -1,15 +1,16 @@
 # yaml-language-server: $schema=https://json.schemastore.org/lefthook.json
 # Docs: https://lefthook.dev/configuration/
 
+glob_matcher: doublestar
 output: [summary, failure, execution_out]
 pre-commit:
   jobs:
     - name: format docs and configs
-      glob: "*.{json,jsonc,md,toml,yaml,yml}"
+      glob: "**/*.{json,jsonc,md,toml,yaml,yml}"
       run: dprint fmt --allow-no-files -- {staged_files}
       stage_fixed: true
     - name: format Go
-      glob: "*.go"
+      glob: "**/*.go"
       run: golangci-lint fmt -- {staged_files}
       stage_fixed: true
     - name: check leaks (staged)

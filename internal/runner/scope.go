@@ -35,6 +35,7 @@ var narrowingFlags = map[string]struct{}{
 var buildFlagNames = map[string]struct{}{
 	"tags":    {},
 	"mod":     {},
+	"modfile": {},
 	"overlay": {},
 }
 
@@ -42,6 +43,54 @@ var boolBuildFlagNames = map[string]struct{}{
 	"race": {},
 	"msan": {},
 	"asan": {},
+}
+
+var knownValueFlags = map[string]struct{}{
+	"asmflags":             {},
+	"benchtime":            {},
+	"blockprofile":         {},
+	"blockprofilerate":     {},
+	"buildmode":            {},
+	"compiler":             {},
+	"covermode":            {},
+	"coverpkg":             {},
+	"coverprofile":         {},
+	"cpuprofile":           {},
+	"fuzzminimizetime":     {},
+	"fuzztime":             {},
+	"gccgoflags":           {},
+	"gcflags":              {},
+	"installsuffix":        {},
+	"ldflags":              {},
+	"memprofile":           {},
+	"memprofilerate":       {},
+	"mutexprofile":         {},
+	"mutexprofilefraction": {},
+	"outputdir":            {},
+	"p":                    {},
+	"parallel":             {},
+	"pgo":                  {},
+	"pkgdir":               {},
+	"shuffle":              {},
+	"timeout":              {},
+	"trace":                {},
+	"vet":                  {},
+}
+
+var knownBoolFlags = map[string]struct{}{
+	"a":          {},
+	"artifacts":  {},
+	"benchmem":   {},
+	"buildvcs":   {},
+	"cover":      {},
+	"fullpath":   {},
+	"linkshared": {},
+	"modcacherw": {},
+	"n":          {},
+	"trimpath":   {},
+	"v":          {},
+	"work":       {},
+	"x":          {},
 }
 
 // ValidatePatterns rejects empty or flag-prefixed Go package patterns.
@@ -149,30 +198,87 @@ func readQuotedToken(s string, start int) (string, int, error) {
 
 // ValidateFullRunArgs rejects go test flags that narrow, skip, redirect, or repeat claim execution.
 func ValidateFullRunArgs(args []string) error {
+	_, err := scanFullRunArgs(args)
+	return err
+}
+
+func scanFullRunArgs(args []string) ([]string, error) {
+	var buildFlags []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
 			continue
 		}
-		trimmed := strings.TrimLeft(arg, "-")
-		rawName, val, hasEq := strings.Cut(trimmed, "=")
-		name := strings.TrimPrefix(rawName, "test.")
-		if _, bad := narrowingFlags[name]; bad {
-			return fmt.Errorf("narrowing flag -%s is not allowed for full claim runs (use preview for filtered runs)", rawName)
-		}
-		nextIdx, err := validateScalarTestFlag(name, rawName, val, hasEq, args, i)
+		nextIdx, forwarded, err := scanOneFullRunFlag(args, i)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		buildFlags = append(buildFlags, forwarded...)
 		i = nextIdx
 	}
-	return nil
+	return buildFlags, nil
+}
+
+func scanOneFullRunFlag(args []string, i int) (int, []string, error) {
+	trimmed := strings.TrimLeft(args[i], "-")
+	rawName, val, hasEq := strings.Cut(trimmed, "=")
+	name := strings.TrimPrefix(rawName, "test.")
+	if _, bad := narrowingFlags[name]; bad {
+		return i, nil, fmt.Errorf("narrowing flag -%s is not allowed for full claim runs (use preview for filtered runs)", rawName)
+	}
+	if name == "count" || name == "cpu" {
+		nextIdx, err := validateScalarTestFlag(name, rawName, val, hasEq, args, i)
+		return nextIdx, nil, err
+	}
+	if _, ok := boolBuildFlagNames[name]; ok {
+		return i, []string{formatBuildFlag(name, val, hasEq)}, nil
+	}
+	if _, ok := buildFlagNames[name]; ok {
+		return scanValueBuildFlag(name, rawName, val, hasEq, args, i)
+	}
+	if _, ok := knownValueFlags[name]; ok {
+		return scanKnownValueFlag(rawName, hasEq, args, i)
+	}
+	if _, ok := knownBoolFlags[name]; ok {
+		return i, nil, nil
+	}
+	if !hasEq && i+1 < len(args) && strings.HasPrefix(args[i+1], "-") && args[i+1] != "-" {
+		return i, nil, fmt.Errorf("ambiguous unknown flag -%s before %q; use -%s=<value> syntax", rawName, args[i+1], rawName)
+	}
+	return i, nil, nil
+}
+
+func formatBuildFlag(name, val string, hasEq bool) string {
+	if hasEq {
+		return "-" + name + "=" + val
+	}
+	return "-" + name
+}
+
+func scanValueBuildFlag(name, rawName, val string, hasEq bool, args []string, i int) (int, []string, error) {
+	if hasEq {
+		return i, []string{"-" + name + "=" + val}, nil
+	}
+	if i+1 >= len(args) {
+		return i, nil, fmt.Errorf("flag -%s requires a value", rawName)
+	}
+	return i + 1, []string{"-" + name, args[i+1]}, nil
+}
+
+func scanKnownValueFlag(rawName string, hasEq bool, args []string, i int) (int, []string, error) {
+	if hasEq {
+		return i, nil, nil
+	}
+	if i+1 >= len(args) {
+		return i, nil, fmt.Errorf("flag -%s requires a value", rawName)
+	}
+	return i + 1, nil, nil
 }
 
 func validateScalarTestFlag(name, rawName, val string, hasEq bool, args []string, i int) (int, error) {
-	if name != "count" && name != "cpu" {
-		return i, nil
-	}
 	flagVal := val
 	if !hasEq {
 		if i+1 >= len(args) {
@@ -192,41 +298,6 @@ func validateScalarTestFlag(name, rawName, val string, hasEq bool, args []string
 		return i, fmt.Errorf("flag -%s=%s is not allowed for full claim runs (only a single positive -cpu value is permitted)", rawName, flagVal)
 	}
 	return i, nil
-}
-
-func extractBuildFlags(extraArgs []string) []string {
-	var out []string
-	for i := 0; i < len(extraArgs); i++ {
-		arg := extraArgs[i]
-		if arg == "--" {
-			break
-		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			continue
-		}
-		trimmed := strings.TrimLeft(arg, "-")
-		name, val, hasEq := strings.Cut(trimmed, "=")
-		if _, ok := boolBuildFlagNames[name]; ok {
-			if hasEq {
-				out = append(out, "-"+name+"="+val)
-			} else {
-				out = append(out, "-"+name)
-			}
-			continue
-		}
-		if _, ok := buildFlagNames[name]; !ok {
-			continue
-		}
-		if hasEq {
-			out = append(out, "-"+name+"="+val)
-			continue
-		}
-		if i+1 < len(extraArgs) {
-			out = append(out, "-"+name, extraArgs[i+1])
-			i++
-		}
-	}
-	return out
 }
 
 func isValidGoImportPath(pkg string) bool {
@@ -264,7 +335,10 @@ func CheckPartialRun(ctx context.Context, repoRoot string, patterns, extraArgs [
 	if !checkModuleScope {
 		return ""
 	}
-	buildFlags := extractBuildFlags(extraArgs)
+	buildFlags, err := scanFullRunArgs(extraArgs)
+	if err != nil {
+		return err.Error()
+	}
 	allClaimPkgs, reason := verifyTargetCoversClaimPackages(ctx, repoRoot, patterns, buildFlags, res)
 	if reason != "" {
 		return reason

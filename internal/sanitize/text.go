@@ -2,9 +2,13 @@
 package sanitize
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -164,6 +168,16 @@ func TruncateText(text string, maxLen int) string {
 	return strings.TrimRightFunc(ClipUTF8(text, keep), unicode.IsSpace) + TruncationMarker
 }
 
+func addDSNScrubbedVariant(candidate string, augmented map[string]struct{}) {
+	dsnScrubbed := ScrubDSNCredentials(candidate)
+	if dsnScrubbed == candidate {
+		return
+	}
+	if _, after, ok := strings.Cut(dsnScrubbed, RedactedPlaceholder+"@"); ok && after != "" {
+		augmented[dsnScrubbed] = struct{}{}
+	}
+}
+
 func augmentSecrets(secrets map[string]struct{}, scrubber *PathScrubber) map[string]struct{} {
 	if len(secrets) == 0 {
 		return nil
@@ -171,10 +185,12 @@ func augmentSecrets(secrets map[string]struct{}, scrubber *PathScrubber) map[str
 	augmented := make(map[string]struct{}, len(secrets))
 	for s := range secrets {
 		augmented[s] = struct{}{}
+		addDSNScrubbedVariant(s, augmented)
 		scrubbed := scrubber.Scrub(s)
 		if scrubbed != s && len(scrubbed) >= MinTransientSecretLen {
 			if _, isBare := barePathPlaceholders[scrubbed]; !isBare {
 				augmented[scrubbed] = struct{}{}
+				addDSNScrubbedVariant(scrubbed, augmented)
 			}
 		}
 	}
@@ -183,9 +199,18 @@ func augmentSecrets(secrets map[string]struct{}, scrubber *PathScrubber) map[str
 
 // ScrubTextMultiline scrubs configured paths, embedded DSN credentials, and harvested secrets while preserving newlines.
 func ScrubTextMultiline(text string, scrubber *PathScrubber, secrets map[string]struct{}) string {
+	return scrubTextMultiline(text, scrubber, secrets, true)
+}
+
+// ScrubTextMultilineComplete scrubs paths, DSN credentials, and complete secret matches without truncated-prefix guessing.
+func ScrubTextMultilineComplete(text string, scrubber *PathScrubber, secrets map[string]struct{}) string {
+	return scrubTextMultiline(text, scrubber, secrets, false)
+}
+
+func scrubTextMultiline(text string, scrubber *PathScrubber, secrets map[string]struct{}, matchTruncated bool) string {
 	value := ScrubDSNCredentials(scrubber.Scrub(text))
 	if len(secrets) > 0 {
-		value = ScrubSecrets(value, augmentSecrets(secrets, scrubber))
+		value = scrubSecrets(value, augmentSecrets(secrets, scrubber), matchTruncated)
 	}
 	return value
 }
@@ -214,6 +239,32 @@ func SanitizeDocstring(raw string, scrubber *PathScrubber) string {
 	text = StripHTMLComments(text)
 	text = TruncateText(text, MaxSummaryLen)
 	return strings.TrimSpace(multiNewlineRe.ReplaceAllString(text, "\n\n"))
+}
+
+// SanitizeTags deduplicates, scrubs, bounds, and sorts tag values (returning []string{} when empty).
+func SanitizeTags(raw []string, scrubber *PathScrubber, maxLen int, secrets map[string]struct{}) []string {
+	set := make(map[string]struct{}, len(raw))
+	for _, tag := range raw {
+		if clean := SanitizeSingleLine(tag, scrubber, maxLen, secrets); clean != "" {
+			set[clean] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return []string{}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+// FormatValueDisplay formats a JSON-safe value deterministically without scientific notation for integers.
+func FormatValueDisplay(val any) string {
+	if s, ok := val.(string); ok {
+		return s
+	}
+	b, err := json.Marshal(val, json.Deterministic(true), jsontext.EscapeForHTML(false))
+	if err != nil {
+		return fmt.Sprint(val)
+	}
+	return string(b)
 }
 
 // IsReservedSlug reports whether slug collides with reserved report filenames.
