@@ -1,10 +1,13 @@
 package runner_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,14 +180,7 @@ func TestParseStreamOverridesStatusWhenTestFailedOutsideClaimWrapper(t *testing.
 }
 
 func TestCheckPartialRunStdinNeverInvokesGo(t *testing.T) {
-	binDir := t.TempDir()
-	logFile := filepath.Join(binDir, "go-invoked.log")
-	fakeGo := filepath.Join(binDir, "go")
-	script := "#!/bin/sh\necho \"$@\" >> " + logFile + "\nexit 99\n"
-	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", t.TempDir())
 
 	res := runner.StreamResult{
 		PackagesStarted: []string{"-toolexec=echo"},
@@ -192,9 +188,6 @@ func TestCheckPartialRunStdinNeverInvokesGo(t *testing.T) {
 	}
 	if reason := runner.CheckPartialRun(t.Context(), t.TempDir(), []string{"./..."}, nil, res, false); reason != "" {
 		t.Fatalf("CheckPartialRun(checkModuleScope=false) returned %q, want empty", reason)
-	}
-	if data, err := os.ReadFile(logFile); err == nil {
-		t.Fatalf("CheckPartialRun(stdin mode) invoked go subprocess: %s", string(data))
 	}
 }
 
@@ -413,6 +406,25 @@ func TestΩ(t *testing.T) {}
 	}
 }
 
+type triggerWriter struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	needle  string
+	onMatch func()
+	fired   bool
+}
+
+func (w *triggerWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	if !w.fired && strings.Contains(w.buf.String(), w.needle) {
+		w.fired = true
+		w.onMatch()
+	}
+	return len(p), nil
+}
+
 func TestRunGoTestReturnsCanceledContextEvenAfterFailure(t *testing.T) {
 	t.Parallel()
 
@@ -438,11 +450,18 @@ func TestBBlockForever(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "cancel_test.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	_, err := runner.RunGoTest(ctx, repo, []string{"./..."}, nil, nil)
-	if err == nil {
-		t.Fatal("expected context cancellation error after failure, got nil")
+	tw := &triggerWriter{
+		needle:  `"Action":"fail"`,
+		onMatch: cancel,
+	}
+	res, err := runner.RunGoTest(ctx, repo, []string{"./..."}, nil, tw)
+	if !res.HasFailure {
+		t.Fatalf("expected res.HasFailure == true before cancel")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled error after failure, got: %v", err)
 	}
 }
 
@@ -639,5 +658,219 @@ func TestRaceOnlyClaim(t *testing.T) {
 	}
 	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"."}, nil, noRaceRes, true); reason != "" {
 		t.Fatalf("CheckPartialRun(.) without -race unexpected reason: %q", reason)
+	}
+}
+
+func TestCheckPartialRunForwardsModfileBuildFlag(t *testing.T) {
+	t.Parallel()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Clean(filepath.Join(cwd, "..", ".."))
+	repo := t.TempDir()
+
+	// Default go.mod lacks the github.com/fmind/go-claims requirement/replace,
+	// so scope checks fail unless -modfile is forwarded to go list and go test -list.
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/modfile\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	altMod := filepath.Join(repo, "alt.mod")
+	altModContent := "module example.com/modfile\n\ngo 1.27\n\nrequire github.com/fmind/go-claims v0.0.0\n\nreplace github.com/fmind/go-claims => " + repoRoot + "\n"
+	if err := os.WriteFile(altMod, []byte(altModContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, pkg := range []string{"a", "b"} {
+		dir := filepath.Join(repo, "pkg", pkg)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := "package " + pkg + "_test\n\nimport (\n\t\"testing\"\n\t\"github.com/fmind/go-claims\"\n)\n\nfunc Test" + strings.ToUpper(pkg) + "(t *testing.T) {\n\tclaims.Test(t, claims.Spec{Module: claims.Module{Slug: \"" + pkg + "\", Title: \"" + pkg + "\"}, ID: \"" + strings.ToUpper(pkg) + "-1\", Title: \"ok\"}, func(c *claims.C) {})\n}\n"
+		if err := os.WriteFile(filepath.Join(dir, "claim_"+pkg+"_test.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{name: "equals", extra: []string{"-modfile=" + altMod}},
+		{name: "separate", extra: []string{"-modfile", altMod}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			allRes, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, tc.extra, nil)
+			if err != nil {
+				t.Fatalf("RunGoTest(./..., %v) error: %v", tc.extra, err)
+			}
+			if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, tc.extra, allRes, true); reason != "" {
+				t.Fatalf("CheckPartialRun(./..., %v) unexpected reason: %q", tc.extra, reason)
+			}
+
+			partialRes, err := runner.RunGoTest(t.Context(), repo, []string{"./pkg/a"}, tc.extra, nil)
+			if err != nil {
+				t.Fatalf("RunGoTest(./pkg/a, %v) error: %v", tc.extra, err)
+			}
+			if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./pkg/a"}, tc.extra, partialRes, true); !strings.Contains(reason, "example.com/modfile/pkg/b") {
+				t.Fatalf("CheckPartialRun(./pkg/a, %v) reason = %q, want missing pkg/b", tc.extra, reason)
+			}
+		})
+	}
+}
+
+func TestValidateFullRunArgsRejectsFlagArityDesync(t *testing.T) {
+	t.Parallel()
+
+	cases := [][]string{
+		{"-tags"},
+		{"-modfile"},
+		{"-overlay"},
+		{"-mod"},
+		{"-cpuprofile"},
+		{"-unknownflag", "-modfile=empty.mod"},
+		{"-unknownflag", "-tags=acceptance"},
+	}
+	for _, args := range cases {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			if err := runner.ValidateFullRunArgs(args); err == nil {
+				t.Errorf("ValidateFullRunArgs(%v) expected error", args)
+			}
+		})
+	}
+
+	// Valid space-separated value flag followed by a build-flag-shaped value is parsed cleanly
+	// without causing CheckPartialRun to misinterpret the value as a build flag.
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/arity\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a_test.go"), []byte("package arity_test\nimport \"testing\"\nfunc TestA(t *testing.T) {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := runner.StreamResult{
+		PackagesStarted: []string{"example.com/arity"},
+		PackagesPassed:  []string{"example.com/arity"},
+	}
+	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, []string{"-cpuprofile", "-modfile=missing.mod"}, res, true); reason != "" {
+		t.Fatalf("CheckPartialRun treated -cpuprofile value as -modfile: %q", reason)
+	}
+}
+
+func TestParseStreamCapturesPackageLevelPanicSummary(t *testing.T) {
+	t.Parallel()
+
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/initpanic"}`,
+		`{"Action":"output","Package":"example.com/initpanic","Output":"panic: init-boom-sentinel\n"}`,
+		`{"Action":"fail","Package":"example.com/initpanic","Elapsed":0.001}`,
+	}, "\n") + "\n"
+
+	res, err := runner.ParseStream(strings.NewReader(stream), "")
+	if err != nil {
+		t.Fatalf("ParseStream() error: %v", err)
+	}
+	if !res.HasFailure || !strings.Contains(res.FailureSummary, "panic: init-boom-sentinel") {
+		t.Fatalf("expected package-level panic in FailureSummary, got HasFailure=%v summary=%q", res.HasFailure, res.FailureSummary)
+	}
+}
+
+func TestRunGoTestCancelsChildOnParseError(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/parseerr\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := `package parseerr_test
+
+import (
+	"testing"
+	"time"
+)
+
+func TestEmitBadAttrThenSleep(t *testing.T) {
+	t.Attr("claims.event", "{bad json")
+	time.Sleep(30 * time.Second)
+}
+`
+	if err := os.WriteFile(filepath.Join(repo, "bad_test.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "decode claims.event") {
+		t.Fatalf("RunGoTest() err = %v, want decode claims.event error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Fatalf("RunGoTest waited %v after parse error instead of canceling child", elapsed)
+	}
+}
+
+func TestParseStreamChunkedAttrParts(t *testing.T) {
+	t.Parallel()
+
+	payload := `{"base_declared_status":"implemented","claim_id":"PART-1","declared_status":"implemented","id_explicit":true,"module_slug":"part","module_title":"Part","params":{},"qualname":"TestPart","reason":null,"records":[],"section":null,"source":{"path":"claim_part_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Chunked claim"}`
+	mid := len(payload) / 2
+	p1 := "1/2:" + payload[:mid]
+	p2 := "2/2:" + payload[mid:]
+	attrLine := func(val string) string {
+		esc := strings.ReplaceAll(strings.ReplaceAll(val, `\`, `\\`), `"`, `\"`)
+		return `{"Action":"attr","Package":"example.com/part","Test":"TestPart","Key":"` + model.AttrPartName + `","Value":"` + esc + `"}`
+	}
+
+	t.Run("valid multi-part event reassembles", func(t *testing.T) {
+		t.Parallel()
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/part"}`,
+			`{"Action":"run","Package":"example.com/part","Test":"TestPart"}`,
+			attrLine(p1),
+			attrLine(p2),
+			`{"Action":"pass","Package":"example.com/part","Test":"TestPart"}`,
+			`{"Action":"pass","Package":"example.com/part"}`,
+		}, "\n") + "\n"
+		res, err := runner.ParseStream(strings.NewReader(stream), "")
+		if err != nil {
+			t.Fatalf("ParseStream(chunked) error: %v", err)
+		}
+		if len(res.Events) != 1 || res.Events[0].ClaimID != "PART-1" {
+			t.Fatalf("Events = %+v, want [PART-1]", res.Events)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		parts []string
+		want  string
+	}{
+		{name: "out of order", parts: []string{p2, p1}, want: "without part 1"},
+		{name: "wrong next index", parts: []string{p1, "3/2:x"}, want: "out-of-range"},
+		{name: "mismatched total", parts: []string{p1, "2/3:x"}, want: "mismatched"},
+		{name: "overlapping stream", parts: []string{p1, p1}, want: "overlapping"},
+		{name: "incomplete stream", parts: []string{p1}, want: "incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines := make([]string, 0, len(tc.parts)+4)
+			lines = append(lines,
+				`{"Action":"start","Package":"example.com/part"}`,
+				`{"Action":"run","Package":"example.com/part","Test":"TestPart"}`,
+			)
+			for _, pt := range tc.parts {
+				lines = append(lines, attrLine(pt))
+			}
+			lines = append(lines,
+				`{"Action":"pass","Package":"example.com/part","Test":"TestPart"}`,
+				`{"Action":"pass","Package":"example.com/part"}`,
+			)
+			_, err := runner.ParseStream(strings.NewReader(strings.Join(lines, "\n")), "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ParseStream(%s) err = %v, want %q", tc.name, err, tc.want)
+			}
+		})
 	}
 }

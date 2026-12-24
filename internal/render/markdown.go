@@ -2,8 +2,6 @@ package render
 
 import (
 	"cmp"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"path"
@@ -71,17 +69,6 @@ func renderCountsTable(counts model.StatusCounts) []string {
 	)
 }
 
-func formatValueDisplay(val any) string {
-	if s, ok := val.(string); ok {
-		return s
-	}
-	b, err := json.Marshal(val, json.Deterministic(true), jsontext.EscapeForHTML(false))
-	if err != nil {
-		return fmt.Sprint(val)
-	}
-	return string(b)
-}
-
 func renderSteps(steps []model.StepRecord, indent int) []string {
 	var lines []string
 	prefix := strings.Repeat("  ", indent)
@@ -117,7 +104,7 @@ func renderRecordsBlock(records []model.RecordEntry) []string {
 	items := make([]string, 0, len(records))
 	for _, entry := range records {
 		if entry.Key != "" {
-			items = append(items, "- "+FormatCodeSpan(entry.Key, false)+": "+FormatCodeSpan(formatValueDisplay(entry.Value), false))
+			items = append(items, "- "+FormatCodeSpan(entry.Key, false)+": "+FormatCodeSpan(sanitize.FormatValueDisplay(entry.Value), false))
 		} else if entry.Text != "" {
 			items = append(items, "- "+EscapeMDItemText(entry.Text))
 		}
@@ -130,19 +117,14 @@ func renderRecordsBlock(records []model.RecordEntry) []string {
 	return append(out, items...)
 }
 
-func isSafeRepoRelativeSource(p string) bool {
-	if p == "" || sanitize.HasUnsafeUnicode(p) || strings.ContainsAny(p, `\:`) || filepath.IsAbs(p) || strings.HasPrefix(p, "/") {
-		return false
-	}
-	clean := path.Clean(p)
-	return clean != "." && clean != ".." && !strings.HasPrefix(clean, "../") && !strings.HasPrefix(clean, "/")
-}
-
 func formatSourceLink(source *model.SourceLocation, rootPath, claimsDir string) string {
-	if source == nil || !isSafeRepoRelativeSource(source.Path) {
+	if source == nil {
 		return ""
 	}
-	cleanSource := path.Clean(source.Path)
+	cleanSource, err := sanitize.CleanRepoRelativePath(source.Path)
+	if err != nil {
+		return ""
+	}
 	target := filepath.Join(rootPath, filepath.FromSlash(cleanSource))
 	rel, err := filepath.Rel(claimsDir, target)
 	if err != nil {
@@ -263,7 +245,7 @@ func formatCaseLabel(cs model.CaseRecord) string {
 	keys := slices.Sorted(maps.Keys(cs.Params))
 	parts := make([]string, len(keys))
 	for i, k := range keys {
-		parts[i] = k + "=" + formatValueDisplay(cs.Params[k])
+		parts[i] = k + "=" + sanitize.FormatValueDisplay(cs.Params[k])
 	}
 	return strings.Join(parts, ", ")
 }
@@ -306,7 +288,7 @@ func renderParametrizedCases(cases []model.CaseRecord, omitted int) []string {
 		row := make([]string, 0, len(headers))
 		for _, k := range keys {
 			if v, ok := cs.Params[k]; ok {
-				row = append(row, FormatCodeSpan(formatValueDisplay(v), true))
+				row = append(row, FormatCodeSpan(sanitize.FormatValueDisplay(v), true))
 			} else {
 				row = append(row, "")
 			}

@@ -4,6 +4,7 @@ go 1.27
 
 ignore (
 	claims
+	docs
 	skills
 )
 

@@ -1096,3 +1096,264 @@ func TestTodoOutputScrubsSecret(t *testing.T) {
 		t.Fatalf("check failed due to ArtifactDir drift: %s", stderr)
 	}
 }
+
+func TestOutputWriterScrubsAcrossChunkBoundaries(t *testing.T) {
+	t.Parallel()
+
+	sec := "synth-chunk-secret-4815162342"
+	repo := writeTempModule(t, map[string]string{
+		"claim_chunk_test.go": `package demo_test
+
+import (
+	"io"
+	"path/filepath"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "chunk", Title: "Chunk", Description: "Chunked Output scrubbing."}
+
+func TestChunkedOutput(t *testing.T) {
+	sec := "` + sec + `"
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "CHK-1",
+		Title:  "Split writes across secret, DSN, and temp path never leak",
+	}, func(c *claims.C) {
+		c.Record("tok", claims.Mask(sec))
+		w := c.Output()
+		// Split secret across writes shorter than 16 bytes.
+		_, _ = io.WriteString(w, "sec "+sec[:10])
+		_, _ = io.WriteString(w, sec[10:]+"\n")
+		// Split DSN across "://" and "@".
+		_, _ = io.WriteString(w, "dsn https://user:synth-pw-77")
+		_, _ = io.WriteString(w, "@db.example.invalid/app\n")
+		// Split temp dir path across writes without trailing newline (must flush on cleanup).
+		dir := c.TempDir()
+		full := filepath.Join(dir, "tail.txt")
+		mid := len(dir) / 2
+		_, _ = io.WriteString(w, "tail "+full[:mid])
+		_, _ = io.WriteString(w, full[mid:])
+	})
+}
+`,
+	})
+
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, out)
+	}
+	for _, leak := range []string{sec, sec[:10], "synth-pw-77"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("chunked c.Output() leaked %q:\n%s", leak, out)
+		}
+	}
+	for _, want := range []string{"sec ***", "dsn https://***@db.example.invalid/app", `tail \u003ctmp\u003e/tail.txt`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected scrubbed chunked output %q:\n%s", want, out)
+		}
+	}
+
+	t.Run("newline-free line over 8192 bytes never splits secret DSN or temp path", func(t *testing.T) {
+		t.Parallel()
+		longSec := "synth-secret-value-1"
+		splitSec := "synth-long-split-secret-22"
+		longRepo := writeTempModule(t, map[string]string{
+			"claim_longline_test.go": `package demo_test
+
+import (
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "longline", Title: "LongLine", Description: "Over-limit Output scrubbing."}
+
+func TestLongLineOutput(t *testing.T) {
+	sec := "` + longSec + `"
+	splitSec := "` + splitSec + `"
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "LL-1",
+		Title:  "Long newline-free Output writes never leak across flush cuts",
+	}, func(c *claims.C) {
+		c.Record("tok1", claims.Mask(sec))
+		c.Record("tok2", claims.Mask(splitSec))
+		w := c.Output()
+		// Place complete secret straddling len-256 (7954 in an 8210-byte write).
+		_, _ = io.WriteString(w, strings.Repeat("a", 7940)+sec+strings.Repeat("b", 250))
+		// Place complete DSN straddling cut.
+		_, _ = io.WriteString(w, strings.Repeat("c", 7935)+"https://u:"+"synth-pw-77"+"@db.example.invalid/app"+strings.Repeat("d", 231))
+		// Place temp path straddling cut.
+		dir := c.TempDir()
+		full := filepath.Join(dir, "long.txt")
+		_, _ = io.WriteString(w, strings.Repeat("e", 8000-len(dir)/2)+full+strings.Repeat("f", 240))
+		// Split 26-byte secret across two writes: 18 bytes in write 1 (>16) and 8 bytes in write 2.
+		_, _ = io.WriteString(w, strings.Repeat("g", 8200)+splitSec[:18])
+		_, _ = io.WriteString(w, splitSec[18:]+"\n")
+	})
+}
+`,
+		})
+		longOut, longCode := runGoTestCmd(t, longRepo, "-json", "./...")
+		if longCode != 0 {
+			t.Fatalf("go test -json failed (code %d):\n%s", longCode, longOut)
+		}
+		for _, leak := range []string{longSec, "synth-secret-v", "alue-1", "synth-pw-77", splitSec, splitSec[:18], splitSec[18:]} {
+			if strings.Contains(longOut, leak) {
+				t.Fatalf("long-line c.Output() leaked %q", leak)
+			}
+		}
+	})
+}
+
+func TestParentPanicPreservesReasonAndEmitsBrokenAfterCase(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_ppanic_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "ppanic", Title: "PPanic", Description: "Parent panic handling."}
+
+func TestSinglePanicReason(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "PP-SINGLE",
+		Title:  "Single-case panic preserves panic reason",
+	}, func(c *claims.C) {
+		panic("single-panic-sentinel")
+	})
+}
+
+func TestPanicAfterPassingCase(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "PP-AFTER",
+		Title:  "Panic after passing case emits broken event",
+	}, func(c *claims.C) {
+		c.Case(claims.Case{Name: "ok"}, func(sub *claims.C) {
+			sub.Record("ok", true)
+		})
+		panic("after-case-panic-sentinel")
+	})
+}
+`,
+	})
+
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code == 0 {
+		t.Fatalf("expected failing exit code for panicking claims, got 0:\n%s", out)
+	}
+
+	// Run each panicking test independently because an unrecovered panic terminates its test binary.
+	for _, tc := range []struct {
+		testName string
+		want     string
+	}{
+		{testName: "TestSinglePanicReason", want: "single-panic-sentinel"},
+		{testName: "TestPanicAfterPassingCase", want: "after-case-panic-sentinel"},
+	} {
+		prevOut, prevErr, prevCode := runCLICmd(t, repo, "preview", "-run", "^"+tc.testName+"$", "./...")
+		if prevCode != 0 {
+			t.Fatalf("preview(%s) failed (code %d): %s", tc.testName, prevCode, prevErr)
+		}
+		if !strings.Contains(prevOut, tc.want) {
+			t.Fatalf("preview(%s) output missing %q:\n%s", tc.testName, tc.want, prevOut)
+		}
+	}
+}
+
+func TestCapsAndEdgeRecordsBlackBox(t *testing.T) {
+	t.Parallel()
+
+	lateRecSec := "synth-cap-rec-secret-11223"
+	lateNoteSec := "synth-cap-note-secret-33445"
+	emptyKeySec := "synth-empty-key-secret-55667"
+	repo := writeTempModule(t, map[string]string{
+		"claim_caps_test.go": `package demo_test
+
+import (
+	"fmt"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "caps", Title: "Caps", Description: "Record and step caps."}
+
+func TestRecordAndStepCaps(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "CAP-1",
+		Title:  "Records and steps cap cleanly while still harvesting secrets",
+	}, func(c *claims.C) {
+		c.Note("   \t ")
+		c.Record("   ", claims.Mask("` + emptyKeySec + `"))
+		for i := range 52 {
+			c.Record(fmt.Sprintf("k%02d", i), i)
+		}
+		c.Record("after_cap", claims.Mask("` + lateRecSec + `"))
+		c.Note("late dsn postgres://u:` + lateNoteSec + `@db.example.invalid/app")
+		c.Note("leaked ` + emptyKeySec + ` and ` + lateRecSec + `")
+		c.Step("   ", func() {})
+		c.Step("   ", func() {
+			c.Step("inner child", func() {})
+		})
+		for i := range 101 {
+			c.Step(fmt.Sprintf("s%03d", i), func() {})
+		}
+		var recurse func(d int)
+		deepCalled := false
+		recurse = func(d int) {
+			if d == 10 {
+				deepCalled = true
+				return
+			}
+			c.Step(fmt.Sprintf("d%d", d), func() { recurse(d + 1) })
+		}
+		recurse(0)
+		if !deepCalled {
+			c.Fatal("callback beyond maxStepDepth was not called")
+		}
+	})
+}
+
+func TestNoteCap(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "CAP-2",
+		Title:  "Notes cap with truncation marker",
+	}, func(c *claims.C) {
+		for i := range 52 {
+			c.Note(fmt.Sprintf("note-%02d", i))
+		}
+	})
+}
+`,
+	})
+
+	if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	tree := readDirTree(t, filepath.Join(repo, "claims"))
+	for name, data := range tree {
+		for _, sec := range []string{lateRecSec, lateNoteSec, emptyKeySec} {
+			if strings.Contains(string(data), sec) {
+				t.Fatalf("past-cap or empty-key secret %q leaked in %s:\n%s", sec, name, data)
+			}
+		}
+	}
+	js := string(tree["json/caps.json"])
+	if !strings.Contains(js, "... [truncated]") {
+		t.Fatalf("expected truncation marker in caps.json:\n%s", js)
+	}
+	if !strings.Contains(js, "(unnamed step)") {
+		t.Fatalf("expected (unnamed step) for unnamed parent step in caps.json:\n%s", js)
+	}
+}

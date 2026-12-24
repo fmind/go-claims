@@ -173,6 +173,13 @@ func TestBadFile(t *testing.T) {
 			if _, err := claims.Check(t.Context(), claims.Options{Root: repo}); err == nil || !strings.Contains(err.Error(), "claim_<domain>_test.go") {
 				t.Fatalf("Check(%s) error = %v, want error mentioning claim_<domain>_test.go", badFile, err)
 			}
+			var previewOut bytes.Buffer
+			if _, err := claims.Preview(t.Context(), claims.Options{Root: repo}, &previewOut); err == nil || !strings.Contains(err.Error(), "claim_<domain>_test.go") {
+				t.Fatalf("Preview(%s) error = %v, want error mentioning claim_<domain>_test.go", badFile, err)
+			}
+			if previewOut.Len() != 0 {
+				t.Fatalf("Preview(%s) wrote output on filename error: %q", badFile, previewOut.String())
+			}
 		})
 	}
 
@@ -204,6 +211,13 @@ func TestGoodFile(t *testing.T) {
 		}
 		if _, err := claims.Check(t.Context(), claims.Options{Root: repo}); err != nil {
 			t.Fatalf("Check(claim_auth_test.go) unexpected error: %v", err)
+		}
+		var previewOut bytes.Buffer
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: repo}, &previewOut); err != nil {
+			t.Fatalf("Preview(claim_auth_test.go) unexpected error: %v", err)
+		}
+		if !strings.Contains(previewOut.String(), "AUTH-1") {
+			t.Fatalf("Preview(claim_auth_test.go) missing AUTH-1:\n%s", previewOut.String())
 		}
 	})
 }
@@ -312,4 +326,269 @@ func assertValidNDJSONStream(t *testing.T, raw string) {
 	if !strings.Contains(raw, `"Action":"pass"`) || !strings.Contains(raw, `"claims.event"`) {
 		t.Fatalf("expected pass and claims.event records in NDJSON stream:\n%s", raw)
 	}
+}
+
+func makeClaimStreamLine(pkg, testName, evJSON string) string {
+	quoted, err := json.Marshal(evJSON)
+	if err != nil {
+		panic(err)
+	}
+	return `{"Action":"attr","Package":"` + pkg + `","Test":"` + testName + `","Key":"claims.event","Value":` + string(quoted) + `}`
+}
+
+func TestResolveOptionsDefaultRootAndGOFLAGS(t *testing.T) {
+	t.Run("default root uses working directory", func(t *testing.T) {
+		repo := t.TempDir()
+		t.Chdir(repo)
+
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/cwd"}`,
+			`{"Action":"run","Package":"example.com/cwd","Test":"TestCwd"}`,
+			makeClaimStreamLine("example.com/cwd", "TestCwd", `{"base_declared_status":"implemented","claim_id":"CWD-1","declared_status":"implemented","id_explicit":true,"module_slug":"cwd","module_title":"Cwd","params":{},"qualname":"TestCwd","reason":null,"records":[],"section":null,"source":{"path":"claim_cwd_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Uses cwd"}`),
+			`{"Action":"pass","Package":"example.com/cwd","Test":"TestCwd","Elapsed":0.01}`,
+			`{"Action":"pass","Package":"example.com/cwd","Elapsed":0.01}`,
+		}, "\n")
+
+		res, err := claims.Generate(t.Context(), claims.Options{Stdin: strings.NewReader(stream)})
+		if err != nil {
+			t.Fatalf("Generate(default Root) error: %v", err)
+		}
+		if res.Total != 1 || res.Modules != 1 {
+			t.Fatalf("Generate(default Root) result = %+v", res)
+		}
+		if _, err := os.Stat(filepath.Join(repo, "claims", "cwd.md")); err != nil {
+			t.Fatalf("expected claims/cwd.md in cwd: %v", err)
+		}
+	})
+
+	t.Run("rejects disallowed GOFLAGS on non-stdin run", func(t *testing.T) {
+		repo := t.TempDir()
+		t.Setenv("GOFLAGS", "-short")
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo}); err == nil || !strings.Contains(err.Error(), "GOFLAGS") {
+			t.Fatalf("Generate(GOFLAGS=-short) err = %v, want GOFLAGS error", err)
+		}
+	})
+}
+
+func TestResolveOptionsRejectsInvalidInputs(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+
+	if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Patterns: []string{"-short"}}); err == nil {
+		t.Error("expected invalid Patterns error in Generate")
+	}
+	if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Formats: []claims.Format{"xml"}}); err == nil {
+		t.Error("expected invalid Formats error in Generate")
+	}
+	if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, TestArgs: []string{"-run=TestX"}}); err == nil {
+		t.Error("expected invalid TestArgs error in Generate")
+	}
+	if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Dir: "../escape"}); err == nil {
+		t.Error("expected escaping Dir error in Generate")
+	}
+
+	var buf bytes.Buffer
+	if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Patterns: []string{"-short"}}, &buf); err == nil {
+		t.Error("expected invalid Patterns error in Preview")
+	}
+	if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Dir: "../escape"}, &buf); err == nil {
+		t.Error("expected escaping Dir error in Preview")
+	}
+}
+
+func TestReportStdinEdgeCasesAndFailureFormatting(t *testing.T) {
+	t.Parallel()
+
+	t.Run("stdin with TestJSON tees raw stream across Generate Check Preview", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/tee"}`,
+			`{"Action":"run","Package":"example.com/tee","Test":"TestTee"}`,
+			makeClaimStreamLine("example.com/tee", "TestTee", `{"base_declared_status":"implemented","claim_id":"TEE-1","declared_status":"implemented","id_explicit":true,"module_slug":"tee","module_title":"Tee","params":{},"qualname":"TestTee","reason":null,"records":[],"section":null,"source":{"path":"claim_tee_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Tee stream"}`),
+			`{"Action":"pass","Package":"example.com/tee","Test":"TestTee","Elapsed":0.01}`,
+			`{"Action":"pass","Package":"example.com/tee","Elapsed":0.01}`,
+		}, "\n") + "\n"
+
+		var teeBuf bytes.Buffer
+		if _, err := claims.Generate(t.Context(), claims.Options{
+			Root:     repo,
+			Stdin:    strings.NewReader(stream),
+			TestJSON: &teeBuf,
+		}); err != nil {
+			t.Fatalf("Generate(Stdin+TestJSON) error: %v", err)
+		}
+		if teeBuf.String() != stream {
+			t.Fatalf("Generate TestJSON mismatch: got %d bytes, want %d", teeBuf.Len(), len(stream))
+		}
+
+		var prevBuf, prevTee bytes.Buffer
+		if _, err := claims.Preview(t.Context(), claims.Options{
+			Root:     repo,
+			Stdin:    strings.NewReader(stream),
+			TestJSON: &prevTee,
+		}, &prevBuf); err != nil {
+			t.Fatalf("Preview(Stdin+TestJSON) error: %v", err)
+		}
+		if prevTee.String() != stream {
+			t.Fatalf("Preview TestJSON mismatch: got %d bytes, want %d", prevTee.Len(), len(stream))
+		}
+	})
+
+	t.Run("formatFailureError truncates >5 failed tests handles pkg-only and bare failure", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+
+		manyLines := make([]string, 0, 16)
+		manyLines = append(manyLines, `{"Action":"start","Package":"example.com/many"}`)
+		for _, name := range []string{"Test1", "Test2", "Test3", "Test4", "Test5", "Test6", "Test7"} {
+			manyLines = append(manyLines,
+				`{"Action":"run","Package":"example.com/many","Test":"`+name+`"}`,
+				`{"Action":"fail","Package":"example.com/many","Test":"`+name+`"}`,
+			)
+		}
+		manyLines = append(manyLines, `{"Action":"fail","Package":"example.com/many"}`)
+		if _, err := claims.Generate(t.Context(), claims.Options{
+			Root:  repo,
+			Stdin: strings.NewReader(strings.Join(manyLines, "\n")),
+		}); err == nil || !strings.Contains(err.Error(), "(+2 more)") {
+			t.Fatalf("Generate(>5 failed tests) err = %v, want (+2 more)", err)
+		}
+
+		pkgOnlyFail := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/pkgfail"}`,
+			`{"Action":"fail","Package":"example.com/pkgfail"}`,
+		}, "\n")
+		if _, err := claims.Check(t.Context(), claims.Options{
+			Root:  repo,
+			Stdin: strings.NewReader(pkgOnlyFail),
+		}); err == nil || !strings.Contains(err.Error(), "example.com/pkgfail") {
+			t.Fatalf("Check(pkg-only fail) err = %v, want package name", err)
+		}
+
+		bareFail := `{"Action":"fail"}` + "\n"
+		if _, err := claims.Check(t.Context(), claims.Options{
+			Root:  repo,
+			Stdin: strings.NewReader(bareFail),
+		}); err == nil || !strings.Contains(err.Error(), "test suite failed") {
+			t.Fatalf("Check(bare fail) err = %v, want bare failure message", err)
+		}
+	})
+
+	t.Run("stream errors partial runs invalid model and missing source fail closed", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader("{bad json\n")}); err == nil {
+			t.Error("expected Generate error on invalid JSON stream")
+		}
+		var prevBuf bytes.Buffer
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader("{bad json\n")}, &prevBuf); err == nil {
+			t.Error("expected Preview error on invalid JSON stream")
+		}
+
+		incompleteStream := `{"Action":"start","Package":"example.com/crash"}` + "\n"
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(incompleteStream)}); err == nil || !strings.Contains(err.Error(), "partial run") {
+			t.Fatalf("Generate(incomplete) err = %v, want partial run error", err)
+		}
+
+		invalidEventStream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/bad"}`,
+			`{"Action":"run","Package":"example.com/bad","Test":"TestBad"}`,
+			makeClaimStreamLine("example.com/bad", "TestBad", `{"base_declared_status":"implemented","claim_id":"BAD-1","declared_status":"implemented","id_explicit":true,"module_slug":"readme","module_title":"Bad","params":{},"qualname":"TestBad","reason":null,"records":[],"section":null,"source":{"path":"claim_bad_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Reserved slug"}`),
+			`{"Action":"pass","Package":"example.com/bad","Test":"TestBad"}`,
+			`{"Action":"pass","Package":"example.com/bad"}`,
+		}, "\n")
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(invalidEventStream)}); err == nil {
+			t.Error("expected Generate error on reserved module slug event")
+		}
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(invalidEventStream)}, &prevBuf); err == nil {
+			t.Error("expected Preview error on reserved module slug event")
+		}
+
+		nullSourceStream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/nosrc"}`,
+			`{"Action":"run","Package":"example.com/nosrc","Test":"TestNoSrc"}`,
+			makeClaimStreamLine("example.com/nosrc", "TestNoSrc", `{"base_declared_status":"implemented","claim_id":"NS-1","declared_status":"implemented","id_explicit":true,"module_slug":"nosrc","module_title":"NoSrc","params":{},"qualname":"TestNoSrc","reason":null,"records":[],"section":null,"source":null,"status":"implemented","steps":[],"summary":"","tags":[],"title":"Missing source"}`),
+			`{"Action":"pass","Package":"example.com/nosrc","Test":"TestNoSrc"}`,
+			`{"Action":"pass","Package":"example.com/nosrc"}`,
+		}, "\n")
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(nullSourceStream)}, &prevBuf); err == nil || !strings.Contains(err.Error(), "<unknown>") {
+			t.Fatalf("Preview(null source) err = %v, want <unknown> filename error", err)
+		}
+	})
+
+	t.Run("zero claims draft mode multi-module preview and storage errors", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+
+		emptyStream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/empty"}`,
+			`{"Action":"pass","Package":"example.com/empty"}`,
+		}, "\n")
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(emptyStream)}); err == nil || !strings.Contains(err.Error(), "zero claims executed") {
+			t.Fatalf("Generate(empty, non-draft) err = %v, want zero claims error", err)
+		}
+		var emptyPrev bytes.Buffer
+		pres, err := claims.Preview(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(emptyStream)}, &emptyPrev)
+		if err != nil || pres.Total != 0 || emptyPrev.Len() != 0 {
+			t.Fatalf("Preview(empty) = (%+v, %v, %q), want empty nil", pres, err, emptyPrev.String())
+		}
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Draft: true, Stdin: strings.NewReader(emptyStream)}); err != nil {
+			t.Fatalf("Generate(empty, draft) unexpected error: %v", err)
+		}
+
+		// Multi-module preview includes README.md index and handles writer failure.
+		multiStream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/multi"}`,
+			`{"Action":"run","Package":"example.com/multi","Test":"TestA"}`,
+			makeClaimStreamLine("example.com/multi", "TestA", `{"base_declared_status":"implemented","claim_id":"A-1","declared_status":"implemented","id_explicit":true,"module_slug":"alpha","module_title":"Alpha","params":{},"qualname":"TestA","reason":null,"records":[],"section":null,"source":{"path":"claim_alpha_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Alpha works"}`),
+			`{"Action":"pass","Package":"example.com/multi","Test":"TestA"}`,
+			`{"Action":"run","Package":"example.com/multi","Test":"TestB"}`,
+			makeClaimStreamLine("example.com/multi", "TestB", `{"base_declared_status":"implemented","claim_id":"B-1","declared_status":"implemented","id_explicit":true,"module_slug":"beta","module_title":"Beta","params":{},"qualname":"TestB","reason":null,"records":[],"section":null,"source":{"path":"claim_beta_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Beta works"}`),
+			`{"Action":"pass","Package":"example.com/multi","Test":"TestB"}`,
+			`{"Action":"pass","Package":"example.com/multi"}`,
+		}, "\n")
+
+		var multiPrev bytes.Buffer
+		mres, err := claims.Preview(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(multiStream)}, &multiPrev)
+		if err != nil {
+			t.Fatalf("Preview(multi) error: %v", err)
+		}
+		if mres.Modules != 2 || mres.Total != 2 {
+			t.Fatalf("Preview(multi) res = %+v", mres)
+		}
+		for _, want := range []string{"--- preview: README.md ---", "--- preview: alpha.md ---", "--- preview: beta.md ---"} {
+			if !strings.Contains(multiPrev.String(), want) {
+				t.Fatalf("Preview(multi) missing %q:\n%s", want, multiPrev.String())
+			}
+		}
+
+		wantWriteErr := errors.New("preview sink closed")
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(multiStream)}, failingWriter{err: wantWriteErr}); !errors.Is(err, wantWriteErr) {
+			t.Fatalf("Preview(failing writer) err = %v, want %v", err, wantWriteErr)
+		}
+
+		// Storage failure paths for Generate (unowned file) and Check (tampered index).
+		unownedRepo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(unownedRepo, "claims"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unownedRepo, "claims", "alpha.md"), []byte("manual\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: unownedRepo, Stdin: strings.NewReader(multiStream)}); err == nil {
+			t.Fatal("expected Generate to fail on unowned file")
+		}
+		if err := os.MkdirAll(filepath.Join(unownedRepo, "claims", "json"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unownedRepo, "claims", "json", "index.json"), []byte("{not-json"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := claims.Check(t.Context(), claims.Options{Root: unownedRepo, Stdin: strings.NewReader(multiStream)}); err == nil {
+			t.Fatal("expected Check to fail on corrupted index.json")
+		}
+	})
 }

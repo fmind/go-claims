@@ -13,7 +13,7 @@ Keep unit tests plain and reserve `claims.Test` for high-value behavioral contra
 
 ### 1. Install the library and CLI tool
 
-- Add the runtime-dependency-free library and Go tool dependency to the target module (Go 1.27+).
+- Add the runtime-dependency-free library and Go tool dependency to the target module.
 
 ```bash
 go get github.com/fmind/go-claims
@@ -56,7 +56,8 @@ func TestAdminAssignsRole(t *testing.T) {
 ### 3. Generate, preview, and verify
 
 - Regenerate `claims/` after spec or behavior changes, preview a single test without touching disk, and verify zero drift in CI.
-- Pass build tags or extra `go test` flags only after `--`.
+- Pass build tags or extra `go test` flags only after `--`. `generate` and `check` forward `-tags`, `-mod`, `-modfile`, `-overlay`, `-race`, `-msan`, and `-asan` to scope checks automatically.
+- Pass `-json` on `generate`, `check`, or `version` for machine-readable stdout JSON and stderr error envelopes (`error_code`, `message`, optional `diffs` and `hint`).
 
 ```bash
 go tool go-claims generate ./...
@@ -76,8 +77,8 @@ go tool go-claims check ./... -- -tags=acceptance
 
 ### Test lifecycle and isolation
 
-- **Use `c.*`, not outer `t.*`, inside `claims.Test`**: Calling `t.Fatal` bypasses `claims.Todo` isolation, and calling `t.TempDir` skips deterministic `<tmp>/` path scrubbing.
-- **Record case evidence on the `c.Case` handle**: Each sub-case emits its own event; parent `c.Step`, `c.Note`, and `c.Record` entries are not emitted on success (parent `c.TempDir` and masked secrets still propagate).
+- **Use `c.*`, not outer `t.*`, inside `claims.Test`**: Calling `t.Fatal` bypasses `claims.Todo` isolation. `c.TempDir()` and `c.ArtifactDir()` scrub local paths to `<tmp>/`, and `c.Output()` scrubs harvested secrets and local paths from streamed test output.
+- **Record case evidence on the `c.Case` handle**: Each sub-case emits its own event. Parent `c.Step`, `c.Note`, and `c.Record` entries are not emitted on success (parent `c.TempDir()`, `c.ArtifactDir()`, and masked secrets still propagate).
 - **Remove `claims.Todo` once tests pass**: Planned specs stay green while failing and fail loudly the moment assertions pass.
 - **Skip `TestMain` hooks**: Cross-package aggregation runs in `cmd/go-claims`, so test packages need no `TestMain` boilerplate.
 
@@ -86,7 +87,7 @@ go tool go-claims check ./... -- -tags=acceptance
 - **Never hand-edit generated reports**: Edit tests or `claims/CONTEXT.md` instead, and let `generate` update `claims/` files.
 - **Avoid reserved module slugs**: The slugs `context`, `index`, and `readme` are reserved for repository-level files.
 - **Record JSON-safe values only**: Pass scalars, slices, and string-keyed maps to `c.Record` and `claims.Params`, converting raw `[]byte` with `string(b)` or `claims.Mask(b)`.
-- **Keep full runs unfiltered**: `generate` and `check` reject flags before `--`, `-count` values other than `1`, `-args`, and narrowing `-test.*` flags.
+- **Keep full runs unfiltered**: Put `go-claims` flags before `--` and `go test` flags after `--`. `generate` and `check` reject `go test` flags before `--`, `-count` values other than `1`, `-args`, and narrowing `-test.*` flags.
 
 ## Documentation
 

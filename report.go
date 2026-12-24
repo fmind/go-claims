@@ -314,6 +314,9 @@ func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if err := validateClaimFilenames(mods); err != nil {
+		return Result{}, err
+	}
 	res := resultFromCounts(len(mods), idx.Counts)
 	if len(mods) == 0 {
 		return res, nil

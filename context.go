@@ -1,6 +1,7 @@
 package claims
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"maps"
@@ -11,6 +12,11 @@ import (
 
 	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/sanitize"
+)
+
+const (
+	maxOutputLineBuf = 8192
+	minOutputOverlap = 256
 )
 
 // C is the testing.TB-compatible handle passed to claim test callbacks.
@@ -33,6 +39,8 @@ type C struct {
 	todoMisuse     string
 	todoCleanups   []func()
 	todoErr        string
+	outMu          sync.Mutex
+	outWriter      *scrubbingWriter
 }
 
 // Log records a scrubbed message to the underlying testing.TB.
@@ -200,20 +208,82 @@ func (c *C) ArtifactDir() string {
 
 // Output returns a writer to the test output stream that scrubs harvested secrets and local paths.
 func (c *C) Output() io.Writer {
-	return scrubbingWriter{c: c, w: c.TB.Output()}
+	c.outMu.Lock()
+	defer c.outMu.Unlock()
+	if c.outWriter == nil {
+		w := &scrubbingWriter{c: c, w: c.TB.Output()}
+		c.outWriter = w
+		c.Cleanup(w.flush)
+	}
+	return c.outWriter
 }
 
 type scrubbingWriter struct {
-	c *C
-	w io.Writer
+	mu  sync.Mutex
+	c   *C
+	w   io.Writer
+	buf []byte
 }
 
-func (s scrubbingWriter) Write(p []byte) (int, error) {
-	scrubbed := s.c.scrubTestMessage(string(p))
-	if _, err := io.WriteString(s.w, scrubbed); err != nil {
-		return 0, err
+func (s *scrubbingWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.buf = append(s.buf, p...)
+	if idx := bytes.LastIndexByte(s.buf, '\n'); idx >= 0 {
+		chunk := string(s.buf[:idx+1])
+		s.buf = append(s.buf[:0], s.buf[idx+1:]...)
+		if err := s.flushChunkLocked(chunk); err != nil {
+			return 0, err
+		}
+	}
+	overlap := s.overlapLen()
+	limit := max(maxOutputLineBuf, overlap*2)
+	if len(s.buf) > limit {
+		// Scrub complete matches on the full buffer before splitting so secrets, DSNs,
+		// and paths straddling the cut boundary never leak across adjacent chunks.
+		scrubbed := sanitize.ScrubTextMultilineComplete(string(s.buf), s.c.col.scrubber, s.c.col.snapshotSecrets())
+		if len(scrubbed) <= overlap {
+			s.buf = append(s.buf[:0], scrubbed...)
+			return len(p), nil
+		}
+		cut := len(sanitize.ClipUTF8(scrubbed, len(scrubbed)-overlap))
+		if cut <= 0 {
+			s.buf = append(s.buf[:0], scrubbed...)
+			return len(p), nil
+		}
+		if _, err := io.WriteString(s.w, scrubbed[:cut]); err != nil {
+			return 0, err
+		}
+		s.buf = append(s.buf[:0], scrubbed[cut:]...)
 	}
 	return len(p), nil
+}
+
+func (s *scrubbingWriter) overlapLen() int {
+	overlap := max(minOutputOverlap, s.c.col.scrubber.MaxPrefixLen())
+	for sec := range s.c.col.snapshotSecrets() {
+		overlap = max(overlap, len(sec))
+	}
+	return overlap
+}
+
+func (s *scrubbingWriter) flushChunkLocked(chunk string) error {
+	if chunk == "" {
+		return nil
+	}
+	_, err := io.WriteString(s.w, s.c.scrubTestMessage(chunk))
+	return err
+}
+
+func (s *scrubbingWriter) flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.buf) == 0 {
+		return
+	}
+	chunk := string(s.buf)
+	s.buf = s.buf[:0]
+	_ = s.flushChunkLocked(chunk)
 }
 
 // Step records a named, optionally nested execution step inside the active claim.
@@ -221,6 +291,10 @@ func (s scrubbingWriter) Write(p []byte) (int, error) {
 // is recorded on that case's event.
 func (c *C) Step(title string, fn func()) {
 	c.Helper()
+	if fn == nil {
+		c.fatalMisuse("claims.Step: callback fn is required")
+		return
+	}
 	raw := sanitize.ClipUTF8(title, sanitize.MaxRawCaptureLen)
 
 	c.col.mu.Lock()
@@ -267,8 +341,6 @@ func (c *C) Step(title string, fn func()) {
 			}
 		case c.col.errorCount > prevErrCount || (c.Failed() && !prevFailed):
 			node.status = model.StepFailed
-		case c.Skipped() && !prevSkipped:
-			node.status = model.StepSkipped
 		default:
 			node.status = model.StepPassed
 		}
@@ -295,7 +367,7 @@ func (c *C) Note(text string) {
 func (c *C) Record(key string, value any) {
 	c.Helper()
 	if err := c.col.addRecord(key, value); err != nil {
-		c.Fatalf("claims.Record(%q): %v", key, err)
+		c.fatalMisuse(fmt.Sprintf("claims.Record(%q): %v", key, err))
 	}
 }
 
@@ -306,12 +378,8 @@ func (c *C) Record(key string, value any) {
 func (c *C) Case(cs Case, fn func(sub *C)) {
 	c.Helper()
 	if c.todoMode() {
-		c.todoMu.Lock()
-		if c.todoMisuse == "" {
-			c.todoMisuse = "claims.Case: cannot call Case inside a top-level Todo claim; mark individual cases with Status: claims.Todo"
-		}
-		c.todoMu.Unlock()
-		runtime.Goexit()
+		c.fatalMisuse("claims.Case: cannot call Case inside a top-level Todo claim; mark individual cases with Status: claims.Todo")
+		return
 	}
 	if c.isCase {
 		c.Fatal("claims.Case: nested cases are not supported")
@@ -342,11 +410,11 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 	}
 	mergedSecrets := c.col.snapshotSecrets()
 	maps.Copy(mergedSecrets, paramSecrets)
-	tags := sanitizeTags(mergeTags(c.tags, cs.Tags), c.col.scrubber, sanitize.MaxRawCaptureLen, mergedSecrets)
+	tags := sanitize.SanitizeTags(mergeTags(c.tags, cs.Tags), c.col.scrubber, sanitize.MaxRawCaptureLen, mergedSecrets)
 
 	name := sanitize.SanitizeSingleLine(cs.Name, c.col.scrubber, sanitize.MaxStringLen, mergedSecrets)
 	if name == "" {
-		name = formatParamName(scrubParams(normParams, mergedSecrets, c.col.scrubber))
+		name = formatParamName(sanitize.ScrubJSONMap(normParams, mergedSecrets, c.col.scrubber, sanitize.MaxStringLen))
 	}
 
 	c.hasCases = true
@@ -371,6 +439,19 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 
 func (c *C) todoMode() bool {
 	return c.declaredStatus == model.DeclaredTodo
+}
+
+func (c *C) fatalMisuse(msg string) {
+	c.Helper()
+	if c.todoMode() {
+		c.todoMu.Lock()
+		if c.todoMisuse == "" {
+			c.todoMisuse = msg
+		}
+		c.todoMu.Unlock()
+		runtime.Goexit()
+	}
+	c.Fatal(msg)
 }
 
 func (c *C) recordFailMsg(msg string) {

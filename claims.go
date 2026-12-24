@@ -262,10 +262,18 @@ func runTest(t *testing.T, spec Spec, fn func(c *C), callerSkip int) {
 		declaredStatus: declared,
 		baseStatus:     declared,
 		reason:         spec.Reason,
-		tags:           sanitizeTags(spec.Tags, scrubber, sanitize.MaxRawCaptureLen, nil),
+		tags:           sanitize.SanitizeTags(spec.Tags, scrubber, sanitize.MaxRawCaptureLen, nil),
 	}
 
 	runClaimBody(t, c, false, fn)
+}
+
+func scrubFallbackReason(c *C, reason, fallback string) string {
+	clean := sanitize.SanitizeSingleLine(reason, c.col.scrubber, sanitize.MaxStringLen, c.col.snapshotSecrets())
+	if clean == "" {
+		return fallback
+	}
+	return clean
 }
 
 func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
@@ -277,11 +285,7 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 			reason = "skipped"
 		}
 		emitEvent(t, c, model.StatusSkipped, reason)
-		cleanSkip := sanitize.SanitizeSingleLine(reason, c.col.scrubber, sanitize.MaxStringLen, c.col.snapshotSecrets())
-		if cleanSkip == "" {
-			cleanSkip = "skipped"
-		}
-		t.Skip(cleanSkip)
+		t.Skip(scrubFallbackReason(c, reason, "skipped"))
 		return
 	}
 
@@ -289,7 +293,7 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 		status, reason := runTodoIsolated(c, fn)
 		emitEvent(t, c, status, reason)
 		if status == model.StatusBroken {
-			t.Fatal(reason)
+			t.Fatal(scrubFallbackReason(c, reason, "claim failed"))
 		}
 		return
 	}
@@ -313,7 +317,21 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 		status, reason := foldImplementedOutcome(t, c)
 		emitEvent(t, c, status, reason)
 	})
+	finished := false
+	defer func() {
+		if r := recover(); r != nil {
+			c.col.recordError("panic: " + fmt.Sprint(r))
+			panic(r)
+		}
+		c.col.mu.Lock()
+		colSkipped := c.col.skipped
+		c.col.mu.Unlock()
+		if !finished && !t.Skipped() && !colSkipped {
+			c.col.recordError("claim failed")
+		}
+	}()
 	fn(c)
+	finished = true
 }
 
 func runTodoIsolated(c *C, fn func(c *C)) (model.ClaimStatus, string) {
@@ -434,7 +452,7 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 		ModuleDescription:  c.meta.moduleDesc,
 		ModuleSlug:         c.meta.moduleSlug,
 		ModuleTitle:        c.meta.moduleTitle,
-		Params:             scrubParams(c.params, secrets, scrubber),
+		Params:             sanitize.ScrubJSONMap(c.params, secrets, scrubber, sanitize.MaxStringLen),
 		Qualname:           c.meta.qualname,
 		Reason:             reasonPtr,
 		Records:            c.col.freezeRecords(),
@@ -444,7 +462,7 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 		Status:             status,
 		Steps:              c.col.freezeSteps(),
 		Summary:            c.meta.summary,
-		Tags:               sanitizeTags(c.tags, scrubber, 64, secrets),
+		Tags:               sanitize.SanitizeTags(c.tags, scrubber, 64, secrets),
 		Title:              c.meta.title,
 	}
 
@@ -455,19 +473,41 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 	}
 	// Strip any stray CR/LF defensively because testing.TB.Attr forbids newlines.
 	cleanPayload := strings.NewReplacer("\r", " ", "\n", " ").Replace(string(payload))
-	t.Attr(model.AttrName, cleanPayload)
+	// Keep every `=== ATTR` line safely under Go's 4096-byte test2json lineBuffer limit.
+	const maxAttrLine = 3800
+	maxSingle := maxAttrLine - len(t.Name()) - len(model.AttrName) - 20
+	if len(cleanPayload) <= maxSingle {
+		t.Attr(model.AttrName, cleanPayload)
+		return
+	}
+	chunkSize := min(3072, max(256, maxAttrLine-len(t.Name())-len(model.AttrPartName)-32))
+	var chunks []string
+	for rest := cleanPayload; rest != ""; {
+		chunk := sanitize.ClipUTF8(rest, chunkSize)
+		if chunk == "" {
+			chunk = rest
+		}
+		chunks = append(chunks, chunk)
+		rest = rest[len(chunk):]
+	}
+	for i, chunk := range chunks {
+		t.Attr(model.AttrPartName, fmt.Sprintf("%d/%d:%s", i+1, len(chunks), chunk))
+	}
 }
 
-func scrubParams(params map[string]any, secrets map[string]struct{}, scrubber *sanitize.PathScrubber) map[string]any {
-	out := make(map[string]any, len(params))
-	for _, k := range slices.Sorted(maps.Keys(params)) {
-		ck := sanitize.SanitizeSingleLine(k, scrubber, 128, secrets)
-		if ck == "" {
-			continue
-		}
-		out[ck] = sanitize.ScrubJSONValue(params[k], secrets, scrubber, sanitize.MaxStringLen)
+func normalizeEntry(key string, value any, scrubber *sanitize.PathScrubber, secrets map[string]struct{}) (cleanKey string, normVal any, ok bool, err error) {
+	cleanKey = sanitize.SanitizeSingleLine(key, scrubber, sanitize.MaxRawCaptureLen, nil)
+	if cleanKey == "" {
+		sanitize.HarvestSecrets(value, secrets, key, 0, nil)
+		return "", nil, false, nil
 	}
-	return out
+	forceMask := sanitize.ShouldMaskEntry(key, value)
+	normVal, err = sanitize.NormalizeValue(value, scrubber, forceMask, secrets, sanitize.MaxRawCaptureLen, 0)
+	if err != nil {
+		sanitize.HarvestSecrets(value, secrets, key, 0, nil)
+		return "", nil, false, err
+	}
+	return cleanKey, normVal, true, nil
 }
 
 func normalizeParams(params Params, scrubber *sanitize.PathScrubber) (map[string]any, map[string]struct{}, error) {
@@ -480,24 +520,14 @@ func normalizeParams(params Params, scrubber *sanitize.PathScrubber) (map[string
 			sanitize.HarvestSecrets(raw, secrets, k, 0, nil)
 			continue
 		}
-		cleanKey := sanitize.SanitizeSingleLine(k, scrubber, sanitize.MaxRawCaptureLen, nil)
-		if cleanKey == "" {
-			sanitize.HarvestSecrets(raw, secrets, k, 0, nil)
-			continue
-		}
-		forceMask := sanitize.ShouldMaskEntry(k, raw)
-		if forceMask {
-			sanitize.HarvestSecrets(raw, secrets, k, 0, nil)
-			out[cleanKey] = sanitize.RedactedPlaceholder
-			continue
-		}
-		norm, err := sanitize.NormalizeValue(raw, scrubber, false, secrets, sanitize.MaxRawCaptureLen, 0)
+		cleanKey, norm, ok, err := normalizeEntry(k, raw, scrubber, secrets)
 		if err != nil {
-			sanitize.HarvestSecrets(raw, secrets, k, 0, nil)
 			firstErr = fmt.Errorf("param %q: %w", k, err)
 			continue
 		}
-		out[cleanKey] = norm
+		if ok {
+			out[cleanKey] = norm
+		}
 	}
 	if firstErr != nil {
 		return nil, secrets, firstErr
@@ -512,19 +542,6 @@ func mergeTags(base, extra []string) []string {
 	return merged
 }
 
-func sanitizeTags(raw []string, scrubber *sanitize.PathScrubber, maxLen int, secrets map[string]struct{}) []string {
-	set := make(map[string]struct{}, len(raw))
-	for _, tag := range raw {
-		if clean := sanitize.SanitizeSingleLine(tag, scrubber, maxLen, secrets); clean != "" {
-			set[clean] = struct{}{}
-		}
-	}
-	if len(set) == 0 {
-		return []string{}
-	}
-	return slices.Sorted(maps.Keys(set))
-}
-
 func formatParamName(params map[string]any) string {
 	if len(params) == 0 {
 		return "case"
@@ -532,7 +549,7 @@ func formatParamName(params map[string]any) string {
 	keys := slices.Sorted(maps.Keys(params))
 	parts := make([]string, len(keys))
 	for i, k := range keys {
-		parts[i] = fmt.Sprintf("%s=%v", k, params[k])
+		parts[i] = k + "=" + sanitize.FormatValueDisplay(params[k])
 	}
 	return strings.Join(parts, ",")
 }

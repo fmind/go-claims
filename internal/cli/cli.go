@@ -4,12 +4,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
-	"syscall"
 
 	"github.com/fmind/go-claims"
 	"github.com/fmind/go-claims/internal/model"
@@ -33,6 +35,95 @@ Commands:
   help            Show this help message
 `
 
+type errorEnvelope struct {
+	Diffs     []string `json:"diffs,omitzero"`
+	ErrorCode string   `json:"error_code"`
+	Hint      string   `json:"hint,omitzero"`
+	Message   string   `json:"message"`
+}
+
+var reportValueFlags = map[string]bool{
+	"-dir":      true,
+	"--dir":     true,
+	"-root":     true,
+	"--root":    true,
+	"-formats":  true,
+	"--formats": true,
+}
+
+func isTTY(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+func writeJSON(w io.Writer, v any) error {
+	var err error
+	if isTTY(w) && os.Getenv("TERM") != "dumb" {
+		err = json.MarshalWrite(w, v, json.Deterministic(true), jsontext.WithIndent("  "), jsontext.EscapeForHTML(false))
+	} else {
+		err = json.MarshalWrite(w, v, json.Deterministic(true), jsontext.EscapeForHTML(false))
+	}
+	if err != nil {
+		return fmt.Errorf("marshal json: %w", err)
+	}
+	_, err = io.WriteString(w, "\n")
+	return err
+}
+
+func writeJSONError(w io.Writer, env errorEnvelope) {
+	if err := writeJSON(w, env); err != nil && !isBrokenPipe(err) {
+		_, _ = fmt.Fprintf(w, "go-claims: %s\n", env.Message)
+	}
+}
+
+func parseBoolToken(v string) (val, ok bool) {
+	switch strings.ToLower(v) {
+	case "1", "true", "t":
+		return true, true
+	case "0", "false", "f":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func prescanJSONFlag(args []string, valueFlags map[string]bool) bool {
+	seenJSON := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if a == "-h" || a == "--help" {
+			return false
+		}
+		if valueFlags[a] {
+			i++
+			continue
+		}
+		switch {
+		case a == "-json" || a == "--json":
+			seenJSON = true
+		case strings.HasPrefix(a, "-json="):
+			if b, ok := parseBoolToken(strings.TrimPrefix(a, "-json=")); ok {
+				seenJSON = b
+			}
+		case strings.HasPrefix(a, "--json="):
+			if b, ok := parseBoolToken(strings.TrimPrefix(a, "--json=")); ok {
+				seenJSON = b
+			}
+		}
+	}
+	return seenJSON
+}
+
 // Run executes the CLI command and returns a POSIX exit code (0 ok, 1 error/drift, 2 usage).
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -45,20 +136,18 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	switch cmd {
 	case "help", "-h", "--help":
-		_, _ = io.WriteString(stdout, usageText)
+		if _, err := io.WriteString(stdout, usageText); err != nil && !isBrokenPipe(err) {
+			return exitFail
+		}
 		return exitOK
 	case "version", "-v", "--version":
-		if code, handled := handleZeroArgMeta("version", "Print the go-claims version", rest, stdout, stderr); handled {
-			return code
-		}
-		_, _ = fmt.Fprintln(stdout, claims.Version())
-		return exitOK
+		return runVersionCmd(rest, stdout, stderr)
 	case "schema":
 		if code, handled := handleZeroArgMeta("schema", "Print the embedded Draft 2020-12 JSON Schema v1", rest, stdout, stderr); handled {
 			return code
 		}
 		if _, err := stdout.Write(claims.Schema()); err != nil {
-			if errors.Is(err, syscall.EPIPE) {
+			if isBrokenPipe(err) {
 				return exitOK
 			}
 			_, _ = fmt.Fprintf(stderr, "go-claims: write schema: %v\n", err)
@@ -77,6 +166,65 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 }
 
+func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
+	asJSON := prescanJSONFlag(rest, nil)
+	fs := flag.NewFlagSet("go-claims version", flag.ContinueOnError)
+	var parseBuf bytes.Buffer
+	fs.SetOutput(&parseBuf)
+	jsonOut := fs.Bool("json", false, "output version as JSON")
+	fs.Usage = func() {
+		parseBuf.WriteString("Usage: go-claims version\n\nPrint the go-claims version\n\nFlags:\n")
+		fs.PrintDefaults()
+	}
+
+	if err := fs.Parse(rest); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = io.Copy(stdout, &parseBuf)
+			return exitOK
+		}
+		if asJSON {
+			writeJSONError(stderr, errorEnvelope{
+				ErrorCode: "usage_error",
+				Hint:      "Run with -h for usage.",
+				Message:   strings.TrimSpace(parseBuf.String()),
+			})
+			return exitUsage
+		}
+		_, _ = io.Copy(stderr, &parseBuf)
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		msg := "go-claims version: unexpected argument(s): " + strings.Join(fs.Args(), " ")
+		if *jsonOut || asJSON {
+			writeJSONError(stderr, errorEnvelope{
+				ErrorCode: "usage_error",
+				Hint:      "Run with -h for usage.",
+				Message:   msg,
+			})
+			return exitUsage
+		}
+		_, _ = fmt.Fprintln(stderr, msg)
+		return exitUsage
+	}
+	if *jsonOut {
+		payload := struct {
+			Version string `json:"version"`
+		}{Version: claims.Version()}
+		if err := writeJSON(stdout, payload); err != nil {
+			if isBrokenPipe(err) {
+				return exitOK
+			}
+			writeJSONError(stderr, errorEnvelope{ErrorCode: "runtime_error", Message: err.Error()})
+			return exitFail
+		}
+		return exitOK
+	}
+	if _, err := fmt.Fprintln(stdout, claims.Version()); err != nil && !isBrokenPipe(err) {
+		return exitFail
+	}
+	return exitOK
+}
+
 func handleZeroArgMeta(name, desc string, rest []string, stdout, stderr io.Writer) (int, bool) {
 	if len(rest) == 0 {
 		return 0, false
@@ -89,7 +237,50 @@ func handleZeroArgMeta(name, desc string, rest []string, stdout, stderr io.Write
 	return exitUsage, true
 }
 
+func failUsage(stderr io.Writer, mode, msg string, asJSON bool) int {
+	full := fmt.Sprintf("go-claims %s: %s", mode, msg)
+	if asJSON {
+		writeJSONError(stderr, errorEnvelope{
+			ErrorCode: "usage_error",
+			Hint:      "Run with -h for usage.",
+			Message:   full,
+		})
+		return exitUsage
+	}
+	_, _ = fmt.Fprintln(stderr, full)
+	return exitUsage
+}
+
+func validateReportInputs(stderr io.Writer, mode string, patterns []string, formatsRaw string, jsonOut, testJSON, asJSON bool) ([]claims.Format, bool) {
+	var fmts []claims.Format
+	if mode != "preview" {
+		if jsonOut && testJSON {
+			_ = failUsage(stderr, mode, "-json cannot be combined with -test-json", true)
+			return nil, false
+		}
+		fmts = parseFormatsFlag(formatsRaw)
+		if len(fmts) == 0 {
+			_ = failUsage(stderr, mode, "-formats must specify at least one format (json, markdown)", asJSON)
+			return nil, false
+		}
+		if _, err := model.ParseFormats(fmts); err != nil {
+			_ = failUsage(stderr, mode, err.Error(), asJSON)
+			return nil, false
+		}
+	}
+	if len(patterns) > 0 {
+		if err := runner.ValidatePatterns(patterns); err != nil {
+			_ = failUsage(stderr, mode, err.Error(), asJSON)
+			return nil, false
+		}
+	}
+	return fmts, true
+}
+
 func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	flagArgs, extraTestArgs := splitDashDash(args)
+	asJSON := mode != "preview" && prescanJSONFlag(flagArgs, reportValueFlags)
+
 	fs := flag.NewFlagSet("go-claims "+mode, flag.ContinueOnError)
 	var parseBuf bytes.Buffer
 	fs.SetOutput(&parseBuf)
@@ -102,6 +293,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		race        = fs.Bool("race", false, "pass -race to go test")
 		formatsRaw  string
 		draft       bool
+		jsonOut     bool
 		testJSON    bool
 		runPat      string
 	)
@@ -110,37 +302,19 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	} else {
 		fs.StringVar(&formatsRaw, "formats", "json,markdown", "comma-separated output formats (json,markdown)")
 		fs.BoolVar(&draft, "draft", false, "allow zero claims or all-todo suites")
+		fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON summary on stdout and error envelope on stderr")
 		fs.BoolVar(&testJSON, "test-json", false, "stream raw go test -json events to stdout (omits summary on success)")
 	}
 
-	flagArgs, extraTestArgs := splitDashDash(args)
 	if err := fs.Parse(flagArgs); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			_, _ = io.Copy(stdout, &parseBuf)
-			return exitOK
-		}
-		_, _ = io.Copy(stderr, &parseBuf)
-		return exitUsage
+		return handleReportParseErr(stdout, stderr, &parseBuf, err, asJSON)
 	}
+	asJSON = jsonOut || asJSON
 	patterns := fs.Args()
 
-	var fmts []claims.Format
-	if mode != "preview" {
-		fmts = parseFormatsFlag(formatsRaw)
-		if len(fmts) == 0 {
-			_, _ = fmt.Fprintf(stderr, "go-claims %s: -formats must specify at least one format (json, markdown)\n", mode)
-			return exitUsage
-		}
-		if _, err := model.ParseFormats(fmts); err != nil {
-			_, _ = fmt.Fprintf(stderr, "go-claims %s: %v\n", mode, err)
-			return exitUsage
-		}
-	}
-	if len(patterns) > 0 {
-		if err := runner.ValidatePatterns(patterns); err != nil {
-			_, _ = fmt.Fprintf(stderr, "go-claims %s: %v\n", mode, err)
-			return exitUsage
-		}
+	fmts, ok := validateReportInputs(stderr, mode, patterns, formatsRaw, jsonOut, testJSON, asJSON)
+	if !ok {
+		return exitUsage
 	}
 
 	testArgs := make([]string, 0, len(extraTestArgs)+3)
@@ -153,8 +327,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	testArgs = append(testArgs, extraTestArgs...)
 	if mode != "preview" {
 		if err := runner.ValidateFullRunArgs(testArgs); err != nil {
-			_, _ = fmt.Fprintf(stderr, "go-claims %s: %v\n", mode, err)
-			return exitUsage
+			return failUsage(stderr, mode, err.Error(), asJSON)
 		}
 	}
 
@@ -174,42 +347,118 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		opts.TestJSON = stdout
 	}
 
-	return dispatchReport(ctx, mode, *dir, opts, testJSON, stdout, stderr)
+	return dispatchReport(ctx, mode, *dir, opts, jsonOut, testJSON, stdout, stderr)
 }
 
-func dispatchReport(ctx context.Context, mode, dir string, opts claims.Options, testJSON bool, stdout, stderr io.Writer) int {
+func handleReportParseErr(stdout, stderr io.Writer, parseBuf *bytes.Buffer, err error, asJSON bool) int {
+	if errors.Is(err, flag.ErrHelp) {
+		_, _ = io.Copy(stdout, parseBuf)
+		return exitOK
+	}
+	if asJSON {
+		writeJSONError(stderr, errorEnvelope{
+			ErrorCode: "usage_error",
+			Hint:      "Run with -h for usage.",
+			Message:   strings.TrimSpace(parseBuf.String()),
+		})
+		return exitUsage
+	}
+	_, _ = io.Copy(stderr, parseBuf)
+	return exitUsage
+}
+
+func writeReportSummaryJSON(stdout, stderr io.Writer, mode, dir string, res claims.Result) int {
+	payload := struct {
+		Broken      int    `json:"broken"`
+		Command     string `json:"command"`
+		Dir         string `json:"dir"`
+		Implemented int    `json:"implemented"`
+		Modules     int    `json:"modules"`
+		OK          bool   `json:"ok"`
+		Skipped     int    `json:"skipped"`
+		Todo        int    `json:"todo"`
+		Total       int    `json:"total"`
+	}{
+		Broken:      res.Broken,
+		Command:     mode,
+		Dir:         dir,
+		Implemented: res.Implemented,
+		Modules:     res.Modules,
+		OK:          true,
+		Skipped:     res.Skipped,
+		Todo:        res.Todo,
+		Total:       res.Total,
+	}
+	if err := writeJSON(stdout, payload); err != nil {
+		if isBrokenPipe(err) {
+			return exitOK
+		}
+		writeJSONError(stderr, errorEnvelope{ErrorCode: "runtime_error", Message: err.Error()})
+		return exitFail
+	}
+	return exitOK
+}
+
+func writeReportFailure(stderr io.Writer, res claims.Result, err error, jsonOut bool) int {
+	if jsonOut {
+		env := errorEnvelope{
+			ErrorCode: "runtime_error",
+			Message:   err.Error(),
+		}
+		switch {
+		case len(res.Diffs) > 0:
+			env.ErrorCode = "conflict"
+			env.Diffs = res.Diffs
+			env.Hint = "Run go-claims generate to update committed claims."
+		case errors.Is(err, context.DeadlineExceeded):
+			env.ErrorCode = "timeout"
+		}
+		writeJSONError(stderr, env)
+		return exitFail
+	}
+	_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
+	if res.UnifiedDiff != "" {
+		_, _ = fmt.Fprintln(stderr, res.UnifiedDiff)
+	}
+	return exitFail
+}
+
+func writeReportSuccess(stdout, stderr io.Writer, mode, dir string, res claims.Result, jsonOut, testJSON bool) int {
+	if jsonOut {
+		return writeReportSummaryJSON(stdout, stderr, mode, dir, res)
+	}
+	if testJSON {
+		return exitOK
+	}
+	verb, prep := "wrote", "to"
+	if mode == "check" {
+		verb, prep = "verified", "in"
+	}
+	if _, err := fmt.Fprintf(stdout, "go-claims: %s %d module(s) (%d claim(s): %d implemented, %d todo, %d skipped, %d broken) %s %s/\n",
+		verb, res.Modules, res.Total, res.Implemented, res.Todo, res.Skipped, res.Broken, prep, dir); err != nil && !isBrokenPipe(err) {
+		return exitFail
+	}
+	return exitOK
+}
+
+func dispatchReport(ctx context.Context, mode, dir string, opts claims.Options, jsonOut, testJSON bool, stdout, stderr io.Writer) int {
 	switch mode {
 	case "generate":
 		res, err := claims.Generate(ctx, opts)
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
-			return exitFail
+			return writeReportFailure(stderr, res, err, jsonOut)
 		}
-		if !testJSON {
-			_, _ = fmt.Fprintf(stdout, "go-claims: wrote %d module(s) (%d claim(s): %d implemented, %d todo, %d skipped, %d broken) to %s/\n",
-				res.Modules, res.Total, res.Implemented, res.Todo, res.Skipped, res.Broken, dir)
-		}
-		return exitOK
-
+		return writeReportSuccess(stdout, stderr, mode, dir, res, jsonOut, testJSON)
 	case "check":
 		res, err := claims.Check(ctx, opts)
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
-			if res.UnifiedDiff != "" {
-				_, _ = fmt.Fprintln(stderr, res.UnifiedDiff)
-			}
-			return exitFail
+			return writeReportFailure(stderr, res, err, jsonOut)
 		}
-		if !testJSON {
-			_, _ = fmt.Fprintf(stdout, "go-claims: verified %d module(s) (%d claim(s): %d implemented, %d todo, %d skipped, %d broken) in %s/\n",
-				res.Modules, res.Total, res.Implemented, res.Todo, res.Skipped, res.Broken, dir)
-		}
-		return exitOK
-
+		return writeReportSuccess(stdout, stderr, mode, dir, res, jsonOut, testJSON)
 	case "preview":
 		res, err := claims.Preview(ctx, opts, stdout)
 		if err != nil {
-			if errors.Is(err, syscall.EPIPE) {
+			if isBrokenPipe(err) {
 				return exitOK
 			}
 			_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)

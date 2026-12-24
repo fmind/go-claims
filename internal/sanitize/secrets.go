@@ -210,6 +210,10 @@ func isNumericValue(v any) bool {
 
 // ScrubSecrets replaces non-trivial secret strings (and truncated prefixes >= 16 bytes) with "***".
 func ScrubSecrets(text string, secrets map[string]struct{}) string {
+	return scrubSecrets(text, secrets, true)
+}
+
+func scrubSecrets(text string, secrets map[string]struct{}, matchTruncated bool) string {
 	if text == "" || len(secrets) == 0 {
 		return text
 	}
@@ -227,7 +231,7 @@ func ScrubSecrets(text string, secrets map[string]struct{}) string {
 		if strings.Contains(text, secret) {
 			text = strings.ReplaceAll(text, secret, RedactedPlaceholder)
 		}
-		if len(secret) >= MinTruncatedSecretPrefixLen {
+		if matchTruncated && len(secret) >= MinTruncatedSecretPrefixLen {
 			text = scrubTruncatedPrefix(text, secret)
 		}
 	}
@@ -521,7 +525,7 @@ func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[
 		return RedactedPlaceholder, nil
 	}
 	if value == nil {
-		return nil, nil
+		return nil, nil //nolint:nilnil // nil represents JSON null
 	}
 
 	rv := reflect.ValueOf(value)
@@ -638,6 +642,19 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 	return res, nil
 }
 
+// ScrubJSONMap returns a new map with sorted, sanitized keys (max 128 bytes) and scrubbed values.
+func ScrubJSONMap(in map[string]any, secrets map[string]struct{}, scrubber *PathScrubber, maxValLen int) map[string]any {
+	out := make(map[string]any, len(in))
+	for _, k := range slices.Sorted(maps.Keys(in)) {
+		ck := SanitizeSingleLine(k, scrubber, 128, secrets)
+		if ck == "" {
+			continue
+		}
+		out[ck] = ScrubJSONValue(in[k], secrets, scrubber, maxValLen)
+	}
+	return out
+}
+
 // ScrubJSONValue recursively scrubs transient secrets and applies final length bounds to JSON values.
 func ScrubJSONValue(value any, secrets map[string]struct{}, scrubber *PathScrubber, maxLen int) any {
 	switch v := value.(type) {
@@ -650,15 +667,7 @@ func ScrubJSONValue(value any, secrets map[string]struct{}, scrubber *PathScrubb
 		}
 		return out
 	case map[string]any:
-		out := make(map[string]any, len(v))
-		for _, k := range slices.Sorted(maps.Keys(v)) {
-			ck := SanitizeSingleLine(k, scrubber, 128, secrets)
-			if ck == "" {
-				continue
-			}
-			out[ck] = ScrubJSONValue(v[k], secrets, scrubber, maxLen)
-		}
-		return out
+		return ScrubJSONMap(v, secrets, scrubber, maxLen)
 	default:
 		return value
 	}

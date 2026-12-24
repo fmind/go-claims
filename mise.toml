@@ -36,10 +36,11 @@ lefthook = { version = "2.3.3", os = ["linux", "macos"] }
 lychee = { version = "0.24.2", os = ["linux", "macos"] }
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
 shellcheck = { version = "0.12.0", os = ["linux", "macos"] }
+vale = { version = "3.32.0", os = ["linux", "macos"] }
 
 [tasks.all]
-description = "Run check, test, and build"
-run = [{ task = "check" }, { task = "test" }, { task = "build" }]
+description = "Run check, test, coverage, and build"
+run = [{ task = "check" }, { task = "test" }, { task = "coverage" }, { task = "build" }]
 
 [tasks.build]
 description = "Compile all Go packages"
@@ -63,6 +64,7 @@ run = [
   "arbitre --strict-exit",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
+  "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md skills .agents",
 ]
 
 [tasks.claims]
@@ -73,6 +75,10 @@ run = "go run ./cmd/go-claims generate -race ./..."
 [tasks.clean]
 description = "Remove build artifacts and temporary coverage files"
 run = "rm -rf bin dist tmp coverage.out"
+
+[tasks.coverage]
+description = "Run unit and black-box GOCOVERDIR tests and enforce coverage floors"
+run = "go run ./internal/covcheck"
 
 [tasks.format]
 description = "Format Go sources, docs, and config files"

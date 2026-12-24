@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -100,25 +98,15 @@ func validateClaimStatus(s ClaimStatus) (ClaimStatus, error) {
 	}
 }
 
-func validateSourceLocation(src *SourceLocation) (*SourceLocation, error) {
-	if src == nil {
-		return nil, nil
-	}
+func validateSourceLocation(src SourceLocation) (SourceLocation, error) {
 	if src.Line < 0 {
-		return nil, fmt.Errorf("invalid negative source line %d", src.Line)
+		return SourceLocation{}, fmt.Errorf("invalid negative source line %d", src.Line)
 	}
-	raw := src.Path
-	if raw == "" || sanitize.HasUnsafeUnicode(raw) {
-		return nil, fmt.Errorf("invalid source path %q", raw)
+	clean, err := sanitize.CleanRepoRelativePath(src.Path)
+	if err != nil {
+		return SourceLocation{}, err
 	}
-	if strings.ContainsAny(raw, `\:`) || filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") {
-		return nil, fmt.Errorf("source path %q must be a clean repo-relative POSIX path", raw)
-	}
-	clean := path.Clean(raw)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
-		return nil, fmt.Errorf("source path %q escapes repository root", raw)
-	}
-	return &SourceLocation{Path: clean, Line: src.Line}, nil
+	return SourceLocation{Path: clean, Line: src.Line}, nil
 }
 
 func sanitizeSteps(steps []StepRecord, scrubber *sanitize.PathScrubber, depth int) []StepRecord {
@@ -195,9 +183,13 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 	if err != nil {
 		return WireEvent{}, err
 	}
-	src, err := validateSourceLocation(ev.Source)
-	if err != nil {
-		return WireEvent{}, err
+	var src *SourceLocation
+	if ev.Source != nil {
+		validated, err := validateSourceLocation(*ev.Source)
+		if err != nil {
+			return WireEvent{}, err
+		}
+		src = &validated
 	}
 
 	modTitle := sanitize.SanitizeHeadingText(ev.ModuleTitle, scrubber, sanitize.MaxStringLen)
@@ -223,25 +215,8 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 		}
 	}
 
-	tagSet := make(map[string]struct{}, len(ev.Tags))
-	for _, t := range ev.Tags {
-		if clean := sanitize.SanitizeSingleLine(t, scrubber, 64, nil); clean != "" {
-			tagSet[clean] = struct{}{}
-		}
-	}
-	tags := slices.Sorted(maps.Keys(tagSet))
-	if tags == nil {
-		tags = []string{}
-	}
-
-	params := make(map[string]any, len(ev.Params))
-	for _, k := range slices.Sorted(maps.Keys(ev.Params)) {
-		ck := sanitize.SanitizeSingleLine(k, scrubber, 128, nil)
-		if ck == "" {
-			continue
-		}
-		params[ck] = sanitize.ScrubJSONValue(ev.Params[k], nil, scrubber, sanitize.MaxStringLen)
-	}
+	tags := sanitize.SanitizeTags(ev.Tags, scrubber, 64, nil)
+	params := sanitize.ScrubJSONMap(ev.Params, nil, scrubber, sanitize.MaxStringLen)
 
 	return WireEvent{
 		BaseDeclaredStatus: ev.BaseDeclaredStatus,

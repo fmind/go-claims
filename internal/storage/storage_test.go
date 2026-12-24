@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -441,8 +442,8 @@ func TestFormatTransitionPruningAndDiffTruncation(t *testing.T) {
 
 	t.Run("json,markdown to markdown-only prunes slugs after index before index.json", func(t *testing.T) {
 		t.Parallel()
-		if os.Geteuid() == 0 {
-			t.Skip("chmod 0o555 does not block unlink as root")
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 0o555 does not block unlink on Windows or as root")
 		}
 		repo := t.TempDir()
 		paired := map[string]string{
@@ -585,4 +586,77 @@ func TestCheckClaimsDirTrailingNewlineDriftShowsUnifiedDiff(t *testing.T) {
 			t.Errorf("unified diff missing %q:\n%s", want, unified)
 		}
 	}
+}
+
+func TestStorageIndexValidationAndStaleSymlinkFailClosed(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		index string
+		want  string
+	}{
+		{name: "missing formats", index: `{"schema_version":1,"modules":[]}`, want: "missing formats"},
+		{name: "empty formats", index: `{"schema_version":1,"formats":[],"modules":[]}`, want: "empty formats"},
+		{name: "invalid format", index: `{"schema_version":1,"formats":["xml"],"modules":[]}`, want: "invalid format"},
+		{name: "oversized index", index: strings.Repeat(" ", storage.MaxIndexJSONBytes+1), want: "oversized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := t.TempDir()
+			jsonDir := filepath.Join(repo, "claims", "json")
+			if err := os.MkdirAll(jsonDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(jsonDir, "index.json"), []byte(tc.index), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{
+				"README.md":       "# Claims\n",
+				"json/index.json": `{"schema_version":1,"formats":["json","markdown"],"modules":[]}` + "\n",
+			}
+			if err := storage.WriteClaimsDir(repo, "claims", files); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("WriteClaimsDir(%s) err = %v, want %q", tc.name, err, tc.want)
+			}
+			if _, _, err := storage.CheckClaimsDir(repo, "claims", files); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("CheckClaimsDir(%s) err = %v, want %q", tc.name, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("check fails closed on symlinked stale file", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		outside := t.TempDir()
+		target := filepath.Join(outside, "target.md")
+		if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		v1 := map[string]string{
+			"README.md":       "# Claims\n",
+			"old.md":          "# Old\n",
+			"json/index.json": `{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"formats":["json","markdown"],"modules":[{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"json":"json/old.json","markdown":"old.md","slug":"old","title":"Old"}],"open_items":[],"schema_version":1,"tags":[]}` + "\n",
+			"json/old.json":   "{\"schema_version\":1,\"slug\":\"old\"}\n",
+		}
+		if err := storage.WriteClaimsDir(repo, "claims", v1); err != nil {
+			t.Fatal(err)
+		}
+		oldPath := filepath.Join(repo, "claims", "old.md")
+		if err := os.Remove(oldPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, oldPath); err != nil {
+			t.Fatal(err)
+		}
+		v2 := map[string]string{
+			"README.md":       "# Claims\n",
+			"json/index.json": `{"counts":{"broken":0,"implemented":0,"skipped":0,"todo":0,"total":0},"formats":["json","markdown"],"modules":[],"open_items":[],"schema_version":1,"tags":[]}` + "\n",
+		}
+		if _, _, err := storage.CheckClaimsDir(repo, "claims", v2); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("CheckClaimsDir(symlinked stale) err = %v, want symlink error", err)
+		}
+		if err := storage.WriteClaimsDir(repo, "claims", v2); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("WriteClaimsDir(symlinked stale) err = %v, want symlink error", err)
+		}
+	})
 }

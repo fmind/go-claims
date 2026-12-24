@@ -563,4 +563,145 @@ func TestNilSkippedCase(t *testing.T) {
 			t.Fatalf("expected Skipped Case with nil fn to pass, got code %d:\n%s", code, out)
 		}
 	})
+
+	t.Run("Step rejects nil fn", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_nilstep_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "nilstep", Title: "NilStep", Description: "Nil step callback guard."}
+
+func TestNilStep(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "NIL-STEP",
+		Title:  "Nil step callback must fail fast",
+	}, func(c *claims.C) {
+		c.Step("missing body", nil)
+	})
+}
+`,
+		})
+		out, code := runGoTestCmd(t, repo, "-json", "./...")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for nil Step fn, got 0:\n%s", out)
+		}
+		if strings.Contains(out, "nil pointer dereference") {
+			t.Fatalf("nil Step fn panicked instead of failing fast:\n%s", out)
+		}
+		if !strings.Contains(out, "claims.Step: callback fn is required") {
+			t.Fatalf("expected explicit nil Step diagnostic, got:\n%s", out)
+		}
+	})
+
+	t.Run("Todo treats nil Step and invalid Record as broken misuse", func(t *testing.T) {
+		t.Parallel()
+		todoSec := "synth-todo-misuse-val-9999"
+		repo := writeTempModule(t, map[string]string{
+			"claim_todomisuse_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "todomisuse", Title: "TodoMisuse", Description: "Todo misuse guards."}
+
+func TestTodoNilStep(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "TM-STEP",
+		Title:  "Nil Step inside Todo fails loudly",
+		Status: claims.Todo,
+		Reason: "pending",
+	}, func(c *claims.C) {
+		c.Step("missing body", nil)
+	})
+}
+
+func TestTodoInvalidRecord(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "TM-REC",
+		Title:  "Invalid Record inside Todo fails loudly",
+		Status: claims.Todo,
+		Reason: "pending",
+	}, func(c *claims.C) {
+		sec := "` + todoSec + `"
+		c.Record("tok", claims.Mask(sec))
+		c.Record("https://u:"+"synth-todo-pw"+"@db.example.invalid "+sec, make(chan int))
+	})
+}
+`,
+		})
+		out, code := runGoTestCmd(t, repo, "-json", "./...")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for Todo misuse, got 0:\n%s", out)
+		}
+		for _, leak := range []string{todoSec, "synth-todo-pw"} {
+			if strings.Contains(out, leak) {
+				t.Fatalf("Todo misuse t.Fatal leaked %q:\n%s", leak, out)
+			}
+		}
+		for _, want := range []string{"claims.Step: callback fn is required", "claims.Record("} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("expected %q in Todo misuse output:\n%s", want, out)
+			}
+		}
+	})
+}
+
+func TestOversizedClaimEventChunksEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_big_test.go": `package demo_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "big", Title: "Big", Description: "Oversized claim chunking."}
+
+func TestBigClaimEvent(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "BIG-1",
+		Title:  "Oversized event round-trips cleanly via claims.event.part",
+	}, func(c *claims.C) {
+		for i := range 30 {
+			c.Note(fmt.Sprintf("item-%02d ", i) + strings.Repeat("word ", 30))
+		}
+	})
+}
+`,
+	})
+	rawOut, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, rawOut)
+	}
+	if !strings.Contains(rawOut, `"Key":"claims.event.part"`) {
+		t.Fatalf("expected claims.event.part in raw go test -json output")
+	}
+	if _, stderr, genCode := runCLICmd(t, repo, "generate", "./..."); genCode != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	if _, stderr, chkCode := runCLICmd(t, repo, "check", "./..."); chkCode != 0 {
+		t.Fatalf("check failed: %s", stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "big.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "item-29 ") || !strings.Contains(string(data), "BIG-1") {
+		t.Fatalf("big.json missing round-tripped content:\n%s", string(data))
+	}
 }

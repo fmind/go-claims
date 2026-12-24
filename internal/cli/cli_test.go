@@ -320,3 +320,133 @@ func TestCLITestJSONPassthrough(t *testing.T) {
 		t.Fatalf("check -test-json (fail) code=%d out=%q err=%q, want code=1 exact stream and TestBoom in stderr", code, out.String(), errBuf.String())
 	}
 }
+
+func TestCLIJSONMode(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestOne"}`,
+		`{"Action":"attr","Package":"example.com/demo","Test":"TestOne","Key":"claims.event","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"CLI-1\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_description\":\"CLI demo.\",\"module_slug\":\"cli\",\"module_title\":\"CLI\",\"params\":{},\"qualname\":\"TestOne\",\"reason\":null,\"records\":[],\"section\":null,\"source\":{\"path\":\"claim_cli_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[\"cli\"],\"title\":\"CLI works\"}"}`,
+		`{"Action":"pass","Package":"example.com/demo","Test":"TestOne","Elapsed":0.01}`,
+		`{"Action":"pass","Package":"example.com/demo","Elapsed":0.01}`,
+	}, "\n") + "\n"
+
+	t.Run("version -json", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"version", "-json"}, nil, &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("version -json code=%d err=%q", code, errBuf.String())
+		}
+		want := `{"version":"` + claims.Version() + "\"}\n"
+		if out.String() != want {
+			t.Fatalf("version -json out=%q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("generate and check -json success", func(t *testing.T) {
+		t.Parallel()
+		localRepo := t.TempDir()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"generate", "-json", "-root", localRepo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("generate -json code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+		wantGen := `{"broken":0,"command":"generate","dir":"claims","implemented":1,"modules":1,"ok":true,"skipped":0,"todo":0,"total":1}` + "\n"
+		if out.String() != wantGen {
+			t.Fatalf("generate -json out=%q, want %q", out.String(), wantGen)
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run(t.Context(), []string{"check", "-json", "-root", localRepo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("check -json code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+		wantChk := `{"broken":0,"command":"check","dir":"claims","implemented":1,"modules":1,"ok":true,"skipped":0,"todo":0,"total":1}` + "\n"
+		if out.String() != wantChk {
+			t.Fatalf("check -json out=%q, want %q", out.String(), wantChk)
+		}
+	})
+
+	t.Run("check -json drift returns conflict envelope", func(t *testing.T) {
+		t.Parallel()
+		localRepo := t.TempDir()
+		var out, errBuf bytes.Buffer
+		if code := cli.Run(t.Context(), []string{"generate", "-root", localRepo, "-stdin"}, strings.NewReader(stream), &out, &errBuf); code != 0 {
+			t.Fatalf("seed generate failed: %d %s", code, errBuf.String())
+		}
+		if err := os.WriteFile(filepath.Join(localRepo, "claims", "README.md"), []byte("# Drift\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errBuf.Reset()
+		code := cli.Run(t.Context(), []string{"check", "-json", "-root", localRepo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
+		if code != 1 || out.Len() != 0 {
+			t.Fatalf("check -json (drift) code=%d out=%q, want code=1 empty stdout", code, out.String())
+		}
+		for _, want := range []string{`"error_code":"conflict"`, `"diffs":["outdated: README.md"]`, `"hint":"Run go-claims generate to update committed claims."`} {
+			if !strings.Contains(errBuf.String(), want) {
+				t.Fatalf("check -json (drift) stderr missing %q: %q", want, errBuf.String())
+			}
+		}
+	})
+
+	t.Run("usage errors with -json emit JSON error envelope", func(t *testing.T) {
+		t.Parallel()
+		for _, args := range [][]string{
+			{"check", "-json", "-test-json"},
+			{"check", "-json", "-bogus"},
+			{"generate", "-json", "-formats", "xml"},
+			{"version", "-json", "extra"},
+		} {
+			t.Run(strings.Join(args, " "), func(t *testing.T) {
+				t.Parallel()
+				var out, errBuf bytes.Buffer
+				code := cli.Run(t.Context(), args, nil, &out, &errBuf)
+				if code != 2 || out.Len() != 0 {
+					t.Fatalf("cli.Run(%v) code=%d out=%q err=%q, want code=2 empty stdout", args, code, out.String(), errBuf.String())
+				}
+				if !strings.Contains(errBuf.String(), `"error_code":"usage_error"`) {
+					t.Fatalf("cli.Run(%v) stderr missing usage_error: %q", args, errBuf.String())
+				}
+			})
+		}
+	})
+
+	t.Run("help with -json stays plain text and EPIPE exits 0", func(t *testing.T) {
+		t.Parallel()
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"check", "-json", "-h"}, nil, &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 || !strings.Contains(out.String(), "Usage of go-claims check") {
+			t.Fatalf("check -json -h code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+		errBuf.Reset()
+		code = cli.Run(t.Context(), []string{"version", "-json"}, nil, epipeWriter{}, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("version -json EPIPE code=%d err=%q", code, errBuf.String())
+		}
+		errBuf.Reset()
+		code = cli.Run(t.Context(), []string{"generate", "-json", "-root", t.TempDir(), "-stdin"}, strings.NewReader(stream), epipeWriter{}, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("generate -json EPIPE code=%d err=%q", code, errBuf.String())
+		}
+	})
+
+	t.Run("check -json failing stream emits runtime_error", func(t *testing.T) {
+		t.Parallel()
+		failStream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/demo"}`,
+			`{"Action":"run","Package":"example.com/demo","Test":"TestBoom"}`,
+			`{"Action":"fail","Package":"example.com/demo","Test":"TestBoom"}`,
+			`{"Action":"fail","Package":"example.com/demo"}`,
+		}, "\n") + "\n"
+		var out, errBuf bytes.Buffer
+		code := cli.Run(t.Context(), []string{"check", "-json", "-root", repo, "-stdin"}, strings.NewReader(failStream), &out, &errBuf)
+		if code != 1 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"runtime_error"`) {
+			t.Fatalf("check -json (fail) code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+	})
+}
