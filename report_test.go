@@ -648,3 +648,28 @@ func TestPreviewFormatsAndAllTodoErrDraftRequired(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowingFlagSentinelIsCLIAgnostic(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	opts := claims.Options{Root: repo, TestArgs: []string{"-run", "TestFoo"}}
+	for _, tc := range []struct {
+		name string
+		fn   func() error
+	}{
+		{name: "Generate", fn: func() error { _, err := claims.Generate(t.Context(), opts); return err }},
+		{name: "Check", fn: func() error { _, err := claims.Check(t.Context(), opts); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.fn()
+			if !errors.Is(err, claims.ErrInvalidOptions) || !errors.Is(err, claims.ErrNarrowingFlag) {
+				t.Fatalf("%s(-run) err = %v, want ErrInvalidOptions and ErrNarrowingFlag", tc.name, err)
+			}
+			if strings.Contains(err.Error(), "preview") {
+				t.Fatalf("%s(-run) library error should not embed CLI command hint: %v", tc.name, err)
+			}
+		})
+	}
+}

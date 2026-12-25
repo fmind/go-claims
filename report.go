@@ -20,11 +20,26 @@ import (
 var (
 	// ErrInvalidOptions reports invalid options, patterns, formats, full-run flags, or output directory confinement.
 	ErrInvalidOptions = errors.New("invalid options")
+	// ErrNarrowingFlag reports a go test flag that narrows, filters, or skips full claim execution.
+	ErrNarrowingFlag = errors.New("narrowing flag")
 	// ErrDraftRequired reports that a suite had zero claims or zero implemented claims without Draft mode.
 	ErrDraftRequired = errors.New("draft mode required")
 	// ErrDrift reports that committed claim reports differ from test execution.
 	ErrDrift = errors.New("claims reports are out of date")
 )
+
+type narrowingFlagError struct {
+	err     error
+	targets []error
+}
+
+func (e narrowingFlagError) Error() string {
+	return e.err.Error()
+}
+
+func (e narrowingFlagError) Unwrap() []error {
+	return e.targets
+}
 
 // Format identifies a supported living-specification output format.
 type Format string
@@ -205,12 +220,19 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 		return "", "", nil, Result{}, err
 	}
 	if err := runner.ValidateFullRunArgs(opts.TestArgs); err != nil {
-		return "", "", nil, Result{}, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
+		base := fmt.Errorf("%w: %w", ErrInvalidOptions, err)
+		if errors.Is(err, runner.ErrNarrowingFlag) {
+			return "", "", nil, Result{}, narrowingFlagError{err: base, targets: []error{ErrNarrowingFlag, base}}
+		}
+		return "", "", nil, Result{}, base
 	}
 	var runCfg runner.FullRunConfig
 	if opts.Stdin == nil {
 		runCfg, err = runner.ResolveFullRunConfig(ctx, opts.Root, opts.TestArgs, true)
 		if err != nil {
+			if errors.Is(err, runner.ErrNarrowingFlag) {
+				return "", "", nil, Result{}, narrowingFlagError{err: err, targets: []error{ErrNarrowingFlag, err}}
+			}
 			return "", "", nil, Result{}, err
 		}
 	}

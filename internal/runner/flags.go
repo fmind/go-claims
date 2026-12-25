@@ -12,6 +12,9 @@ import (
 	"unicode/utf8"
 )
 
+// ErrNarrowingFlag indicates a go test flag that narrows or skips full claim execution.
+var ErrNarrowingFlag = errors.New("narrowing flag")
+
 // FullRunConfig holds validated build flags and resolved -overlay path for a single full claim run.
 type FullRunConfig struct {
 	BuildFlags  []string
@@ -268,7 +271,7 @@ func scanOneFullRunFlag(args []string, i int) (int, []string, error) {
 	rawName, val, hasEq := strings.Cut(trimmed, "=")
 	name := strings.TrimPrefix(rawName, "test.")
 	if _, bad := narrowingFlags[name]; bad {
-		return i, nil, fmt.Errorf("narrowing flag -%s is not allowed for full claim runs", rawName)
+		return i, nil, fmt.Errorf("%w -%s is not allowed for full claim runs", ErrNarrowingFlag, rawName)
 	}
 	if name == "count" || name == "cpu" {
 		nextIdx, err := validateScalarTestFlag(name, rawName, val, hasEq, args, i)

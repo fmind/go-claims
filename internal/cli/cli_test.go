@@ -128,8 +128,14 @@ func TestCLISchemaVersionAndHelp(t *testing.T) {
 		t.Parallel()
 		var out, errBuf bytes.Buffer
 		code := cli.Run(t.Context(), []string{"generate", "./...", "--", "-run", "TestFoo"}, nil, &out, &errBuf)
-		if code != 2 {
-			t.Errorf("code = %d, want 2 (stderr: %s)", code, errBuf.String())
+		if code != 2 || !strings.Contains(errBuf.String(), "(use go-claims preview for filtered runs)") {
+			t.Errorf("code = %d, want 2 with preview hint (stderr: %s)", code, errBuf.String())
+		}
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run(t.Context(), []string{"generate", "-json", "./...", "--", "-run", "TestFoo"}, nil, &out, &errBuf)
+		if code != 2 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"usage_error"`) || !strings.Contains(errBuf.String(), `"hint":"Use go-claims preview for filtered runs."`) {
+			t.Errorf("json narrowing flag code = %d out = %q err = %q", code, out.String(), errBuf.String())
 		}
 	})
 

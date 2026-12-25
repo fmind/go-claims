@@ -266,14 +266,21 @@ func handleZeroArgMeta(name, desc string, rest []string, stdout, stderr io.Write
 }
 
 func failUsage(stderr io.Writer, mode, msg string, asJSON bool) int {
+	return failUsageWithHint(stderr, mode, msg, "", "Run with -h for usage.", asJSON)
+}
+
+func failUsageWithHint(stderr io.Writer, mode, msg, plainSuffix, jsonHint string, asJSON bool) int {
 	full := fmt.Sprintf("go-claims %s: %s", mode, msg)
 	if asJSON {
 		writeJSONError(stderr, errorEnvelope{
 			ErrorCode: "usage_error",
-			Hint:      "Run with -h for usage.",
+			Hint:      jsonHint,
 			Message:   full,
 		})
 		return exitUsage
+	}
+	if plainSuffix != "" {
+		full += " " + plainSuffix
 	}
 	_, _ = fmt.Fprintln(stderr, full)
 	return exitUsage
@@ -458,6 +465,9 @@ func writeReportSummaryJSON(stdout, stderr io.Writer, mode, dir string, res clai
 
 func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err error, jsonOut bool) int {
 	if errors.Is(err, claims.ErrInvalidOptions) {
+		if errors.Is(err, claims.ErrNarrowingFlag) {
+			return failUsageWithHint(stderr, mode, err.Error(), "(use go-claims preview for filtered runs)", "Use go-claims preview for filtered runs.", jsonOut)
+		}
 		return failUsage(stderr, mode, err.Error(), jsonOut)
 	}
 	if jsonOut {
@@ -472,6 +482,8 @@ func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err er
 			env.Hint = "Run go-claims generate to update committed claims."
 		case errors.Is(err, claims.ErrDraftRequired):
 			env.Hint = "Pass -draft to allow empty, todo-only, or skipped-only suites."
+		case errors.Is(err, claims.ErrNarrowingFlag):
+			env.Hint = "Use go-claims preview for filtered runs."
 		case errors.Is(err, context.DeadlineExceeded):
 			env.ErrorCode = "timeout"
 		}
@@ -483,6 +495,8 @@ func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err er
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v; regenerate with go-claims generate\n", err)
 	case errors.Is(err, claims.ErrDraftRequired):
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v (pass -draft for empty, todo-only, or skipped-only suites)\n", err)
+	case errors.Is(err, claims.ErrNarrowingFlag):
+		_, _ = fmt.Fprintf(stderr, "go-claims: %v (use go-claims preview for filtered runs)\n", err)
 	default:
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
 	}
