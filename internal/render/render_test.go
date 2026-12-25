@@ -3,11 +3,11 @@ package render_test
 import (
 	"encoding/json/v2"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
-
-	"github.com/google/go-cmp/cmp"
 
 	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/render"
@@ -318,11 +318,11 @@ func TestRenderModuleAndIndexMarkdownAndJSON(t *testing.T) {
 		t.Fatalf("JSON round-trip failed: %v\njson:\n%s", err, gotJSON)
 	}
 	// Compare key fields.
-	if diff := cmp.Diff(mod.Counts, roundTrip.Counts); diff != "" {
-		t.Errorf("round-trip counts mismatch (-want +got):\n%s", diff)
+	if mod.Counts != roundTrip.Counts {
+		t.Errorf("round-trip counts mismatch: got %+v, want %+v", roundTrip.Counts, mod.Counts)
 	}
-	if diff := cmp.Diff(mod.Claims[0].Cases[0].Records, roundTrip.Claims[0].Cases[0].Records); diff != "" {
-		t.Errorf("round-trip records mismatch (-want +got):\n%s", diff)
+	if !reflect.DeepEqual(mod.Claims[0].Cases[0].Records, roundTrip.Claims[0].Cases[0].Records) {
+		t.Errorf("round-trip records mismatch: got %#v, want %#v", roundTrip.Claims[0].Cases[0].Records, mod.Claims[0].Cases[0].Records)
 	}
 
 	// Verify deterministic sorted top-level keys in module JSON.
@@ -346,8 +346,8 @@ func TestRenderJSONDoesNotEscapeHTML(t *testing.T) {
 		t.Fatalf("RenderJSON() error: %v", err)
 	}
 	want := "{\n  \"expr\": \"a < b && c > d\"\n}\n"
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("RenderJSON() mismatch (-want +got):\n%s", diff)
+	if got != want {
+		t.Errorf("RenderJSON() mismatch:\ngot:  %q\nwant: %q", got, want)
 	}
 }
 
@@ -556,8 +556,9 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 			"alpha.md":  "",
 			"README.md": "",
 		})
-		if diff := cmp.Diff([]string{"README.md", "alpha.md", "zulu.md"}, got); diff != "" {
-			t.Errorf("SortedPreviewFiles mismatch (-want +got):\n%s", diff)
+		wantFiles := []string{"README.md", "alpha.md", "zulu.md"}
+		if !slices.Equal(wantFiles, got) {
+			t.Errorf("SortedPreviewFiles mismatch: got %v, want %v", got, wantFiles)
 		}
 	})
 

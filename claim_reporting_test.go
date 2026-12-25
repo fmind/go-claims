@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-
 	"github.com/fmind/go-claims"
 )
 
@@ -37,8 +35,8 @@ func TestRptPairedMarkdownAndJSON(t *testing.T) {
 			}
 			tree := readDirTree(c, filepath.Join(repo, "claims"))
 			wantFiles := []string{"README.md", "alpha.md", "json/alpha.json", "json/index.json"}
-			if diff := cmp.Diff(wantFiles, slices.Sorted(maps.Keys(tree))); diff != "" {
-				c.Fatalf("generated file list mismatch (-want +got):\n%s", diff)
+			if got := slices.Sorted(maps.Keys(tree)); !slices.Equal(wantFiles, got) {
+				c.Fatalf("generated file list mismatch: got %v, want %v", got, wantFiles)
 			}
 			if _, _, code := runCLICmd(c, repo, "check", "./..."); code != 0 {
 				c.Fatal("expected check to pass immediately after generate")
@@ -117,8 +115,9 @@ func TestRptPreviewAndFormats(t *testing.T) {
 				c.Fatalf("markdown-only generate failed: %s", stderr)
 			}
 			tree := readDirTree(c, filepath.Join(repo, "claims"))
-			if diff := cmp.Diff([]string{"README.md", "fmt.md"}, slices.Sorted(maps.Keys(tree))); diff != "" {
-				c.Fatalf("markdown-only files mismatch (-want +got):\n%s", diff)
+			wantMD := []string{"README.md", "fmt.md"}
+			if got := slices.Sorted(maps.Keys(tree)); !slices.Equal(wantMD, got) {
+				c.Fatalf("markdown-only files mismatch: got %v, want %v", got, wantMD)
 			}
 			// Modify claim test on day-2 and verify markdown-only check diffs and generate succeeds.
 			fmtTestPath := filepath.Join(repo, "claim_fmt_test.go")
@@ -174,8 +173,8 @@ func TestRptPrunePreservesContextAndUnowned(t *testing.T) {
 			}
 			tree := readDirTree(c, filepath.Join(repo, "claims"))
 			want := []string{"CONTEXT.md", "NOTES.md", "README.md", "json/index.json", "json/keep.json", "keep.md"}
-			if diff := cmp.Diff(want, slices.Sorted(maps.Keys(tree))); diff != "" {
-				c.Fatalf("files after prune mismatch (-want +got):\n%s", diff)
+			if got := slices.Sorted(maps.Keys(tree)); !slices.Equal(want, got) {
+				c.Fatalf("files after prune mismatch: got %v, want %v", got, want)
 			}
 			if !strings.Contains(string(tree["README.md"]), "See [CONTEXT.md](CONTEXT.md)") {
 				c.Fatal("expected README.md to auto-link CONTEXT.md")

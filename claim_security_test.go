@@ -1,12 +1,12 @@
 package claims_test
 
 import (
+	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/google/go-cmp/cmp"
 
 	"github.com/fmind/go-claims"
 )
@@ -135,8 +135,8 @@ func TestSecPartialRunGuards(t *testing.T) {
 				c.Fatal("expected partial package check to fail closed")
 			}
 			after := readDirTree(c, filepath.Join(repo, "claims"))
-			if diff := cmp.Diff(before, after); diff != "" {
-				c.Fatalf("partial run modified claims/ contents (-before +after):\n%s", diff)
+			if !maps.EqualFunc(before, after, bytes.Equal) {
+				c.Fatalf("partial run modified claims/ contents:\n-before: %v\n+after:  %v", before, after)
 			}
 			c.Record("partial_write", "refused")
 			c.Record("partial_check", "failed")

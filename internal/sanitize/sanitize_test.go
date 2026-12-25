@@ -5,12 +5,11 @@ import (
 	"math"
 	"net/url"
 	"path"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"unicode/utf8"
-
-	"github.com/google/go-cmp/cmp"
 
 	"github.com/fmind/go-claims/internal/sanitize"
 )
@@ -209,8 +208,8 @@ func TestNormalizeValueAndHarvestPastCap(t *testing.T) {
 		pwKey:  sanitize.RedactedPlaceholder,
 		"role": "viewer",
 	}
-	if diff := cmp.Diff(wantMap, gotMap); diff != "" {
-		t.Errorf("normalized map mismatch (-want +got):\n%s", diff)
+	if !reflect.DeepEqual(wantMap, gotMap) {
+		t.Errorf("normalized map mismatch: got %#v, want %#v", gotMap, wantMap)
 	}
 	if _, ok := secrets[pwVal]; !ok {
 		t.Error("expected sensitive map value to be harvested")
@@ -331,8 +330,8 @@ func TestScrubJSONValueDeterministicOnCollidingKeys(t *testing.T) {
 	}
 	for range 40 {
 		got := sanitize.ScrubJSONValue(input, secrets, scrubber, sanitize.MaxStringLen)
-		if diff := cmp.Diff(first, got); diff != "" {
-			t.Fatalf("ScrubJSONValue nondeterministic on colliding keys (-first +got):\n%s", diff)
+		if !reflect.DeepEqual(first, got) {
+			t.Fatalf("ScrubJSONValue nondeterministic on colliding keys: got %#v, first %#v", got, first)
 		}
 	}
 }

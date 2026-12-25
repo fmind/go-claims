@@ -4,11 +4,11 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
-
-	"github.com/google/go-cmp/cmp"
 
 	"github.com/fmind/go-claims/internal/model"
 )
@@ -113,8 +113,9 @@ func TestBuildReportsOrderingAndAggregation(t *testing.T) {
 	if mod.Claims[1].Status != model.StatusTodo {
 		t.Errorf("grouped status = %q, want %q", mod.Claims[1].Status, model.StatusTodo)
 	}
-	if diff := cmp.Diff([]string{"auth", "rbac", "security"}, mod.Claims[1].Tags); diff != "" {
-		t.Errorf("merged tags mismatch (-want +got):\n%s", diff)
+	wantTags := []string{"auth", "rbac", "security"}
+	if !slices.Equal(wantTags, mod.Claims[1].Tags) {
+		t.Errorf("merged tags mismatch: got %v, want %v", mod.Claims[1].Tags, wantTags)
 	}
 	if mod.Claims[1].Cases[0].Params["role"] != "admin" || mod.Claims[1].Cases[1].Params["role"] != "guest" {
 		t.Errorf("cases not sorted by canonical params: %+v", mod.Claims[1].Cases)
@@ -407,8 +408,8 @@ func TestBuildReportsDeterministicOnCollidingParamKeys(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildReports() error: %v", err)
 		}
-		if diff := cmp.Diff(wantParams, mods[0].Claims[0].Cases[0].Params); diff != "" {
-			t.Fatalf("BuildReports nondeterministic on colliding param keys (-first +got):\n%s", diff)
+		if gotParams := mods[0].Claims[0].Cases[0].Params; !reflect.DeepEqual(wantParams, gotParams) {
+			t.Fatalf("BuildReports nondeterministic on colliding param keys: got %#v, first %#v", gotParams, wantParams)
 		}
 	}
 }
@@ -628,8 +629,8 @@ func TestBuildReportsCaseSortTieBreakers(t *testing.T) {
 		{status: "implemented", reason: "alpha", step: "b", rec: 1},
 		{status: "implemented", reason: "beta", step: "a", rec: 1},
 	}
-	if diff := cmp.Diff(want, got, cmp.AllowUnexported(summary{})); diff != "" {
-		t.Fatalf("case sort tie-breaker mismatch (-want +got):\n%s", diff)
+	if !slices.Equal(want, got) {
+		t.Fatalf("case sort tie-breaker mismatch: got %+v, want %+v", got, want)
 	}
 }
 
@@ -674,8 +675,8 @@ func TestBuildReportsSectionOrderingAndOpenItemReasonFallback(t *testing.T) {
 		gotIDs[i] = cl.ID
 	}
 	wantIDs := []string{"U-1", "A-1", "A-2", "B-1"}
-	if diff := cmp.Diff(wantIDs, gotIDs); diff != "" {
-		t.Fatalf("section ordering mismatch (-want +got):\n%s", diff)
+	if !slices.Equal(wantIDs, gotIDs) {
+		t.Fatalf("section ordering mismatch: got %v, want %v", gotIDs, wantIDs)
 	}
 	if len(idx.OpenItems) != 1 {
 		t.Fatalf("got %d open items, want 1: %+v", len(idx.OpenItems), idx.OpenItems)

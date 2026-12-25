@@ -7,5 +7,3 @@ ignore (
 	docs
 	skills
 )
-
-require github.com/google/go-cmp v0.7.0
