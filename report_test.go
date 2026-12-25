@@ -76,6 +76,12 @@ func TestGenerateCheckAndPreviewFromStdin(t *testing.T) {
 	if err == nil {
 		t.Fatal("Check(drifted) expected error")
 	}
+	if !errors.Is(err, claims.ErrDrift) {
+		t.Fatalf("Check(drifted) err = %v, want ErrDrift", err)
+	}
+	if strings.Contains(err.Error(), "go-claims generate") {
+		t.Errorf("Check(drifted) library error should not embed CLI command: %v", err)
+	}
 	if !strings.Contains(cres.UnifiedDiff, "-# Drifted") {
 		t.Errorf("expected unified diff showing drift, got %q", cres.UnifiedDiff)
 	}
@@ -521,8 +527,11 @@ func TestReportStdinEdgeCasesAndFailureFormatting(t *testing.T) {
 		repo := t.TempDir()
 
 		emptyStream := `{"Action":"start","Package":"example.com/empty"}` + "\n" + `{"Action":"pass","Package":"example.com/empty"}`
-		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(emptyStream)}); err == nil || !strings.Contains(err.Error(), "zero claims executed") {
-			t.Fatalf("Generate(empty, non-draft) err = %v, want zero claims error", err)
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(emptyStream)}); !errors.Is(err, claims.ErrDraftRequired) || !strings.Contains(err.Error(), "zero claims executed") || strings.Contains(err.Error(), "-draft") {
+			t.Fatalf("Generate(empty, non-draft) err = %v, want CLI-agnostic ErrDraftRequired", err)
+		}
+		if _, err := claims.Check(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(emptyStream)}); !errors.Is(err, claims.ErrDraftRequired) || strings.Contains(err.Error(), "-draft") {
+			t.Fatalf("Check(empty, non-draft) err = %v, want CLI-agnostic ErrDraftRequired", err)
 		}
 		var emptyPrev bytes.Buffer
 		pres, err := claims.Preview(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(emptyStream)}, &emptyPrev)
@@ -600,5 +609,42 @@ func TestPreviewFailsOnPreEventFailure(t *testing.T) {
 	var buf bytes.Buffer
 	if _, err := claims.Preview(t.Context(), claims.Options{Root: t.TempDir(), Stdin: strings.NewReader(stream)}, &buf); err == nil || !strings.Contains(err.Error(), "invalid claim ID") {
 		t.Fatalf("Preview(pre-event fail) err = %v, want invalid claim ID error", err)
+	}
+}
+
+func TestPreviewFormatsAndAllTodoErrDraftRequired(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	todoStream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/todo"}`,
+		`{"Action":"run","Package":"example.com/todo","Test":"TestOnlyTodo"}`,
+		makeClaimStreamLine("example.com/todo", "TestOnlyTodo", `{"base_declared_status":"todo","claim_id":"TD-1","declared_status":"todo","id_explicit":true,"module_slug":"todo","module_title":"Todo","params":{},"qualname":"TestOnlyTodo","reason":"pending","records":[],"section":null,"source":{"path":"claim_todo_test.go"},"status":"todo","steps":[],"summary":"","tags":[],"title":"Todo only"}`),
+		`{"Action":"pass","Package":"example.com/todo","Test":"TestOnlyTodo"}`,
+		`{"Action":"pass","Package":"example.com/todo"}`,
+	}, "\n")
+
+	if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(todoStream)}); !errors.Is(err, claims.ErrDraftRequired) || strings.Contains(err.Error(), "-draft") {
+		t.Fatalf("Generate(all-todo) err = %v, want CLI-agnostic ErrDraftRequired", err)
+	}
+
+	for _, bad := range [][]claims.Format{
+		{claims.FormatJSON},
+		{claims.FormatJSON, claims.FormatMarkdown},
+	} {
+		var buf bytes.Buffer
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Formats: bad, Stdin: strings.NewReader(todoStream)}, &buf); !errors.Is(err, claims.ErrInvalidOptions) {
+			t.Fatalf("Preview(formats=%v) err = %v, want ErrInvalidOptions", bad, err)
+		}
+	}
+
+	for _, ok := range [][]claims.Format{
+		nil,
+		{claims.FormatMarkdown},
+	} {
+		var buf bytes.Buffer
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Formats: ok, Stdin: strings.NewReader(todoStream)}, &buf); err != nil {
+			t.Fatalf("Preview(formats=%v) unexpected error: %v", ok, err)
+		}
 	}
 }

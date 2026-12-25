@@ -84,6 +84,7 @@
       "additionalProperties": false,
       "required": ["params", "reason", "records", "status", "steps"],
       "properties": {
+        "name": { "type": "string", "minLength": 1 },
         "params": {
           "type": "object",
           "additionalProperties": true

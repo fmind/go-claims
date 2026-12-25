@@ -34,6 +34,7 @@ type ownerKey struct {
 }
 
 type caseSortKey struct {
+	name    string
 	params  string
 	status  string
 	reason  string
@@ -67,6 +68,7 @@ func makeCaseSortKey(c CaseRecord) caseSortKey {
 		reason = *c.Reason
 	}
 	return caseSortKey{
+		name:    c.Name,
 		params:  compactDeterministicJSON(params),
 		status:  string(c.Status),
 		reason:  reason,
@@ -76,6 +78,9 @@ func makeCaseSortKey(c CaseRecord) caseSortKey {
 }
 
 func compareCaseSortKey(a, b caseSortKey) int {
+	if c := cmp.Compare(a.name, b.name); c != 0 {
+		return c
+	}
 	if c := cmp.Compare(a.params, b.params); c != 0 {
 		return c
 	}
@@ -229,6 +234,7 @@ func buildSortedCases(events []WireEvent) []keyedCase {
 			status = StatusImplemented
 		}
 		cr := CaseRecord{
+			Name:    ev.CaseName,
 			Params:  params,
 			Reason:  ev.Reason,
 			Records: records,

@@ -219,7 +219,7 @@ func TestTBScrub(t *testing.T) {
 		ID:     "TBS-1",
 		Title:  "TB outputs and case names scrub harvested secrets",
 	}, func(c *claims.C) {
-		c.Record("tok", claims.Mask(sec))
+		c.Redact(claims.Mask(sec))
 		c.Log("log " + sec)
 		c.Error("err " + sec)
 		c.Case(claims.Case{Name: "case-" + sec}, func(sub *claims.C) {
@@ -1667,6 +1667,225 @@ func TestParentAfterCase(t *testing.T) {
 			}
 			if !strings.Contains(out, tc.want) {
 				t.Fatalf("expected %q in output:\n%s", tc.want, out)
+			}
+		})
+	}
+}
+
+func TestRedactScrubsWithoutEmittingRecord(t *testing.T) {
+	t.Parallel()
+
+	s1 := "synth-redact-str-1010"
+	s2 := "synth-redact-bytes-2020"
+	s3 := "synth-redact-mask-3030"
+	s4 := "synth-redact-err-4040"
+	repo := writeTempModule(t, map[string]string{
+		"claim_redact_test.go": `package demo_test
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "redact", Title: "Redact", Description: "Explicit redaction."}
+
+func TestRedactSingle(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "RED-1", Title: "Redact scrubs without emitting record entries"}, func(c *claims.C) {
+		c.Redact("` + s1 + `", []byte("` + s2 + `"), claims.Mask("` + s3 + `"), errors.New("` + s4 + `"))
+		c.Step("step ` + s1 + ` ` + s2 + `", func() {
+			c.Note("note ` + s3 + ` ` + s4 + `")
+			c.Log("log ` + s1 + `")
+			_, _ = fmt.Fprintln(c.Output(), "out ` + s2 + `")
+			c.Record("summary", "saw ` + s4 + `")
+		})
+	})
+}
+
+func TestRedactTodoReason(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "RED-TODO", Title: "Redact scrubs todo failure message", Status: claims.Todo}, func(c *claims.C) {
+		c.Redact("` + s1 + `")
+		c.Fatal("boom ` + s1 + `")
+	})
+}
+
+func TestRedactParentPropagatesToCase(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "RED-CASE", Title: "Parent Redact propagates into sub-cases"}, func(c *claims.C) {
+		c.Redact("` + s1 + `", claims.Mask("` + s3 + `"))
+		c.Case(claims.Case{
+			Name:   "case-` + s1 + `",
+			Params: claims.Params{"echo": "val-` + s3 + `"},
+			Tags:   []string{"tag-` + s1 + `"},
+		}, func(sub *claims.C) {
+			sub.Note("note ` + s1 + `")
+			sub.Record("ctx", "seen ` + s3 + `")
+		})
+	})
+}
+`,
+	})
+
+	out, code := runGoTestCmd(t, repo, "-race", "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test failed (code %d):\n%s", code, out)
+	}
+	for _, leak := range []string{s1, s2, s3, s4} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("secret %q leaked in go test -json:\n%s", leak, out)
+		}
+	}
+	if _, stderr, genCode := runCLICmd(t, repo, "generate", "-race", "./..."); genCode != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	rawJSON, err := os.ReadFile(filepath.Join(repo, "claims", "json", "redact.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(rawJSON)
+	for _, leak := range []string{s1, s2, s3, s4} {
+		if strings.Contains(js, leak) {
+			t.Fatalf("secret %q leaked in redact.json:\n%s", leak, js)
+		}
+	}
+	var report struct {
+		Claims []struct {
+			ID    string `json:"id"`
+			Cases []struct {
+				Records []map[string]any `json:"records"`
+			} `json:"cases"`
+		} `json:"claims"`
+	}
+	if err := json.Unmarshal(rawJSON, &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, cl := range report.Claims {
+		if cl.ID == "RED-1" {
+			// Only the explicit Note and Record("summary", ...) should appear.
+			if len(cl.Cases[0].Records) != 2 {
+				t.Fatalf("RED-1 emitted extra records from c.Redact: %#v", cl.Cases[0].Records)
+			}
+		}
+		if cl.ID == "RED-TODO" && len(cl.Cases[0].Records) != 0 {
+			t.Fatalf("RED-TODO emitted records from c.Redact: %#v", cl.Cases[0].Records)
+		}
+	}
+}
+
+func TestCaseAfterParentEvidenceFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	paramSec := "synth-precase-param-8877"
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "after parent Step", body: `c.Step("before", func() {}); c.Case(claims.Case{Name: "sub", Params: claims.Params{"api_key": "` + paramSec + `"}}, func(sub *claims.C) {})`},
+		{name: "after parent Note", body: `c.Note("before"); c.Case(claims.Case{Name: "sub", Params: claims.Params{"api_key": "` + paramSec + `"}}, func(sub *claims.C) {})`},
+		{name: "after parent Record", body: `c.Record("k", "v"); c.Case(claims.Case{Name: "sub", Params: claims.Params{"api_key": "` + paramSec + `"}}, func(sub *claims.C) {})`},
+		{name: "inside parent Step", body: `c.Step("wrap", func() { c.Case(claims.Case{Name: "sub", Params: claims.Params{"api_key": "` + paramSec + `"}}, func(sub *claims.C) {}) })`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := writeTempModule(t, map[string]string{
+				"claim_precase_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "precase", Title: "PreCase", Description: "Fail closed before Case."}
+
+func TestPreCase(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "PC-1", Title: "Reject Case after parent evidence"}, func(c *claims.C) {
+		c.Cleanup(func() { c.Log("cleanup ` + paramSec + `") })
+		` + tc.body + `
+	})
+}
+`,
+			})
+			out, code := runGoTestCmd(t, repo, "-race", "-json", "./...")
+			if code == 0 {
+				t.Fatalf("expected failure for Case %s, got code 0:\n%s", tc.name, out)
+			}
+			if !strings.Contains(out, "c.Redact") || !strings.Contains(out, "cannot call Case after parent Step, Note, or Record") {
+				t.Fatalf("expected c.Redact guidance for Case %s:\n%s", tc.name, out)
+			}
+			if strings.Contains(out, paramSec) {
+				t.Fatalf("param secret leaked on rejected Case %s:\n%s", tc.name, out)
+			}
+		})
+	}
+}
+
+func TestRedactFailsClosedOnDepthNodeByteAndLineLimits(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		setup string
+	}{
+		{
+			name: "node budget exceeded",
+			setup: `items := make([]string, 260)
+		for i := range items { items[i] = fmt.Sprintf("synth-%03d", i) }
+		c.Redact(items)`,
+		},
+		{
+			name: "depth limit exceeded",
+			setup: `type node struct{ Next *node }
+		var root *node
+		for range 8 { root = &node{Next: root} }
+		c.Redact(root)`,
+		},
+		{
+			name:  "line limit exceeded",
+			setup: `c.Redact(strings.Repeat("secret-row\n", 70))`,
+		},
+		{
+			name:  "byte limit exceeded",
+			setup: `c.Redact(make([]byte, 65537))`,
+		},
+		{
+			name: "todo mode fails loudly as misuse",
+			setup: `items := make([]string, 260)
+		c.Redact(items)`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			statusLine := ""
+			if strings.Contains(tc.name, "todo") {
+				statusLine = "Status: claims.Todo,"
+			}
+			repo := writeTempModule(t, map[string]string{
+				"claim_redlim_test.go": `package demo_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "redlim", Title: "RedLim", Description: "Redact limit checks."}
+
+func TestRedLim(t *testing.T) {
+	_ = fmt.Sprintf
+	_ = strings.Repeat
+	claims.Test(t, claims.Spec{Module: mod, ID: "RL-1", Title: "Fail closed on Redact bounds", ` + statusLine + `}, func(c *claims.C) {
+		` + tc.setup + `
+	})
+}
+`,
+			})
+			out, code := runGoTestCmd(t, repo, "-json", "./...")
+			if code == 0 {
+				t.Fatalf("expected failure for %s, got code 0:\n%s", tc.name, out)
+			}
+			if !strings.Contains(out, "claims.Redact: value exceeded secret-harvesting depth, node, byte, or line limit") {
+				t.Fatalf("missing fail-closed Redact limit diagnostic for %s:\n%s", tc.name, out)
 			}
 		})
 	}

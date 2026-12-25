@@ -135,6 +135,9 @@ func TestEdgeSuite(t *testing.T) {
 		if err := validateSchemaNode(doc, schema, defs); err != nil {
 			t.Fatalf("edge %s failed schema validation: %v", name, err)
 		}
+		if name == "edge.json" && !strings.Contains(string(raw), `"name": "case-000"`) {
+			t.Fatalf("edge.json missing preserved case name:\n%s", raw)
+		}
 	}
 }
 

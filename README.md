@@ -186,7 +186,8 @@ go tool go-claims check ./... -- -tags=acceptance
 
 ### Rules
 
-- **Use `c.*` inside `claims.Test`**: Call methods on `*claims.C` instead of outer `t.*` so `claims.Todo` isolation and `<tmp>/` scrubbing work (and call them on each `c.Case` handle in parameterized claims).
+- **Use `c.*` inside `claims.Test`**: Call methods on `*claims.C` instead of outer `t.*` so `claims.Todo` isolation and `<tmp>/` scrubbing work.
+- **Record case evidence on `sub`**: In parameterized claims, call `Step`, `Note`, and `Record` on each `c.Case` handle. Parent calls before or after `c.Case` fail the test, so use `c.Redact` for shared secrets.
 - **Separate claim files**: Put specs in `claim_<domain>_test.go` and avoid reserved slugs `context`, `index`, and `readme`.
 - **JSON-safe records**: Pass scalars, slices, and string-keyed maps, converting raw `[]byte` with `string(b)` or `claims.Mask(b)`.
 - **No filtering on full runs**: Put `go-claims` flags before `--` and `go test` flags after `--`. Full runs reject narrowing flags or `-count` other than `1`.

@@ -20,6 +20,8 @@ import (
 var (
 	// ErrInvalidOptions reports invalid options, patterns, formats, full-run flags, or output directory confinement.
 	ErrInvalidOptions = errors.New("invalid options")
+	// ErrDraftRequired reports that a suite had zero claims or zero implemented claims without Draft mode.
+	ErrDraftRequired = errors.New("draft mode required")
 	// ErrDrift reports that committed claim reports differ from test execution.
 	ErrDrift = errors.New("claims reports are out of date")
 )
@@ -244,10 +246,10 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	}
 	res = resultFromCounts(len(mods), idx.Counts)
 	if !opts.Draft && idx.Counts.Total == 0 {
-		return "", "", nil, res, errors.New(emptyMsg)
+		return "", "", nil, res, fmt.Errorf("%w: %s", ErrDraftRequired, emptyMsg)
 	}
 	if !opts.Draft && idx.Counts.Implemented == 0 && idx.Counts.Broken == 0 {
-		return "", "", nil, res, errors.New("zero implemented claims executed; pass -draft for todo-only or skipped-only suites")
+		return "", "", nil, res, fmt.Errorf("%w: zero implemented claims executed", ErrDraftRequired)
 	}
 	files, err = buildOutputFiles(opts.Root, relDir, mods, idx, fmts)
 	if err != nil {
@@ -264,7 +266,7 @@ func Generate(ctx context.Context, opts Options) (Result, error) {
 		"build failed during go test; refusing to overwrite committed claims",
 		"test suite failed; refusing to overwrite committed claims",
 		"refusing to write reports on partial run (%s)",
-		"zero claims executed; refusing to overwrite claims (pass -draft for empty suites)",
+		"zero claims executed; refusing to overwrite committed claims",
 	)
 	if err != nil {
 		return res, err
@@ -283,7 +285,7 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 		"build failed during go test; claims verification failed",
 		"test suite failed; claims verification failed",
 		"cannot verify reports on partial run (%s)",
-		"zero claims executed; pass -draft for empty suites",
+		"zero claims executed",
 	)
 	if err != nil {
 		return res, err
@@ -295,16 +297,22 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	res.Diffs = diffs
 	res.UnifiedDiff = unified
 	if len(diffs) > 0 {
-		return res, fmt.Errorf("%w (%s); regenerate with go-claims generate", ErrDrift, strings.Join(diffs, ", "))
+		return res, fmt.Errorf("%w (%s)", ErrDrift, strings.Join(diffs, ", "))
 	}
 	return res, nil
 }
 
 // Preview renders Markdown reports to w without touching disk. Filtered runs are allowed.
 func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
+	explicitFormats := len(opts.Formats) > 0
 	opts, fmts, err := resolveOptions(opts)
 	if err != nil {
 		return Result{}, err
+	}
+	if !explicitFormats {
+		fmts = []model.OutputFormat{model.FormatMarkdown}
+	} else if !slices.Equal(fmts, []model.OutputFormat{model.FormatMarkdown}) {
+		return Result{}, fmt.Errorf("%w: preview only supports %q format", ErrInvalidOptions, FormatMarkdown)
 	}
 	relDir, err := storage.ConfineSubdir(opts.Root, opts.Dir)
 	if err != nil {

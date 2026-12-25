@@ -732,3 +732,87 @@ func TestValidateAndSanitizeWireEventCaps(t *testing.T) {
 		t.Errorf("Records cap unexpected: len=%d last=%+v", got, cl.Cases[0].Records[got-1])
 	}
 }
+
+func TestCaseRecordNameRoundTripSanitizeAndSort(t *testing.T) {
+	t.Parallel()
+
+	events := []model.WireEvent{
+		{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			CaseName:           "zulu\n\x1b[31mcase",
+			ClaimID:            "NAME-1",
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			IsParametrized:     true,
+			ModuleSlug:         "names",
+			ModuleTitle:        "Names",
+			Params:             map[string]any{"x": 1},
+			Qualname:           "TestNames",
+			Source:             &model.SourceLocation{Path: "claim_names_test.go"},
+			Status:             model.StatusImplemented,
+			Title:              "Named cases",
+		},
+		{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			CaseName:           "alpha",
+			ClaimID:            "NAME-1",
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			IsParametrized:     true,
+			ModuleSlug:         "names",
+			ModuleTitle:        "Names",
+			Params:             map[string]any{"x": 2},
+			Qualname:           "TestNames",
+			Source:             &model.SourceLocation{Path: "claim_names_test.go"},
+			Status:             model.StatusImplemented,
+			Title:              "Named cases",
+		},
+		{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            "NAME-1",
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			IsParametrized:     true,
+			ModuleSlug:         "names",
+			ModuleTitle:        "Names",
+			Params:             map[string]any{"x": 3},
+			Qualname:           "TestNames",
+			Source:             &model.SourceLocation{Path: "claim_names_test.go"},
+			Status:             model.StatusImplemented,
+			Title:              "Named cases",
+		},
+	}
+
+	mods, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildReports() error: %v", err)
+	}
+	cases := mods[0].Claims[0].Cases
+	if len(cases) != 3 {
+		t.Fatalf("got %d cases, want 3", len(cases))
+	}
+	if cases[0].Name != "" || cases[1].Name != "alpha" {
+		t.Fatalf("unexpected case name order: [%q %q %q]", cases[0].Name, cases[1].Name, cases[2].Name)
+	}
+	if strings.ContainsAny(cases[2].Name, "\r\n\x1b") || !strings.HasPrefix(cases[2].Name, "zulu") {
+		t.Fatalf("unsanitized case name: %q", cases[2].Name)
+	}
+	raw, err := json.Marshal(cases[0])
+	if err != nil {
+		t.Fatalf("Marshal anonymous case: %v", err)
+	}
+	if strings.Contains(string(raw), `"name"`) {
+		t.Fatalf("anonymous case emitted name key: %s", raw)
+	}
+	rawNamed, err := json.Marshal(cases[1])
+	if err != nil {
+		t.Fatalf("Marshal named case: %v", err)
+	}
+	var roundTrip model.CaseRecord
+	if err := json.Unmarshal(rawNamed, &roundTrip, json.RejectUnknownMembers(true)); err != nil {
+		t.Fatalf("Unmarshal named case: %v", err)
+	}
+	if roundTrip.Name != "alpha" {
+		t.Fatalf("round-trip Name = %q, want %q", roundTrip.Name, "alpha")
+	}
+}

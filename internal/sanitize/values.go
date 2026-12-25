@@ -17,11 +17,11 @@ func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[
 
 func convertValue(value any, scrubber *PathScrubber, forceMask bool, sink map[string]struct{}, maxLen, depth int, unwrap MaskedUnwrapper) (any, error) {
 	if forceMask {
-		recordSecret(value, sink, 0, nil, unwrap)
+		recordSecretNode(value, sink, 0, nil, unwrap)
 		return RedactedPlaceholder, nil
 	}
 	if inner, ok := unwrapMasked(value, unwrap); ok {
-		recordSecret(inner, sink, 0, nil, unwrap)
+		recordSecretNode(inner, sink, 0, nil, unwrap)
 		return RedactedPlaceholder, nil
 	}
 	if value == nil {
@@ -129,7 +129,7 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 		}
 		cleanKey := SanitizeSingleLine(pair.k, scrubber, maxLen, nil)
 		if ShouldMaskEntry(pair.k, pair.v, unwrap) {
-			recordSecret(pair.v, sink, 0, &budget, unwrap)
+			recordSecretNode(pair.v, sink, 0, &budget, unwrap)
 			res[cleanKey] = RedactedPlaceholder
 			continue
 		}

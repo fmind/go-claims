@@ -10,15 +10,13 @@ Repository confinement via `os.Root`, tampered index rejection, Markdown safety,
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                                                                                                           | Source                                                |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| [implemented] | [SEC-CONFINE: Output directories stay confined via `os.Root`, refuse symlinks and unowned overwrites, and reject tampered indexes](#sec-confine-output-directories-stay-confined-via-osroot-refuse-symlinks-and-unowned-overwrites-and-reject-tampered-indexes) | [`claim_security_test.go`](../claim_security_test.go) |
-| [implemented] | [SEC-MARKDOWN: Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON stays plain](#sec-markdown-hostile-html-images-and-non-https-links-are-neutralized-in-markdown-while-json-stays-plain)                                          | [`claim_security_test.go`](../claim_security_test.go) |
-| [implemented] | [SEC-PARTIAL: Filtered or partial runs refuse to overwrite `claims/` under `generate` and fail closed under `check`](#sec-partial-filtered-or-partial-runs-refuse-to-overwrite-claims-under-generate-and-fail-closed-under-check)                               | [`claim_security_test.go`](../claim_security_test.go) |
+| Status        | ID                                                                                                                                         | Title                                                                                                               | Source                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| [implemented] | [SEC-CONFINE](#sec-confine-output-directories-stay-confined-via-osroot-refuse-symlinks-and-unowned-overwrites-and-reject-tampered-indexes) | Output directories stay confined via `os.Root`, refuse symlinks and unowned overwrites, and reject tampered indexes | [`claim_security_test.go`](../claim_security_test.go) |
+| [implemented] | [SEC-MARKDOWN](#sec-markdown-hostile-html-images-and-non-https-links-are-neutralized-in-markdown-while-json-stays-plain)                   | Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON stays plain                        | [`claim_security_test.go`](../claim_security_test.go) |
+| [implemented] | [SEC-PARTIAL](#sec-partial-filtered-or-partial-runs-refuse-to-overwrite-claims-under-generate-and-fail-closed-under-check)                 | Filtered or partial runs refuse to overwrite `claims/` under `generate` and fail closed under `check`               | [`claim_security_test.go`](../claim_security_test.go) |
 
 ## SEC-CONFINE: Output directories stay confined via `os.Root`, refuse symlinks and unowned overwrites, and reject tampered indexes
-
-Status: [implemented]
 
 All file operations run through `os.Root` with `Lstat` checks, failing closed on escaping `-dir` paths, symlinks, unowned files, and path-traversal index entries.
 
@@ -32,14 +30,9 @@ Records:
 - `symlink_rejected`: `true`
 - `tampered_index`: `rejected`
 
-Metadata:
-
-- Source: [`claim_security_test.go`](../claim_security_test.go)
-- Tags: `security` `storage`
+Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `security` `storage`
 
 ## SEC-MARKDOWN: Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON stays plain
-
-Status: [implemented]
 
 Markdown rendering escapes raw tags like `<script>` and blocks `javascript:` URLs while keeping safe `https://` links and leaving JSON values unescaped.
 
@@ -52,14 +45,9 @@ Records:
 - `html_escaped`: `true`
 - `json_plain`: `true`
 
-Metadata:
-
-- Source: [`claim_security_test.go`](../claim_security_test.go)
-- Tags: `markdown` `security`
+Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `markdown` `security`
 
 ## SEC-PARTIAL: Filtered or partial runs refuse to overwrite `claims/` under `generate` and fail closed under `check`
-
-Status: [implemented]
 
 Running `generate` or `check` on a subset of packages or with `-run` exits non-zero without altering committed reports.
 
@@ -72,7 +60,4 @@ Records:
 - `partial_write`: `refused`
 - `partial_check`: `failed`
 
-Metadata:
-
-- Source: [`claim_security_test.go`](../claim_security_test.go)
-- Tags: `cli` `security`
+Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `cli` `security`

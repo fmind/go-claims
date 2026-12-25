@@ -549,3 +549,41 @@ func TestCLIHelpTopicsFlagOrderTimeoutAndPreviewFailure(t *testing.T) {
 		t.Fatalf("preview pre-event fail got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }
+
+func TestCLIDriftAndDraftHints(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	emptyStream := `{"Action":"start","Package":"example.com/empty"}` + "\n" + `{"Action":"pass","Package":"example.com/empty"}` + "\n"
+
+	var out, errBuf bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin"}, strings.NewReader(emptyStream), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "-draft") {
+		t.Fatalf("check empty plain got code=%d err=%q, want exit 1 with -draft hint", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"check", "-json", "-root", repo, "-stdin"}, strings.NewReader(emptyStream), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), `"error_code":"runtime_error"`) || !strings.Contains(errBuf.String(), `"hint":"Pass -draft to allow empty, todo-only, or skipped-only suites."`) {
+		t.Fatalf("check empty json got code=%d err=%q, want runtime_error with -draft hint", code, errBuf.String())
+	}
+
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestOne"}`,
+		`{"Action":"attr","Package":"example.com/demo","Test":"TestOne","Key":"claims.event","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"CLI-1\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_description\":\"CLI demo.\",\"module_slug\":\"cli\",\"module_title\":\"CLI\",\"params\":{},\"qualname\":\"TestOne\",\"reason\":null,\"records\":[],\"section\":null,\"source\":{\"path\":\"claim_cli_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[\"cli\"],\"title\":\"CLI works\"}"}`,
+		`{"Action":"pass","Package":"example.com/demo","Test":"TestOne","Elapsed":0.01}`,
+		`{"Action":"pass","Package":"example.com/demo","Elapsed":0.01}`,
+	}, "\n") + "\n"
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"generate", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf); code != 0 {
+		t.Fatalf("seed generate failed: %d %s", code, errBuf.String())
+	}
+	if err := os.WriteFile(filepath.Join(repo, "claims", "README.md"), []byte("# Drift\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "; regenerate with go-claims generate") {
+		t.Fatalf("check drift plain got code=%d err=%q, want regenerate hint", code, errBuf.String())
+	}
+}

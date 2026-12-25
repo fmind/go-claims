@@ -21,6 +21,9 @@ const (
 	MaxRecordDepth              = 6
 	MaxCollectionItems          = 32
 	MaxSecretHarvestNodes       = 256
+	maxHarvestBytes             = 64 << 10
+	maxSecretVariantBytes       = 16 << 10
+	maxSecretLines              = 64
 	MinTransientSecretLen       = 4
 	MinTruncatedSecretPrefixLen = 16
 )
@@ -294,7 +297,7 @@ func addSecretCandidate(candidate string, sink map[string]struct{}) {
 	}
 }
 
-func recordSecretText(raw string, sink map[string]struct{}) {
+func addEncodedSecretVariants(raw string, sink map[string]struct{}) {
 	addSecretCandidate(raw, sink)
 	addSecretCandidate(StripUnsafeUnicode(raw, false), sink)
 	quoted := strconv.Quote(raw)
@@ -304,20 +307,38 @@ func recordSecretText(raw string, sink map[string]struct{}) {
 	if b, err := json.Marshal(raw, jsontext.EscapeForHTML(false)); err == nil && len(b) >= 2 {
 		addSecretCandidate(string(b[1:len(b)-1]), sink)
 	}
-	if strings.ContainsAny(raw, "\r\n") {
-		normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(raw)
-		for line := range strings.SplitSeq(normalized, "\n") {
+}
+
+func recordSecretText(raw string, sink map[string]struct{}) bool {
+	truncated := len(raw) > maxHarvestBytes
+	if truncated {
+		raw = raw[:maxHarvestBytes]
+	}
+	if len(raw) <= maxSecretVariantBytes {
+		addEncodedSecretVariants(raw, sink)
+	} else {
+		addSecretCandidate(raw, sink)
+		addSecretCandidate(StripUnsafeUnicode(raw, false), sink)
+	}
+	if !strings.ContainsAny(raw, "\r\n") {
+		return truncated
+	}
+	normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(raw)
+	lines := 0
+	for line := range strings.SplitSeq(normalized, "\n") {
+		lines++
+		if lines > maxSecretLines {
+			return true
+		}
+		addSecretCandidate(strings.TrimSpace(line), sink)
+		if len(line) <= maxSecretVariantBytes {
+			addEncodedSecretVariants(line, sink)
+		} else {
 			addSecretCandidate(line, sink)
-			addSecretCandidate(strings.TrimSpace(line), sink)
 			addSecretCandidate(StripUnsafeUnicode(line, false), sink)
-			if q := strconv.Quote(line); len(q) >= 2 {
-				addSecretCandidate(q[1:len(q)-1], sink)
-			}
-			if b, err := json.Marshal(line, jsontext.EscapeForHTML(false)); err == nil && len(b) >= 2 {
-				addSecretCandidate(string(b[1:len(b)-1]), sink)
-			}
 		}
 	}
+	return truncated
 }
 
 // ScrubDSNCredentials replaces embedded URL/DSN userinfo credentials (scheme://user:pass@) with scheme://***@.
@@ -328,177 +349,254 @@ func ScrubDSNCredentials(text string) string {
 	return dsnUserinfoRe.ReplaceAllString(text, "${1}"+RedactedPlaceholder+"@")
 }
 
-func extractDSNSecrets(raw string, sink map[string]struct{}) {
+func extractDSNSecrets(raw string, sink map[string]struct{}) bool {
 	if sink == nil || !strings.Contains(raw, "://") || !strings.Contains(raw, "@") {
-		return
+		return false
 	}
+	truncated := false
 	for _, match := range dsnUserinfoRe.FindAllStringSubmatch(raw, -1) {
 		userinfo := match[2]
 		if userinfo == "" || userinfo == RedactedPlaceholder {
 			continue
 		}
-		recordSecretText(userinfo, sink)
+		if recordSecretText(userinfo, sink) {
+			truncated = true
+		}
 		if _, pw, ok := strings.Cut(userinfo, ":"); ok && pw != "" && pw != RedactedPlaceholder {
-			recordSecretText(pw, sink)
+			if recordSecretText(pw, sink) {
+				truncated = true
+			}
 			if unescaped, err := url.PathUnescape(pw); err == nil && unescaped != pw {
-				recordSecretText(unescaped, sink)
+				if recordSecretText(unescaped, sink) {
+					truncated = true
+				}
 			}
 		}
 	}
+	return truncated
 }
 
-func recordSecretString(raw string, sink map[string]struct{}) {
-	recordSecretText(raw, sink)
-	extractDSNSecrets(raw, sink)
+func recordSecretString(raw string, sink map[string]struct{}) bool {
+	t1 := recordSecretText(raw, sink)
+	t2 := extractDSNSecrets(raw, sink)
+	return t1 || t2
 }
 
-func recordURLSecret(u *url.URL, sink map[string]struct{}) {
+func recordURLSecret(u *url.URL, sink map[string]struct{}) bool {
 	if u == nil {
-		return
+		return false
 	}
-	recordSecretText(u.String(), sink)
+	truncated := recordSecretText(u.String(), sink)
 	if u.User != nil {
-		recordSecretText(u.User.String(), sink)
+		if recordSecretText(u.User.String(), sink) {
+			truncated = true
+		}
 		if pw, ok := u.User.Password(); ok {
-			recordSecretText(pw, sink)
+			if recordSecretText(pw, sink) {
+				truncated = true
+			}
 		}
 	}
+	return truncated
 }
 
-func recordSecret(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
-	if sink == nil || depth > MaxRecordDepth || raw == nil {
-		return
+func recordSecretNode(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
+	if sink == nil || raw == nil {
+		return false
+	}
+	if depth > MaxRecordDepth {
+		return true
 	}
 	if budget == nil {
 		b := MaxSecretHarvestNodes
 		budget = &b
 	}
 	if *budget <= 0 {
-		return
+		return true
 	}
 	*budget--
 	if inner, ok := unwrapMasked(raw, unwrap); ok {
-		recordSecret(inner, sink, depth+1, budget, unwrap)
-		return
+		return recordSecretNode(inner, sink, depth+1, budget, unwrap)
 	}
 	switch v := raw.(type) {
 	case string:
-		recordSecretString(v, sink)
+		return recordSecretString(v, sink)
 	case []byte:
-		recordSecretString(string(v), sink)
+		if len(v) > maxHarvestBytes {
+			recordSecretString(string(v[:maxHarvestBytes]), sink)
+			return true
+		}
+		return recordSecretString(string(v), sink)
 	case *url.URL:
-		recordURLSecret(v, sink)
+		return recordURLSecret(v, sink)
 	case url.URL:
-		recordURLSecret(&v, sink)
+		return recordURLSecret(&v, sink)
 	case map[string]any:
-		recordSecretMapAny(v, sink, depth+1, budget, unwrap)
+		return recordSecretMapAny(v, sink, depth+1, budget, unwrap)
 	case []any:
-		recordSecretSliceAny(v, sink, depth+1, budget, unwrap)
+		return recordSecretSliceAny(v, sink, depth+1, budget, unwrap)
 	default:
-		recordSecretReflect(raw, sink, depth, budget, unwrap)
+		return recordSecretReflect(raw, sink, depth, budget, unwrap)
 	}
 }
 
-func recordSecretMapAny(m map[string]any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+func recordSecretMapAny(m map[string]any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
+	truncated := false
 	for _, child := range m {
 		if *budget <= 0 {
-			return
+			return true
 		}
-		recordSecret(child, sink, depth, budget, unwrap)
+		if recordSecretNode(child, sink, depth, budget, unwrap) {
+			truncated = true
+		}
 	}
+	return truncated
 }
 
-func recordSecretSliceAny(s []any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+func recordSecretSliceAny(s []any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
+	truncated := false
 	for _, child := range s {
 		if *budget <= 0 {
-			return
+			return true
 		}
-		recordSecret(child, sink, depth, budget, unwrap)
+		if recordSecretNode(child, sink, depth, budget, unwrap) {
+			truncated = true
+		}
 	}
+	return truncated
 }
 
-func recordSecretInterfaces(raw any, sink map[string]struct{}) {
+func recordSecretInterfaces(raw any, sink map[string]struct{}) bool {
+	truncated := false
 	if s, ok := raw.(fmt.Stringer); ok {
-		recordSecretString(s.String(), sink)
+		if recordSecretString(s.String(), sink) {
+			truncated = true
+		}
 	}
 	if e, ok := raw.(error); ok {
-		recordSecretString(e.Error(), sink)
+		if recordSecretString(e.Error(), sink) {
+			truncated = true
+		}
 	}
 	if tm, ok := raw.(encoding.TextMarshaler); ok {
 		if b, err := tm.MarshalText(); err == nil {
-			recordSecretString(string(b), sink)
+			if len(b) > maxHarvestBytes {
+				recordSecretString(string(b[:maxHarvestBytes]), sink)
+				truncated = true
+			} else if recordSecretString(string(b), sink) {
+				truncated = true
+			}
 		}
 	}
+	return truncated
 }
 
-func recordSecretUnwrap(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+func recordSecretUnwrap(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
+	truncated := false
 	switch u := raw.(type) {
 	case interface{ Unwrap() error }:
 		if inner := u.Unwrap(); inner != nil {
-			recordSecret(inner, sink, depth+1, budget, unwrap)
+			if recordSecretNode(inner, sink, depth+1, budget, unwrap) {
+				truncated = true
+			}
 		}
 	case interface{ Unwrap() []error }:
 		for _, inner := range u.Unwrap() {
 			if *budget <= 0 {
-				break
+				return true
 			}
-			if inner != nil {
-				recordSecret(inner, sink, depth+1, budget, unwrap)
+			if inner != nil && recordSecretNode(inner, sink, depth+1, budget, unwrap) {
+				truncated = true
 			}
 		}
 	}
+	return truncated
 }
 
-func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+func recordSecretMap(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
+	truncated := false
+	iter := rv.MapRange()
+	for iter.Next() {
+		if *budget <= 0 {
+			return true
+		}
+		if recordSecretNode(iter.Value().Interface(), sink, depth, budget, unwrap) {
+			truncated = true
+		}
+	}
+	return truncated
+}
+
+func recordSecretStruct(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
+	truncated := false
+	for _, f := range rv.Fields() {
+		if !f.CanInterface() {
+			continue
+		}
+		if *budget <= 0 {
+			return true
+		}
+		if recordSecretNode(f.Interface(), sink, depth, budget, unwrap) {
+			truncated = true
+		}
+	}
+	return truncated
+}
+
+func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
 	rv := reflect.ValueOf(raw)
 	if rv.Kind() == reflect.Pointer && rv.IsNil() {
-		return
+		return false
 	}
-	recordSecretInterfaces(raw, sink)
-	recordSecretUnwrap(raw, sink, depth, budget, unwrap)
+	truncated := recordSecretInterfaces(raw, sink)
+	if recordSecretUnwrap(raw, sink, depth, budget, unwrap) {
+		truncated = true
+	}
 	if rv.Kind() == reflect.Pointer {
-		recordSecret(rv.Elem().Interface(), sink, depth+1, budget, unwrap)
-		return
+		return recordSecretNode(rv.Elem().Interface(), sink, depth+1, budget, unwrap) || truncated
 	}
 	switch rv.Kind() {
 	case reflect.String:
-		recordSecretString(rv.String(), sink)
+		return recordSecretString(rv.String(), sink) || truncated
 	case reflect.Slice, reflect.Array:
-		recordSecretSeq(rv, sink, depth+1, budget, unwrap)
+		return recordSecretSeq(rv, sink, depth+1, budget, unwrap) || truncated
 	case reflect.Map:
-		iter := rv.MapRange()
-		for iter.Next() && *budget > 0 {
-			recordSecret(iter.Value().Interface(), sink, depth+1, budget, unwrap)
-		}
+		return recordSecretMap(rv, sink, depth+1, budget, unwrap) || truncated
 	case reflect.Struct:
-		for _, f := range rv.Fields() {
-			if *budget <= 0 {
-				break
-			}
-			if f.CanInterface() {
-				recordSecret(f.Interface(), sink, depth+1, budget, unwrap)
-			}
-		}
+		return recordSecretStruct(rv, sink, depth+1, budget, unwrap) || truncated
 	}
+	return truncated
 }
 
-func recordSecretSeq(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+func recordSecretSeq(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
 	if rv.Type().Elem().Kind() == reflect.Uint8 {
-		buf := make([]byte, rv.Len())
-		for i := range rv.Len() {
+		n := min(rv.Len(), maxHarvestBytes)
+		buf := make([]byte, n)
+		for i := range n {
 			if v := rv.Index(i).Uint(); v <= math.MaxUint8 {
 				buf[i] = byte(v)
 			}
 		}
-		recordSecretString(string(buf), sink)
-		return
+		strTrunc := recordSecretString(string(buf), sink)
+		return rv.Len() > maxHarvestBytes || strTrunc
 	}
+	truncated := false
 	for i := range rv.Len() {
 		if *budget <= 0 {
-			return
+			return true
 		}
-		recordSecret(rv.Index(i).Interface(), sink, depth, budget, unwrap)
+		if recordSecretNode(rv.Index(i).Interface(), sink, depth, budget, unwrap) {
+			truncated = true
+		}
 	}
+	return truncated
+}
+
+// RecordSecret harvests all candidate secret forms directly from raw up to a bounded node,
+// depth, byte, and line budget. It returns true when traversal hit a bound and callers
+// requiring strict scrubbing should fail closed.
+func RecordSecret(raw any, sink map[string]struct{}, unwrap MaskedUnwrapper) bool {
+	return recordSecretNode(raw, sink, 0, nil, unwrap)
 }
 
 // HarvestSecrets collects secrets from masked values and sensitive map entries up to a bounded node budget.
@@ -520,11 +618,11 @@ func collectSecrets(value any, sink map[string]struct{}, key string, depth int, 
 	*budget--
 
 	if inner, isMasked := unwrapMasked(value, unwrap); isMasked {
-		recordSecret(inner, sink, depth, budget, unwrap)
+		recordSecretNode(inner, sink, depth, budget, unwrap)
 		return
 	}
 	if key != "" && ShouldMaskEntry(key, value, unwrap) {
-		recordSecret(value, sink, depth, budget, unwrap)
+		recordSecretNode(value, sink, depth, budget, unwrap)
 		return
 	}
 
@@ -577,7 +675,6 @@ func isBuiltinScalarKind(k reflect.Kind) bool {
 func harvestSeqSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
 	elem := rv.Type().Elem()
 	if elem.Kind() == reflect.Uint8 {
-		const maxHarvestBytes = 64 << 10
 		n := min(rv.Len(), maxHarvestBytes)
 		if rv.Kind() == reflect.Slice && elem.PkgPath() == "" {
 			extractDSNSecrets(string(rv.Bytes()[:n]), sink)

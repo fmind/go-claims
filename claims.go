@@ -115,6 +115,9 @@ type Spec struct {
 }
 
 // Case configures one sub-case inside a parameterized claim test.
+// Register any secret appearing in Name (or unmasked Params and Tags) via
+// [C.Redact] on the parent handle before calling [C.Case] so go test subtest
+// names are scrubbed before the callback runs.
 type Case struct {
 	Name   string
 	Params Params
@@ -460,8 +463,14 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 		}
 	}
 
+	caseName := ""
+	if c.isCase && c.caseName != "" {
+		caseName = sanitize.SanitizeSingleLine(c.caseName, scrubber, sanitize.MaxStringLen, secrets)
+	}
+
 	ev := model.WireEvent{
 		BaseDeclaredStatus: c.baseStatus,
+		CaseName:           caseName,
 		ClaimID:            c.meta.claimID,
 		DeclaredStatus:     c.declaredStatus,
 		IDExplicit:         c.meta.idExplicit,

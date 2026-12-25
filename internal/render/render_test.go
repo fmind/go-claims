@@ -296,19 +296,22 @@ func TestRenderModuleAndIndexMarkdownAndJSON(t *testing.T) {
 		"| Total | Implemented | Todo | Skipped | Broken |",
 		"|     1 |           1 |    0 |       0 |      0 |",
 		"## Overview",
+		"| Status        | ID",
+		"| [implemented] | [RBAC-ADMIN](#rbac-admin-admin-can-assign-roles) | Admin can assign roles |",
 		"## RBAC-ADMIN: Admin can assign roles",
-		"Status: [implemented]",
 		"- [x] Sign in as admin",
 		"  - [x] Grant `editor` role",
 		"- Verified output",
 		"- `role`: `editor`",
 		"- `secret_token`: `***`",
-		"- Source: [`rbac_test.go`](../rbac_test.go)",
-		"- Tags: `rbac` `security`",
+		"Status: [implemented] | Source: [`rbac_test.go`](../rbac_test.go) | Tags: `rbac` `security`",
 	} {
 		if !strings.Contains(gotMD, want) {
 			t.Errorf("module markdown missing %q\nfull:\n%s", want, gotMD)
 		}
+	}
+	if strings.Contains(gotMD, "Metadata:") || strings.Contains(gotMD, "- Source:") || strings.Contains(gotMD, "- Tags:") {
+		t.Errorf("module markdown should use compact footer instead of Metadata block:\n%s", gotMD)
 	}
 
 	idx := model.IndexReport{
@@ -914,4 +917,186 @@ func TestComputeModuleClaimAnchorsMatchesRenderedHeading(t *testing.T) {
 	if !strings.Contains(md, "(#life-todo-planned-todo-check)") || !strings.Contains(md, "(#overview-1)") {
 		t.Fatalf("rendered markdown missing matching anchors:\n%s", md)
 	}
+}
+
+func TestRenderParametrizedCaseNameColumnAndLabels(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mixed named and unnamed cases show Case column and prefer name in details", func(t *testing.T) {
+		t.Parallel()
+		mod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "named",
+			Title:         "Named",
+			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+			Claims: []model.ClaimRecord{
+				{
+					ID:             "NM-1",
+					IDExplicit:     true,
+					IsParametrized: true,
+					Title:          "Named matrix",
+					DeclaredStatus: model.DeclaredImplemented,
+					Status:         model.StatusImplemented,
+					Source:         &model.SourceLocation{Path: "claim_named_test.go"},
+					Cases: []model.CaseRecord{
+						{
+							Name:   "admin-allowed",
+							Params: map[string]any{"role": "admin"},
+							Status: model.StatusImplemented,
+							Steps:  []model.StepRecord{{Status: model.StepPassed, Title: "Admin step"}},
+						},
+						{
+							Params: map[string]any{"role": "guest"},
+							Status: model.StatusImplemented,
+							Steps:  []model.StepRecord{{Status: model.StepPassed, Title: "Guest step"}},
+						},
+					},
+				},
+			},
+		}
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		for _, want := range []string{
+			"| Case          | role    | Status",
+			"| admin-allowed | `admin` | [implemented] |",
+			"|               | `guest` | [implemented] |",
+			"Case `admin-allowed`:",
+			"Case `role=guest`:",
+		} {
+			if !strings.Contains(md, want) {
+				t.Errorf("missing %q in markdown:\n%s", want, md)
+			}
+		}
+	})
+
+	t.Run("single named case without params renders Case table", func(t *testing.T) {
+		t.Parallel()
+		mod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "single",
+			Title:         "Single",
+			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+			Claims: []model.ClaimRecord{
+				{
+					ID:             "SN-1",
+					IDExplicit:     true,
+					Title:          "Single named case",
+					DeclaredStatus: model.DeclaredImplemented,
+					Status:         model.StatusImplemented,
+					Source:         &model.SourceLocation{Path: "claim_single_test.go"},
+					Cases: []model.CaseRecord{
+						{Name: "smoke", Status: model.StatusImplemented},
+					},
+				},
+			},
+		}
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		if !strings.Contains(md, "| Case  | Status") || !strings.Contains(md, "| smoke | [implemented] |") {
+			t.Fatalf("expected Case table for single named case:\n%s", md)
+		}
+	})
+
+	t.Run("unnamed cases omit Case column", func(t *testing.T) {
+		t.Parallel()
+		mod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "anon",
+			Title:         "Anon",
+			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+			Claims: []model.ClaimRecord{
+				{
+					ID:             "AN-1",
+					IDExplicit:     true,
+					IsParametrized: true,
+					Title:          "Anon matrix",
+					DeclaredStatus: model.DeclaredImplemented,
+					Status:         model.StatusImplemented,
+					Source:         &model.SourceLocation{Path: "claim_anon_test.go"},
+					Cases: []model.CaseRecord{
+						{Params: map[string]any{"x": 1}, Status: model.StatusImplemented},
+					},
+				},
+			},
+		}
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		if strings.Contains(md, "| Case") {
+			t.Fatalf("expected Case column to be omitted for unnamed cases:\n%s", md)
+		}
+	})
+}
+
+func TestRenderOverviewColumnsAndCompactFooter(t *testing.T) {
+	t.Parallel()
+
+	secA := "Alpha"
+	secB := "Beta"
+
+	t.Run("single section hides Section column and footer omits missing Source and Tags", func(t *testing.T) {
+		t.Parallel()
+		mod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "one",
+			Title:         "One",
+			Counts:        model.StatusCounts{Total: 2, Implemented: 2},
+			Claims: []model.ClaimRecord{
+				{ID: "O-1", IDExplicit: true, Section: &secA, Title: "First", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+				{ID: "O-2", IDExplicit: true, Title: "Second", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+			},
+		}
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		_, overview, _ := strings.Cut(md, "## Overview\n\n")
+		header, _, _ := strings.Cut(overview, "\n")
+		if strings.Contains(header, "Section") {
+			t.Fatalf("expected Section column hidden when < 2 distinct sections, got %q", header)
+		}
+		if !strings.Contains(md, "\nStatus: [implemented]\n") || strings.Contains(md, "Source:") || strings.Contains(md, "Tags:") {
+			t.Fatalf("expected bare Status footer without Source/Tags:\n%s", md)
+		}
+	})
+
+	t.Run("two distinct sections show Section column and mixed IDs preserve anchors", func(t *testing.T) {
+		t.Parallel()
+		mod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "two",
+			Title:         "Two",
+			Counts:        model.StatusCounts{Total: 2, Implemented: 2},
+			Claims: []model.ClaimRecord{
+				{ID: "T-1", IDExplicit: true, Section: &secA, Title: "Explicit", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Source: &model.SourceLocation{Path: "claim_two_test.go"}, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+				{ID: "TWO-DER", IDExplicit: false, Section: &secB, Title: "Derived", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Source: &model.SourceLocation{Path: "claim_two_test.go"}, Tags: []string{"t"}, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+			},
+		}
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		for _, want := range []string{
+			"| Status        | Section | ID",
+			"| [implemented] | Alpha   | [T-1](#t-1-explicit) | Explicit            |",
+			"| [implemented] | Beta    |                      | [Derived](#derived) |",
+			"Status: [implemented] | Source: [`claim_two_test.go`](../claim_two_test.go) | Tags: `t`",
+		} {
+			if !strings.Contains(md, want) {
+				t.Errorf("missing %q in markdown:\n%s", want, md)
+			}
+		}
+	})
+
+	t.Run("all derived IDs omit ID column", func(t *testing.T) {
+		t.Parallel()
+		mod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "der",
+			Title:         "Der",
+			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+			Claims: []model.ClaimRecord{
+				{ID: "DER-1", IDExplicit: false, Title: "Derived only", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Source: &model.SourceLocation{Path: "claim_der_test.go"}, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+			},
+		}
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		_, overview, _ := strings.Cut(md, "## Overview\n\n")
+		header, _, _ := strings.Cut(overview, "\n")
+		if strings.Contains(header, "| ID") {
+			t.Fatalf("expected ID column omitted when no explicit IDs, got %q", header)
+		}
+		if !strings.Contains(overview, "[Derived only](#derived-only)") {
+			t.Fatalf("expected Title link in derived-only overview:\n%s", overview)
+		}
+	})
 }

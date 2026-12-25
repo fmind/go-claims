@@ -29,6 +29,7 @@ type C struct {
 	baseStatus     model.DeclaredStatus
 	reason         string
 	tags           []string
+	caseName       string
 	isCase         bool
 	hasCases       atomic.Bool
 	todoMu         sync.Mutex
@@ -266,8 +267,8 @@ func (c *C) Output() io.Writer {
 }
 
 // Step records a named, optionally nested execution step inside the active claim.
-// In parameterized claims using [C.Case], call Step on the sub-case handle so it
-// is recorded on that case's event.
+// In parameterized claims using [C.Case], call Step on the sub-case handle;
+// calling Step on the parent handle before or after [C.Case] fails the test.
 func (c *C) Step(title string, fn func()) {
 	c.Helper()
 	if fn == nil {
@@ -338,8 +339,8 @@ func (c *C) Step(title string, fn func()) {
 }
 
 // Note records a deterministic plain-text note on the active claim.
-// In parameterized claims using [C.Case], call Note on the sub-case handle so it
-// is recorded on that case's event.
+// In parameterized claims using [C.Case], call Note on the sub-case handle;
+// calling Note on the parent handle before or after [C.Case] fails the test.
 func (c *C) Note(text string) {
 	c.Helper()
 	if !c.isCase && c.hasCases.Load() {
@@ -352,8 +353,9 @@ func (c *C) Note(text string) {
 
 // Record records a deterministic key-value fact on the active claim.
 // Sensitive keys and MaskedValue inputs are redacted automatically.
-// In parameterized claims using [C.Case], call Record on the sub-case handle so
-// facts are emitted; secrets harvested on the parent still propagate into sub-cases.
+// In parameterized claims using [C.Case], call Record on the sub-case handle;
+// calling Record on the parent handle before or after [C.Case] fails the test.
+// Use [C.Redact] to register shared secrets on the parent handle before [C.Case].
 func (c *C) Record(key string, value any) {
 	c.Helper()
 	if !c.isCase && c.hasCases.Load() {
@@ -366,10 +368,28 @@ func (c *C) Record(key string, value any) {
 	}
 }
 
+// Redact registers sensitive values for scrubbing across logs, output streams,
+// notes, steps, records, reasons, and subsequent sub-cases without emitting a
+// record entry.
+//
+// Each argument is traversed up to depth 6, 256 nodes, 64 KiB of text or bytes,
+// and 64 lines. Exceeding any bound fails the test loudly so secrets are never
+// dropped silently; pass individual secret values instead. Register secrets that
+// appear in [Case.Name] (or unmasked [Case.Params] and [Case.Tags]) on the
+// parent handle before calling [C.Case] so go test subtest names stay scrubbed.
+func (c *C) Redact(values ...any) {
+	c.Helper()
+	if c.col.redact(values...) {
+		c.fatalMisuse("claims.Redact: value exceeded secret-harvesting depth, node, byte, or line limit; pass individual secret values instead")
+	}
+}
+
 // Case executes a parameterized sub-case under the active claim test.
 // Each sub-case emits its own claim event, so record steps, notes, and facts on
-// the sub-case handle (`sub`); parent steps, notes, and records are not emitted
-// on success (harvested parent secrets and TempDir paths still propagate to sub-cases).
+// the sub-case handle (`sub`). Calling [C.Step], [C.Note], or [C.Record] on the
+// parent handle before or after Case fails the test; use [C.Redact] before Case
+// for shared secrets (including any secret appearing in Case.Name) and
+// [C.TempDir] or [C.ArtifactDir] for shared temp paths.
 func (c *C) Case(cs Case, fn func(sub *C)) {
 	c.Helper()
 	if c.todoMode() {
@@ -378,6 +398,10 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 	}
 	if c.isCase {
 		c.Fatal("claims.Case: nested cases are not supported")
+	}
+	if c.col.hasEvidence() {
+		harvestCaseParamSecrets(c, cs.Params)
+		c.Fatal("claims.Case: cannot call Case after parent Step, Note, or Record; record evidence on sub-cases or use c.Redact for shared secrets")
 	}
 
 	caseStatus := c.declaredStatus
@@ -430,6 +454,7 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 			baseStatus:     c.baseStatus,
 			reason:         reason,
 			tags:           tags,
+			caseName:       cs.Name,
 			isCase:         true,
 		}
 		runClaimBody(subT, sub, true, fn)

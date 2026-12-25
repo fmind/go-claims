@@ -165,24 +165,19 @@ func formatReasonLine(status model.ClaimStatus, reason string) string {
 	return label + ": " + EscapeMDInline(reason)
 }
 
-func renderMetadataBlock(cl model.ClaimRecord, rootPath, claimsDir string) []string {
-	var items []string
+func renderClaimFooter(cl model.ClaimRecord, rootPath, claimsDir string) string {
+	parts := []string{"Status: " + formatStatus(cl.Status)}
 	if src := formatSourceMarkdownLink(cl.Source, rootPath, claimsDir, false); src != "" {
-		items = append(items, "- Source: "+src)
+		parts = append(parts, "Source: "+src)
 	}
 	if len(cl.Tags) > 0 {
 		spans := make([]string, len(cl.Tags))
 		for i, t := range cl.Tags {
 			spans[i] = FormatCodeSpan(t, false)
 		}
-		items = append(items, "- Tags: "+strings.Join(spans, " "))
+		parts = append(parts, "Tags: "+strings.Join(spans, " "))
 	}
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]string, 0, 2+len(items))
-	out = append(out, "Metadata:", "")
-	return append(out, items...)
+	return strings.Join(parts, " | ")
 }
 
 func renderSingleCase(cs model.CaseRecord) []string {
@@ -239,6 +234,9 @@ func renderParametrizedCaseDetails(cases []model.CaseRecord, omitted int) []stri
 }
 
 func formatCaseLabel(cs model.CaseRecord) string {
+	if cs.Name != "" {
+		return cs.Name
+	}
 	if len(cs.Params) == 0 {
 		return string(cs.Status)
 	}
@@ -262,10 +260,12 @@ func appendCaseBlocks(lines, steps, recs []string) []string {
 	return lines
 }
 
-func renderParametrizedCases(cases []model.CaseRecord, omitted int) []string {
+func collectParamCaseMeta(cases []model.CaseRecord) (keys []string, hasNames, hasReasons bool) {
 	keySet := make(map[string]struct{})
-	hasReasons := false
 	for _, cs := range cases {
+		if cs.Name != "" {
+			hasNames = true
+		}
 		for k := range cs.Params {
 			keySet[k] = struct{}{}
 		}
@@ -273,8 +273,42 @@ func renderParametrizedCases(cases []model.CaseRecord, omitted int) []string {
 			hasReasons = true
 		}
 	}
-	keys := slices.Sorted(maps.Keys(keySet))
-	headers := make([]string, 0, len(keys)+2)
+	return slices.Sorted(maps.Keys(keySet)), hasNames, hasReasons
+}
+
+func parametrizedCaseRow(cs model.CaseRecord, keys []string, hasNames, hasReasons bool, colCount int) []string {
+	row := make([]string, 0, colCount)
+	if hasNames {
+		nameCell := ""
+		if cs.Name != "" {
+			nameCell = EscapeMDHeading(cs.Name, true)
+		}
+		row = append(row, nameCell)
+	}
+	for _, k := range keys {
+		if v, ok := cs.Params[k]; ok {
+			row = append(row, FormatCodeSpan(sanitize.FormatValueDisplay(v), true))
+		} else {
+			row = append(row, "")
+		}
+	}
+	row = append(row, formatStatus(cs.Status))
+	if hasReasons {
+		details := ""
+		if cs.Reason != nil && *cs.Reason != "" && cs.Status != model.StatusImplemented {
+			details = EscapeMDInline(*cs.Reason)
+		}
+		row = append(row, details)
+	}
+	return row
+}
+
+func renderParametrizedCases(cases []model.CaseRecord, omitted int) []string {
+	keys, hasNames, hasReasons := collectParamCaseMeta(cases)
+	headers := make([]string, 0, len(keys)+3)
+	if hasNames {
+		headers = append(headers, "Case")
+	}
 	for _, k := range keys {
 		headers = append(headers, EscapeMDInline(k))
 	}
@@ -285,23 +319,7 @@ func renderParametrizedCases(cases []model.CaseRecord, omitted int) []string {
 
 	rows := make([][]string, len(cases))
 	for i, cs := range cases {
-		row := make([]string, 0, len(headers))
-		for _, k := range keys {
-			if v, ok := cs.Params[k]; ok {
-				row = append(row, FormatCodeSpan(sanitize.FormatValueDisplay(v), true))
-			} else {
-				row = append(row, "")
-			}
-		}
-		row = append(row, formatStatus(cs.Status))
-		if hasReasons {
-			details := ""
-			if cs.Reason != nil && *cs.Reason != "" && cs.Status != model.StatusImplemented {
-				details = EscapeMDInline(*cs.Reason)
-			}
-			row = append(row, details)
-		}
-		rows[i] = row
+		rows[i] = parametrizedCaseRow(cs, keys, hasNames, hasReasons, len(headers))
 	}
 	lines := []string{""}
 	lines = append(lines, renderTable(headers, rows, nil)...)
@@ -312,35 +330,59 @@ func renderParametrizedCases(cases []model.CaseRecord, omitted int) []string {
 	return lines
 }
 
-func renderOverviewTable(claims []model.ClaimRecord, anchors map[string]string, rootPath, claimsDir string) []string {
-	hasSections := false
-	for _, cl := range claims {
+func linkIfAnchor(label, anchor string) string {
+	if anchor == "" {
+		return label
+	}
+	return "[" + label + "](#" + anchor + ")"
+}
+
+func overviewRow(cl model.ClaimRecord, anchor, srcCell string, hasSections, hasExplicitID bool) []string {
+	row := make([]string, 0, 5)
+	row = append(row, formatStatus(cl.Status))
+	if hasSections {
+		secCell := ""
 		if cl.Section != nil {
-			hasSections = true
-			break
+			secCell = EscapeMDHeading(*cl.Section, true)
+		}
+		row = append(row, secCell)
+	}
+	titleText := EscapeMDHeading(cl.Title, true)
+	if !hasExplicitID {
+		return append(row, linkIfAnchor(titleText, anchor), srcCell)
+	}
+	if cl.IDExplicit {
+		return append(row, linkIfAnchor(EscapeMDHeading(cl.ID, true), anchor), titleText, srcCell)
+	}
+	return append(row, "", linkIfAnchor(titleText, anchor), srcCell)
+}
+
+func renderOverviewTable(claims []model.ClaimRecord, anchors map[string]string, rootPath, claimsDir string) []string {
+	sectionSet := make(map[string]struct{})
+	hasExplicitID := false
+	for _, cl := range claims {
+		if cl.Section != nil && *cl.Section != "" {
+			sectionSet[*cl.Section] = struct{}{}
+		}
+		if cl.IDExplicit {
+			hasExplicitID = true
 		}
 	}
-	headers := []string{"Status", "Claim", "Source"}
+	hasSections := len(sectionSet) >= 2
+	headers := make([]string, 0, 5)
+	headers = append(headers, "Status")
 	if hasSections {
-		headers = []string{"Status", "Section", "Claim", "Source"}
+		headers = append(headers, "Section")
 	}
+	if hasExplicitID {
+		headers = append(headers, "ID")
+	}
+	headers = append(headers, "Title", "Source")
+
 	rows := make([][]string, len(claims))
 	for i, cl := range claims {
-		label := formatClaimHeadingLabel(cl.IDExplicit, cl.ID, cl.Title, true)
-		claimCell := label
-		if anchor := anchors[cl.ID]; anchor != "" {
-			claimCell = "[" + label + "](#" + anchor + ")"
-		}
 		srcCell := formatSourceMarkdownLink(cl.Source, rootPath, claimsDir, true)
-		if hasSections {
-			secCell := ""
-			if cl.Section != nil {
-				secCell = EscapeMDHeading(*cl.Section, true)
-			}
-			rows[i] = []string{formatStatus(cl.Status), secCell, claimCell, srcCell}
-		} else {
-			rows[i] = []string{formatStatus(cl.Status), claimCell, srcCell}
-		}
+		rows[i] = overviewRow(cl, anchors[cl.ID], srcCell, hasSections, hasExplicitID)
 	}
 	table := renderTable(headers, rows, nil)
 	out := make([]string, 0, 2+len(table))
@@ -350,22 +392,18 @@ func renderOverviewTable(claims []model.ClaimRecord, anchors map[string]string, 
 
 func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string) []string {
 	heading := headingLevel + " " + formatClaimHeadingLabel(cl.IDExplicit, cl.ID, cl.Title, false)
-	lines := []string{"", heading, "", "Status: " + formatStatus(cl.Status)}
+	lines := []string{"", heading}
 	if cl.Summary != "" {
 		if mdSummary := SanitizeMarkdownBody(cl.Summary); mdSummary != "" {
 			lines = append(lines, "", mdSummary)
 		}
 	}
-	if cl.IsParametrized || len(cl.Cases) > 1 || (len(cl.Cases) == 1 && len(cl.Cases[0].Params) > 0) {
+	if cl.IsParametrized || len(cl.Cases) > 1 || (len(cl.Cases) == 1 && (len(cl.Cases[0].Params) > 0 || cl.Cases[0].Name != "")) {
 		lines = append(lines, renderParametrizedCases(cl.Cases, cl.OmittedCases)...)
 	} else if len(cl.Cases) == 1 {
 		lines = append(lines, renderSingleCase(cl.Cases[0])...)
 	}
-	if meta := renderMetadataBlock(cl, rootPath, claimsDir); len(meta) > 0 {
-		lines = append(lines, "")
-		lines = append(lines, meta...)
-	}
-	return lines
+	return append(lines, "", renderClaimFooter(cl, rootPath, claimsDir))
 }
 
 // RenderModuleMarkdown renders deterministic GFM for a single module report.

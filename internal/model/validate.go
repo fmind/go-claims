@@ -165,6 +165,7 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 
 	return WireEvent{
 		BaseDeclaredStatus: ev.BaseDeclaredStatus,
+		CaseName:           sanitize.SanitizeSingleLine(ev.CaseName, scrubber, sanitize.MaxStringLen, nil),
 		ClaimID:            ev.ClaimID,
 		DeclaredStatus:     ev.DeclaredStatus,
 		IDExplicit:         ev.IDExplicit,

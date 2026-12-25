@@ -268,7 +268,7 @@ func scanOneFullRunFlag(args []string, i int) (int, []string, error) {
 	rawName, val, hasEq := strings.Cut(trimmed, "=")
 	name := strings.TrimPrefix(rawName, "test.")
 	if _, bad := narrowingFlags[name]; bad {
-		return i, nil, fmt.Errorf("narrowing flag -%s is not allowed for full claim runs (use preview for filtered runs)", rawName)
+		return i, nil, fmt.Errorf("narrowing flag -%s is not allowed for full claim runs", rawName)
 	}
 	if name == "count" || name == "cpu" {
 		nextIdx, err := validateScalarTestFlag(name, rawName, val, hasEq, args, i)

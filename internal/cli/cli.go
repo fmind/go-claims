@@ -470,13 +470,22 @@ func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err er
 			env.ErrorCode = "conflict"
 			env.Diffs = res.Diffs
 			env.Hint = "Run go-claims generate to update committed claims."
+		case errors.Is(err, claims.ErrDraftRequired):
+			env.Hint = "Pass -draft to allow empty, todo-only, or skipped-only suites."
 		case errors.Is(err, context.DeadlineExceeded):
 			env.ErrorCode = "timeout"
 		}
 		writeJSONError(stderr, env)
 		return exitFail
 	}
-	_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
+	switch {
+	case errors.Is(err, claims.ErrDrift):
+		_, _ = fmt.Fprintf(stderr, "go-claims: %v; regenerate with go-claims generate\n", err)
+	case errors.Is(err, claims.ErrDraftRequired):
+		_, _ = fmt.Fprintf(stderr, "go-claims: %v (pass -draft for empty, todo-only, or skipped-only suites)\n", err)
+	default:
+		_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
+	}
 	if res.UnifiedDiff != "" {
 		_, _ = fmt.Fprintln(stderr, res.UnifiedDiff)
 	}

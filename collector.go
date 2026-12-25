@@ -51,6 +51,7 @@ type collector struct {
 	stepsTruncated   bool
 	records          []pendingRecord
 	recordsTruncated bool
+	recordedEvidence bool
 	secrets          map[string]struct{}
 	firstErr         string
 	firstSkip        string
@@ -101,7 +102,29 @@ func (col *collector) harvestEntry(key string, value any) {
 	sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
 }
 
+func (col *collector) redact(values ...any) bool {
+	if len(values) == 0 {
+		return false
+	}
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	truncated := false
+	for _, v := range values {
+		if sanitize.RecordSecret(v, col.secrets, unwrapMaskedValue) {
+			truncated = true
+		}
+	}
+	return truncated
+}
+
+func (col *collector) hasEvidence() bool {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	return col.recordedEvidence
+}
+
 func (col *collector) prepareStepTitleLocked(title string) string {
+	col.recordedEvidence = true
 	sanitize.HarvestSecrets(title, col.secrets, "", unwrapMaskedValue)
 	scrubbed := sanitize.ScrubTextMultiline(sanitize.StripUnsafeUnicode(title, false), col.scrubber, col.secrets)
 	return sanitize.ClipUTF8(strings.Join(strings.Fields(scrubbed), " "), sanitize.MaxRawCaptureLen)
@@ -110,6 +133,7 @@ func (col *collector) prepareStepTitleLocked(title string) string {
 func (col *collector) addNote(text string) {
 	col.mu.Lock()
 	defer col.mu.Unlock()
+	col.recordedEvidence = true
 	sanitize.HarvestSecrets(text, col.secrets, "", unwrapMaskedValue)
 	if col.recordsTruncated {
 		return
@@ -130,6 +154,7 @@ func (col *collector) addNote(text string) {
 func (col *collector) addRecord(key string, value any) error {
 	col.mu.Lock()
 	defer col.mu.Unlock()
+	col.recordedEvidence = true
 	if col.recordsTruncated {
 		sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
 		return nil

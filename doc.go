@@ -4,8 +4,9 @@
 //
 // Author behavioral specs in claim_<domain>_test.go using [Test] or
 // [Module.Test], record structured evidence with [C], and scrub sensitive
-// values eagerly via [Mask]. Mark planned specs with [Todo] so they stay green
-// while failing and fail loudly the moment they unexpectedly pass.
+// values eagerly via [Mask] or [C.Redact]. Mark planned specs with [Todo] so
+// they stay green while failing and fail loudly the moment they unexpectedly
+// pass.
 //
 // # Quick Start
 //

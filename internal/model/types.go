@@ -301,6 +301,7 @@ func (r *RecordEntry) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 
 // CaseRecord captures one executed case under a claim.
 type CaseRecord struct {
+	Name    string         `json:"name,omitzero"`
 	Params  map[string]any `json:"params"`
 	Reason  *string        `json:"reason"`
 	Records []RecordEntry  `json:"records"`
@@ -377,6 +378,7 @@ type IndexReport struct {
 // WireEvent is the single-line sanitized payload emitted via testing.TB.Attr.
 type WireEvent struct {
 	BaseDeclaredStatus DeclaredStatus  `json:"base_declared_status"`
+	CaseName           string          `json:"case_name,omitzero"`
 	ClaimID            string          `json:"claim_id"`
 	DeclaredStatus     DeclaredStatus  `json:"declared_status"`
 	IDExplicit         bool            `json:"id_explicit"`

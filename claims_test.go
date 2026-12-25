@@ -125,7 +125,7 @@ func TestParentSecretInCase(t *testing.T) {
 		ID:     "PAR-SEC",
 		Title:  "Parent secret propagates into sub-cases",
 	}, func(c *claims.C) {
-		c.Record("parent_key", claims.Mask(parentSec))
+		c.Redact(claims.Mask(parentSec))
 		c.Case(claims.Case{
 			Params: claims.Params{"echo": "val-" + parentSec},
 			Tags:   []string{strings.Repeat("q", 40) + parentSec},
@@ -938,5 +938,90 @@ func TestBigAnonymousCase(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "item-29 ") || !strings.Contains(string(data), "BIGC-1") {
 		t.Fatalf("bigcase.json missing round-tripped content:\n%s", data)
+	}
+}
+
+func TestCaseNamePreservedScrubbedAndOmittedWhenAnonymous(t *testing.T) {
+	t.Parallel()
+
+	sec := "synth-casename-late-secret-6612"
+	repo := writeTempModule(t, map[string]string{
+		"claim_casename_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "casename", Title: "CaseName", Description: "Case name preservation."}
+
+func TestCaseNames(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "CN-1",
+		Title:  "Named cases keep scrubbed names and anonymous cases omit name",
+	}, func(c *claims.C) {
+		c.Redact(claims.Mask("` + sec + `"))
+		c.Case(claims.Case{
+			Name:   "named-" + "` + sec + `",
+			Params: claims.Params{"kind": "named"},
+		}, func(sub *claims.C) {
+			sub.Note("checked")
+		})
+		c.Case(claims.Case{
+			Params: claims.Params{"kind": "anon"},
+		}, func(sub *claims.C) {
+			sub.Note("checked")
+		})
+	})
+}
+`,
+	})
+	rawStream, testCode := runGoTestCmd(t, repo, "-json", "./...")
+	if testCode != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", testCode, rawStream)
+	}
+	if strings.Contains(rawStream, sec) {
+		t.Fatalf("go test -json leaked secret %q in subtest name:\n%s", sec, rawStream)
+	}
+	if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	rawJSON, err := os.ReadFile(filepath.Join(repo, "claims", "json", "casename.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(rawJSON)
+	if strings.Contains(js, sec) {
+		t.Fatalf("casename.json leaked secret %q:\n%s", sec, js)
+	}
+	if !strings.Contains(js, `"name": "named-***"`) {
+		t.Fatalf("casename.json missing scrubbed case name:\n%s", js)
+	}
+	var report struct {
+		Claims []struct {
+			Cases []map[string]any `json:"cases"`
+		} `json:"claims"`
+	}
+	if err := json.Unmarshal(rawJSON, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Claims) != 1 || len(report.Claims[0].Cases) != 2 {
+		t.Fatalf("unexpected cases: %s", js)
+	}
+	if _, hasName := report.Claims[0].Cases[0]["name"]; hasName {
+		t.Fatalf("anonymous case emitted name property: %#v", report.Claims[0].Cases[0])
+	}
+	if got := report.Claims[0].Cases[1]["name"]; got != "named-***" {
+		t.Fatalf("named case name = %#v, want %q", got, "named-***")
+	}
+
+	rawMD, err := os.ReadFile(filepath.Join(repo, "claims", "casename.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := string(rawMD)
+	if strings.Contains(md, sec) || !strings.Contains(md, "| Case") || !strings.Contains(md, "named-***") {
+		t.Fatalf("unexpected casename.md:\n%s", md)
 	}
 }
