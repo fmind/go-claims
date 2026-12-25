@@ -3,7 +3,9 @@
   // Docs: https://dprint.dev/config/
   "lineWidth": 120,
   "excludes": [
-    "claims/"
+    "claims/json/",
+    "claims/*.md",
+    "!claims/CONTEXT.md"
   ],
   "markdown": {
     "textWrap": "never"

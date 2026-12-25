@@ -144,6 +144,30 @@ func HasContextFile(repoRoot, claimsRelDir string) bool {
 	return info.Mode().IsRegular()
 }
 
+func openClaimsRoot(repoRootHandle *os.Root, relDir string) (*os.Root, error) {
+	info, err := repoRootHandle.Lstat(relDir)
+	if err != nil {
+		return nil, fmt.Errorf("lstat claims dir %q: %w", relDir, err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("claims directory %q must be a regular directory", relDir)
+	}
+	claimsRoot, err := repoRootHandle.OpenRoot(relDir)
+	if err != nil {
+		return nil, fmt.Errorf("open claims dir %q: %w", relDir, err)
+	}
+	postInfo, err := claimsRoot.Stat(".")
+	if err != nil {
+		_ = claimsRoot.Close()
+		return nil, fmt.Errorf("stat opened claims dir %q: %w", relDir, err)
+	}
+	if !postInfo.IsDir() || !os.SameFile(info, postInfo) {
+		_ = claimsRoot.Close()
+		return nil, fmt.Errorf("refusing claims dir %q changed during open", relDir)
+	}
+	return claimsRoot, nil
+}
+
 func openJSONRoot(claimsRoot *os.Root) (*os.Root, bool, error) {
 	info, err := claimsRoot.Lstat(JSONSubdir)
 	if errors.Is(err, fs.ErrNotExist) {

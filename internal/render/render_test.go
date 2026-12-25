@@ -97,6 +97,36 @@ func TestSanitizeMarkdownBodyNeutralizesContainerHeadingsAndFences(t *testing.T)
 			in:   "- ~~~",
 			want: "- \\~\\~\\~",
 		},
+		{
+			name: "ordered list 4-space continuation heading",
+			in:   "1. item\n\n    # Fake Heading",
+			want: "1. item\n\n    \\# Fake Heading",
+		},
+		{
+			name: "ordered list 4-space continuation tilde fence",
+			in:   "1. item\n\n    ~~~",
+			want: "1. item\n\n    \\~\\~\\~",
+		},
+		{
+			name: "unordered list continuation setext underline",
+			in:   "- item\n\n    ---",
+			want: "- item\n\n    \\---",
+		},
+		{
+			name: "blockquote nested list continuation heading",
+			in:   "> - item\n>\n>     # Fake Heading",
+			want: "> - item\n>\n>     \\# Fake Heading",
+		},
+		{
+			name: "blockquote nested ordered list continuation tilde fence",
+			in:   "> 1. item\n>\n>     ~~~",
+			want: "> 1. item\n>\n>     \\~\\~\\~",
+		},
+		{
+			name: "standalone 4-space indented code block stays untouched",
+			in:   "    - flag\n    # comment",
+			want: "    - flag\n    # comment",
+		},
 	}
 
 	for _, tc := range cases {
@@ -375,7 +405,7 @@ func FuzzSanitizeMarkdownBody(f *testing.F) {
 					inFence = opener
 					continue
 				}
-				for _, seg := range model.SplitInlineCodeSpans(line) {
+				for _, seg := range render.SplitInlineCodeSpans(line) {
 					if !seg.IsCode && strings.Contains(strings.ToLower(seg.Text), "<script") {
 						t.Fatalf("unescaped <script outside code in %q (line %q)", out, line)
 					}
@@ -814,4 +844,48 @@ func TestEscapeMDInlineAndItemText(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestComputeModuleClaimAnchorsMatchesRenderedHeading(t *testing.T) {
+	t.Parallel()
+
+	sec := "Core"
+	mod := model.ModuleReport{
+		SchemaVersion: model.SchemaVersion,
+		Slug:          "life",
+		Title:         "Life",
+		Counts:        model.StatusCounts{Total: 2, Todo: 1, Implemented: 1},
+		Claims: []model.ClaimRecord{
+			{
+				ID:             "LIFE-TODO",
+				IDExplicit:     true,
+				Title:          "Planned `todo` check",
+				DeclaredStatus: model.DeclaredTodo,
+				Status:         model.StatusTodo,
+				Source:         &model.SourceLocation{Path: "claim_life_test.go"},
+				Cases:          []model.CaseRecord{{Status: model.StatusTodo}},
+			},
+			{
+				ID:             "LIFE-DUP",
+				IDExplicit:     false,
+				Section:        &sec,
+				Title:          "Overview",
+				DeclaredStatus: model.DeclaredImplemented,
+				Status:         model.StatusImplemented,
+				Source:         &model.SourceLocation{Path: "claim_life_test.go"},
+				Cases:          []model.CaseRecord{{Status: model.StatusImplemented}},
+			},
+		},
+	}
+	anchors := render.ComputeModuleClaimAnchors(mod)
+	if got := anchors["LIFE-TODO"]; got != "life-todo-planned-todo-check" {
+		t.Errorf("LIFE-TODO anchor = %q, want %q", got, "life-todo-planned-todo-check")
+	}
+	if got := anchors["LIFE-DUP"]; got != "overview-1" {
+		t.Errorf("LIFE-DUP anchor = %q, want %q", got, "overview-1")
+	}
+	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+	if !strings.Contains(md, "(#life-todo-planned-todo-check)") || !strings.Contains(md, "(#overview-1)") {
+		t.Fatalf("rendered markdown missing matching anchors:\n%s", md)
+	}
 }

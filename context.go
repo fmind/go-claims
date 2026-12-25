@@ -2,6 +2,7 @@ package claims
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -15,8 +16,9 @@ import (
 )
 
 const (
-	maxOutputLineBuf = 8192
-	minOutputOverlap = 256
+	maxOutputLineBuf    = 8192
+	maxPendingDSNWindow = maxOutputLineBuf
+	minOutputOverlap    = 256
 )
 
 // C is the testing.TB-compatible handle passed to claim test callbacks.
@@ -34,6 +36,7 @@ type C struct {
 	isCase         bool
 	hasCases       bool
 	todoMu         sync.Mutex
+	todoCtx        context.Context //nolint:containedctx // implements testing.TB.Context() cancellation lifecycle before Todo cleanups drain
 	todoFailed     bool
 	todoSkipped    bool
 	todoMisuse     string
@@ -182,9 +185,32 @@ func (c *C) Cleanup(f func()) {
 	c.TB.Cleanup(f)
 }
 
+// Context returns a context canceled before cleanups run, including in Todo mode.
+func (c *C) Context() context.Context {
+	if c.todoMode() {
+		c.todoMu.Lock()
+		ctx := c.todoCtx
+		c.todoMu.Unlock()
+		if ctx != nil {
+			return ctx
+		}
+	}
+	return c.TB.Context()
+}
+
+// Attr records a scrubbed test attribute while rejecting reserved go-claims keys.
+func (c *C) Attr(key, value string) {
+	c.Helper()
+	if key == model.AttrName || key == model.AttrPartName {
+		c.fatalMisuse("claims.Attr: reserved attribute key " + key)
+		return
+	}
+	c.TB.Attr(c.scrubTestMessage(key), c.scrubTestMessage(value))
+}
+
 // Parallel signals that this claim can run in parallel with other parallel tests.
 func (c *C) Parallel() {
-	if c.todoMode() || c.t == nil {
+	if c.todoMode() {
 		return
 	}
 	c.t.Parallel()
@@ -219,15 +245,69 @@ func (c *C) Output() io.Writer {
 }
 
 type scrubbingWriter struct {
-	mu  sync.Mutex
-	c   *C
-	w   io.Writer
-	buf []byte
+	mu        sync.Mutex
+	c         *C
+	w         io.Writer
+	buf       []byte
+	inLongDSN bool
+}
+
+func isDSNUserinfoTerminator(r rune) bool {
+	switch r {
+	case '@', ' ', '\t', '\r', '\n', '/', '?', '#', '"', '\'', '<', '>', '\\', '`':
+		return true
+	default:
+		return false
+	}
+}
+
+func isASCIISchemeLetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isASCIISchemeChar(b byte) bool {
+	return isASCIISchemeLetter(b) || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
+}
+
+func findPendingDSN(scrubbed string, cut int) (schemeStart, sep int, ok bool) {
+	searchEnd := len(scrubbed)
+	for searchEnd > 0 {
+		idx := strings.LastIndex(scrubbed[:searchEnd], "://")
+		if idx <= 0 {
+			return 0, 0, false
+		}
+		start := idx
+		for start > 0 && isASCIISchemeChar(scrubbed[start-1]) {
+			start--
+		}
+		for start < idx && !isASCIISchemeLetter(scrubbed[start]) {
+			start++
+		}
+		if start == idx || start >= cut {
+			searchEnd = idx
+			continue
+		}
+		if idx+3 < len(scrubbed) && strings.IndexFunc(scrubbed[idx+3:], isDSNUserinfoTerminator) != -1 {
+			searchEnd = idx
+			continue
+		}
+		return start, idx, true
+	}
+	return 0, 0, false
 }
 
 func (s *scrubbingWriter) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	origLen := len(p)
+	if s.inLongDSN {
+		idx := bytes.IndexFunc(p, isDSNUserinfoTerminator)
+		if idx < 0 {
+			return origLen, nil
+		}
+		s.inLongDSN = false
+		p = p[idx:]
+	}
 	s.buf = append(s.buf, p...)
 	if idx := bytes.LastIndexByte(s.buf, '\n'); idx >= 0 {
 		chunk := string(s.buf[:idx+1])
@@ -237,26 +317,41 @@ func (s *scrubbingWriter) Write(p []byte) (int, error) {
 		}
 	}
 	overlap := s.overlapLen()
-	limit := max(maxOutputLineBuf, overlap*2)
-	if len(s.buf) > limit {
-		// Scrub complete matches on the full buffer before splitting so secrets, DSNs,
-		// and paths straddling the cut boundary never leak across adjacent chunks.
-		scrubbed := sanitize.ScrubTextMultilineComplete(string(s.buf), s.c.col.scrubber, s.c.col.snapshotSecrets())
-		if len(scrubbed) <= overlap {
-			s.buf = append(s.buf[:0], scrubbed...)
-			return len(p), nil
-		}
-		cut := len(sanitize.ClipUTF8(scrubbed, len(scrubbed)-overlap))
-		if cut <= 0 {
-			s.buf = append(s.buf[:0], scrubbed...)
-			return len(p), nil
-		}
-		if _, err := io.WriteString(s.w, scrubbed[:cut]); err != nil {
-			return 0, err
-		}
-		s.buf = append(s.buf[:0], scrubbed[cut:]...)
+	if len(s.buf) > max(maxOutputLineBuf, overlap*2) {
+		return s.flushOverflowLocked(origLen, overlap)
 	}
-	return len(p), nil
+	return origLen, nil
+}
+
+func (s *scrubbingWriter) flushOverflowLocked(origLen, overlap int) (int, error) {
+	// Scrub complete matches on the full buffer before splitting so secrets, DSNs,
+	// and paths straddling the cut boundary never leak across adjacent chunks.
+	scrubbed := sanitize.ScrubTextMultilineComplete(string(s.buf), s.c.col.scrubber, s.c.col.snapshotSecrets())
+	if len(scrubbed) <= overlap {
+		s.buf = append(s.buf[:0], scrubbed...)
+		return origLen, nil
+	}
+	cut := len(sanitize.ClipUTF8(scrubbed, len(scrubbed)-overlap))
+	if schemeStart, sep, pending := findPendingDSN(scrubbed, cut); pending {
+		if len(scrubbed)-schemeStart > maxPendingDSNWindow {
+			if _, err := io.WriteString(s.w, scrubbed[:sep+3]+sanitize.RedactedPlaceholder); err != nil {
+				return 0, err
+			}
+			s.buf = s.buf[:0]
+			s.inLongDSN = true
+			return origLen, nil
+		}
+		cut = schemeStart
+	}
+	if cut <= 0 {
+		s.buf = append(s.buf[:0], scrubbed...)
+		return origLen, nil
+	}
+	if _, err := io.WriteString(s.w, scrubbed[:cut]); err != nil {
+		return 0, err
+	}
+	s.buf = append(s.buf[:0], scrubbed[cut:]...)
+	return origLen, nil
 }
 
 func (s *scrubbingWriter) overlapLen() int {
@@ -485,7 +580,7 @@ func harvestCaseParamSecrets(c *C, params Params) {
 	}
 	paramSecrets := make(map[string]struct{})
 	for k, v := range params {
-		sanitize.HarvestSecrets(v, paramSecrets, k, 0, nil)
+		sanitize.HarvestSecrets(v, paramSecrets, k, unwrapMaskedValue)
 	}
 	c.col.addSecrets(paramSecrets)
 }

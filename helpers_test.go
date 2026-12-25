@@ -43,9 +43,8 @@ func TestMain(m *testing.M) {
 	} else {
 		cliBinPath = bin
 	}
-	code := m.Run()
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	defer func() { _ = os.RemoveAll(dir) }()
+	m.Run()
 }
 
 func repoRootDir(tb testing.TB) string {

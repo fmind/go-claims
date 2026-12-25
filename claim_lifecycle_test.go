@@ -1,6 +1,7 @@
 package claims_test
 
 import (
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,12 +78,28 @@ func TestLifeStatesAndCaseOverrides(t *testing.T) {
 			if err != nil {
 				c.Fatal(err)
 			}
-			idxStr := string(indexData)
-			if !strings.Contains(idxStr, `"skipped": 1`) || !strings.Contains(idxStr, `"todo": 1`) {
-				c.Fatalf("unexpected index counts:\n%s", idxStr)
+			var idx struct {
+				Counts struct {
+					Total       int `json:"total"`
+					Implemented int `json:"implemented"`
+					Todo        int `json:"todo"`
+					Skipped     int `json:"skipped"`
+					Broken      int `json:"broken"`
+				} `json:"counts"`
+				OpenItems []struct {
+					ID     string  `json:"id"`
+					Status string  `json:"status"`
+					Reason *string `json:"reason"`
+				} `json:"open_items"`
 			}
-			if !strings.Contains(idxStr, `"id": "ST-MODE"`) || !strings.Contains(idxStr, `"delegation pending"`) {
-				c.Fatalf("expected ST-MODE open item in index:\n%s", idxStr)
+			if err := json.Unmarshal(indexData, &idx); err != nil {
+				c.Fatalf("decode index.json: %v\n%s", err, indexData)
+			}
+			if idx.Counts.Total != 3 || idx.Counts.Implemented != 1 || idx.Counts.Todo != 1 || idx.Counts.Skipped != 1 || idx.Counts.Broken != 0 {
+				c.Fatalf("unexpected index counts: %+v", idx.Counts)
+			}
+			if len(idx.OpenItems) != 1 || idx.OpenItems[0].ID != "ST-MODE" || idx.OpenItems[0].Status != "todo" || idx.OpenItems[0].Reason == nil || *idx.OpenItems[0].Reason != "delegation pending" {
+				c.Fatalf("unexpected open_items: %+v", idx.OpenItems)
 			}
 			c.Record("verified_states", []string{"skipped", "todo", "implemented"})
 		})
@@ -138,8 +155,36 @@ func TestLifeParallelRaceFree(t *testing.T) {
 			if err != nil {
 				c.Fatal(err)
 			}
-			if !strings.Contains(string(data), `"owner"`) || !strings.Contains(string(data), `"one"`) || !strings.Contains(string(data), `"two"`) {
-				c.Fatalf("parallel claim records missing:\n%s", data)
+			var mod struct {
+				Claims []struct {
+					ID    string `json:"id"`
+					Cases []struct {
+						Records []struct {
+							Key   string `json:"key"`
+							Value string `json:"value"`
+						} `json:"records"`
+					} `json:"cases"`
+				} `json:"claims"`
+			}
+			if err := json.Unmarshal(data, &mod); err != nil {
+				c.Fatalf("decode par.json: %v\n%s", err, data)
+			}
+			owners := make(map[string]string, len(mod.Claims))
+			for _, cl := range mod.Claims {
+				if len(cl.Cases) != 1 || len(cl.Cases[0].Records) != 1 || cl.Cases[0].Records[0].Key != "owner" {
+					c.Fatalf("unexpected records for %s: %+v", cl.ID, cl.Cases)
+				}
+				owners[cl.ID] = cl.Cases[0].Records[0].Value
+			}
+			if len(owners) != 2 {
+				c.Fatalf("expected 2 parallel claims, got %+v", owners)
+			}
+			seen := make(map[string]bool, 2)
+			for _, v := range owners {
+				seen[v] = true
+			}
+			if !seen["one"] || !seen["two"] {
+				c.Fatalf("expected distinct owners one and two, got %+v", owners)
 			}
 			c.Record("race_detector", true)
 		})

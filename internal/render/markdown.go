@@ -326,11 +326,7 @@ func renderOverviewTable(claims []model.ClaimRecord, anchors map[string]string, 
 	}
 	rows := make([][]string, len(claims))
 	for i, cl := range claims {
-		titleCell := EscapeMDHeading(cl.Title, true)
-		label := titleCell
-		if cl.IDExplicit {
-			label = EscapeMDHeading(cl.ID, true) + ": " + titleCell
-		}
+		label := formatClaimHeadingLabel(cl.IDExplicit, cl.ID, cl.Title, true)
 		claimCell := label
 		if anchor := anchors[cl.ID]; anchor != "" {
 			claimCell = "[" + label + "](#" + anchor + ")"
@@ -353,11 +349,7 @@ func renderOverviewTable(claims []model.ClaimRecord, anchors map[string]string, 
 }
 
 func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string) []string {
-	titleText := EscapeMDHeading(cl.Title, false)
-	heading := headingLevel + " " + titleText
-	if cl.IDExplicit {
-		heading = headingLevel + " " + EscapeMDHeading(cl.ID, false) + ": " + titleText
-	}
+	heading := headingLevel + " " + formatClaimHeadingLabel(cl.IDExplicit, cl.ID, cl.Title, false)
 	lines := []string{"", heading, "", "Status: " + formatStatus(cl.Status)}
 	if cl.Summary != "" {
 		if mdSummary := SanitizeMarkdownBody(cl.Summary); mdSummary != "" {
@@ -391,7 +383,7 @@ func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string)
 	lines = append(lines, "")
 	lines = append(lines, renderCountsTable(report.Counts)...)
 
-	anchors := model.ComputeModuleClaimAnchors(report)
+	anchors := ComputeModuleClaimAnchors(report)
 	if len(report.Claims) > 0 {
 		lines = append(lines, "")
 		lines = append(lines, renderOverviewTable(report.Claims, anchors, rootPath, claimsDir)...)
@@ -476,11 +468,7 @@ func renderIndexOpenItemsTable(items []model.OpenItem) []string {
 	for i, item := range items {
 		modFile := EncodeMDLinkPath(item.ModuleSlug + ".md")
 		modLink := "[" + EscapeMDHeading(item.ModuleTitle, true) + "](" + modFile + ")"
-		titleCell := EscapeMDHeading(item.Title, true)
-		label := titleCell
-		if item.IDExplicit {
-			label = EscapeMDHeading(item.ID, true) + ": " + titleCell
-		}
+		label := formatClaimHeadingLabel(item.IDExplicit, item.ID, item.Title, true)
 		target := modFile
 		if item.Anchor != "" {
 			target = modFile + "#" + item.Anchor

@@ -17,6 +17,8 @@ const (
 	// MaxCasesPerClaim bounds how many cases appear in a single claim report.
 	MaxCasesPerClaim = 100
 
+	maxDecodeJSONDepth = 64
+
 	// AttrName is the testing.TB.Attr key carrying a claim event payload.
 	AttrName = "claims.event"
 
@@ -162,7 +164,7 @@ func ExactNumberUnmarshalers() *json.Unmarshalers {
 }
 
 var exactNumberUnmarshalers = json.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *any) error {
-	val, err := decodeExactJSONValue(dec)
+	val, err := decodeExactJSONValue(dec, 0)
 	if err != nil {
 		return err
 	}
@@ -170,7 +172,10 @@ var exactNumberUnmarshalers = json.UnmarshalFromFunc(func(dec *jsontext.Decoder,
 	return nil
 })
 
-func decodeExactJSONValue(dec *jsontext.Decoder) (any, error) {
+func decodeExactJSONValue(dec *jsontext.Decoder, depth int) (any, error) {
+	if depth > maxDecodeJSONDepth {
+		return nil, fmt.Errorf("JSON nesting depth exceeds %d", maxDecodeJSONDepth)
+	}
 	switch dec.PeekKind() {
 	case 'n':
 		_, err := dec.ReadToken()
@@ -190,9 +195,9 @@ func decodeExactJSONValue(dec *jsontext.Decoder) (any, error) {
 	case '0':
 		return decodeExactJSONNumber(dec)
 	case '[':
-		return decodeExactJSONArray(dec)
+		return decodeExactJSONArray(dec, depth+1)
 	case '{':
-		return decodeExactJSONObject(dec)
+		return decodeExactJSONObject(dec, depth+1)
 	default:
 		tok, err := dec.ReadToken()
 		if err != nil {
@@ -219,13 +224,13 @@ func decodeExactJSONNumber(dec *jsontext.Decoder) (any, error) {
 	return tok.Float()
 }
 
-func decodeExactJSONArray(dec *jsontext.Decoder) ([]any, error) {
+func decodeExactJSONArray(dec *jsontext.Decoder, depth int) ([]any, error) {
 	if _, err := dec.ReadToken(); err != nil {
 		return nil, err
 	}
 	out := []any{}
 	for dec.PeekKind() != ']' {
-		elem, err := decodeExactJSONValue(dec)
+		elem, err := decodeExactJSONValue(dec, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -237,7 +242,7 @@ func decodeExactJSONArray(dec *jsontext.Decoder) ([]any, error) {
 	return out, nil
 }
 
-func decodeExactJSONObject(dec *jsontext.Decoder) (map[string]any, error) {
+func decodeExactJSONObject(dec *jsontext.Decoder, depth int) (map[string]any, error) {
 	if _, err := dec.ReadToken(); err != nil {
 		return nil, err
 	}
@@ -251,7 +256,7 @@ func decodeExactJSONObject(dec *jsontext.Decoder) (map[string]any, error) {
 		if _, dup := out[key]; dup {
 			return nil, fmt.Errorf("duplicate object member name %q", key)
 		}
-		val, err := decodeExactJSONValue(dec)
+		val, err := decodeExactJSONValue(dec, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -273,7 +278,13 @@ func (r *RecordEntry) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if err := json.UnmarshalDecode(dec, &raw, json.RejectUnknownMembers(true), json.WithUnmarshalers(ExactNumberUnmarshalers())); err != nil {
 		return err
 	}
+	if raw.Key != nil && raw.Text != nil {
+		return errors.New("record entry must contain either 'text' or 'key', not both")
+	}
 	if raw.Key != nil {
+		if *raw.Key == "" {
+			return errors.New("record entry key must not be empty")
+		}
 		r.Key = *raw.Key
 		r.Value = raw.Value
 		r.Text = ""
@@ -391,4 +402,5 @@ type WireEvent struct {
 type BuildOptions struct {
 	IncludeSourceLines bool
 	RepoRoot           string
+	AnchorFunc         func(ModuleReport) map[string]string
 }

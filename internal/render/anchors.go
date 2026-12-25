@@ -1,28 +1,12 @@
-package model
+package render
 
 import (
 	"fmt"
 	"strings"
 	"unicode"
 
-	"github.com/fmind/go-claims/internal/sanitize"
+	"github.com/fmind/go-claims/internal/model"
 )
-
-// ExtractModuleSummary returns a clean single-line UTF-8-safe summary from the first paragraph of description.
-func ExtractModuleSummary(description string, maxLen int) string {
-	trimmed := strings.TrimSpace(description)
-	if trimmed == "" {
-		return ""
-	}
-	firstBlock, _, _ := strings.Cut(trimmed, "\n\n")
-	fields := strings.Fields(firstBlock)
-	collapsed := strings.Join(fields, " ")
-	if maxLen <= 0 || len(collapsed) <= maxLen {
-		return collapsed
-	}
-	cut := max(0, maxLen-3)
-	return strings.TrimRight(sanitize.ClipUTF8(collapsed, cut), " \t") + "..."
-}
 
 // CodeSpanSegment represents one prose or inline-code slice of a line.
 type CodeSpanSegment struct {
@@ -92,11 +76,19 @@ func findClosingBackticks(line string, start, tickLen int) int {
 }
 
 // ClaimHeadingPlain returns status-free heading text so anchors stay stable across lifecycle transitions.
-func ClaimHeadingPlain(c ClaimRecord) string {
+func ClaimHeadingPlain(c model.ClaimRecord) string {
 	if c.IDExplicit {
 		return c.ID + ": " + c.Title
 	}
 	return c.Title
+}
+
+func formatClaimHeadingLabel(idExplicit bool, id, title string, escapePipes bool) string {
+	titleCell := EscapeMDHeading(title, escapePipes)
+	if idExplicit {
+		return EscapeMDHeading(id, escapePipes) + ": " + titleCell
+	}
+	return titleCell
 }
 
 type headingSlugger struct {
@@ -144,13 +136,13 @@ func stripInlineCodeTicks(text string) string {
 }
 
 // ComputeModuleClaimAnchors computes GitHub-compatible heading anchors for every claim in a module report.
-func ComputeModuleClaimAnchors(report ModuleReport) map[string]string {
+func ComputeModuleClaimAnchors(report model.ModuleReport) map[string]string {
 	sl := headingSlugger{seen: make(map[string]int)}
 	sl.slug(report.Title)
 	if len(report.Claims) > 0 {
 		sl.slug("Overview")
 	}
-	unsectioned, sectionOrder, sectionClaims, _ := GroupModuleSections(report.Claims)
+	unsectioned, sectionOrder, sectionClaims, _ := model.GroupModuleSections(report.Claims)
 	anchors := make(map[string]string, len(report.Claims))
 	for _, cl := range unsectioned {
 		anchors[cl.ID] = sl.slug(ClaimHeadingPlain(cl))

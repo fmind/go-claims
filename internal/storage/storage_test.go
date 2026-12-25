@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/fmind/go-claims/internal/model"
+	"github.com/fmind/go-claims/internal/render"
 	"github.com/fmind/go-claims/internal/storage"
 )
 
@@ -659,4 +660,65 @@ func TestStorageIndexValidationAndStaleSymlinkFailClosed(t *testing.T) {
 			t.Fatalf("WriteClaimsDir(symlinked stale) err = %v, want symlink error", err)
 		}
 	})
+}
+
+func TestOwnershipIndexParityWithModelIndexReport(t *testing.T) {
+	t.Parallel()
+
+	reason := "pending milestone"
+	idx := model.IndexReport{
+		Counts:  model.StatusCounts{Broken: 0, Implemented: 1, Skipped: 0, Todo: 1, Total: 2},
+		Formats: []model.OutputFormat{model.FormatJSON, model.FormatMarkdown},
+		Modules: []model.ModuleSummary{
+			{
+				Counts:   model.StatusCounts{Broken: 0, Implemented: 1, Skipped: 0, Todo: 1, Total: 2},
+				JSON:     "json/alpha.json",
+				Markdown: "alpha.md",
+				Slug:     "alpha",
+				Summary:  "Alpha summary.",
+				Title:    "Alpha",
+			},
+		},
+		OpenItems: []model.OpenItem{
+			{
+				Anchor:      "alpha-1-pending",
+				ID:          "ALPHA-1",
+				IDExplicit:  true,
+				ModuleSlug:  "alpha",
+				ModuleTitle: "Alpha",
+				Reason:      &reason,
+				Status:      model.StatusTodo,
+				Title:       "Pending",
+			},
+		},
+		SchemaVersion: model.SchemaVersion,
+		Tags: []model.TagSummary{
+			{
+				Counts: model.StatusCounts{Broken: 0, Implemented: 1, Skipped: 0, Todo: 1, Total: 2},
+				Tag:    "core",
+			},
+		},
+	}
+
+	idxJSON, err := render.RenderIndexJSON(idx)
+	if err != nil {
+		t.Fatalf("RenderIndexJSON error: %v", err)
+	}
+	repo := t.TempDir()
+	files := map[string]string{
+		"README.md":       model.GeneratedMarkdownMarker + "\n# Claims\n",
+		"alpha.md":        model.GeneratedMarkdownMarker + "\n# Alpha\n",
+		"json/index.json": idxJSON,
+		"json/alpha.json": "{\"schema_version\":1,\"slug\":\"alpha\"}\n",
+	}
+	if err := storage.WriteClaimsDir(repo, "claims", files); err != nil {
+		t.Fatalf("WriteClaimsDir(initial) error: %v", err)
+	}
+	diffs, _, err := storage.CheckClaimsDir(repo, "claims", files)
+	if err != nil || len(diffs) != 0 {
+		t.Fatalf("CheckClaimsDir rejected valid model.IndexReport: diffs=%v err=%v", diffs, err)
+	}
+	if err := storage.WriteClaimsDir(repo, "claims", files); err != nil {
+		t.Fatalf("WriteClaimsDir(second) rejected valid model.IndexReport: %v", err)
+	}
 }

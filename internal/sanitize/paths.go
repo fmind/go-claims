@@ -167,16 +167,27 @@ func (s *PathScrubber) Scrub(text string) string {
 		return text
 	}
 	var out strings.Builder
+	matched := false
 	for i := 0; i < len(text); {
 		if i == 0 || !isPathWordChar(text[i-1]) {
 			if repl, consumed, ok := matchPrefixAt(text[i:], entries, caseInsensitive); ok {
+				if !matched {
+					out.Grow(len(text))
+					out.WriteString(text[:i])
+					matched = true
+				}
 				out.WriteString(repl)
 				i += consumed
 				continue
 			}
 		}
-		out.WriteByte(text[i])
+		if matched {
+			out.WriteByte(text[i])
+		}
 		i++
+	}
+	if !matched {
+		return text
 	}
 	return out.String()
 }

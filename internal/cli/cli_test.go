@@ -124,24 +124,6 @@ func TestCLISchemaVersionAndHelp(t *testing.T) {
 		}
 	})
 
-	t.Run("cover help and validation errors", func(t *testing.T) {
-		t.Parallel()
-		var out, errBuf bytes.Buffer
-		if code := cli.Run(t.Context(), []string{"cover", "-h"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "min-pkg") {
-			t.Fatalf("cover -h = (%d, %q, %q)", code, out.String(), errBuf.String())
-		}
-		out.Reset()
-		errBuf.Reset()
-		if code := cli.Run(t.Context(), []string{"cover", "-min", "101", "-json"}, nil, &out, &errBuf); code != 2 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"usage_error"`) {
-			t.Fatalf("cover -min 101 -json = (%d, %q, %q)", code, out.String(), errBuf.String())
-		}
-		out.Reset()
-		errBuf.Reset()
-		if code := cli.Run(t.Context(), []string{"cover", "extra"}, nil, &out, &errBuf); code != 2 {
-			t.Fatalf("cover extra = %d, want 2", code)
-		}
-	})
-
 	t.Run("narrowing flag after dash-dash rejected with exit code 2", func(t *testing.T) {
 		t.Parallel()
 		var out, errBuf bytes.Buffer
@@ -462,9 +444,28 @@ func TestCLIJSONMode(t *testing.T) {
 			`{"Action":"fail","Package":"example.com/demo"}`,
 		}, "\n") + "\n"
 		var out, errBuf bytes.Buffer
-		code := cli.Run(t.Context(), []string{"check", "-json", "-root", repo, "-stdin"}, strings.NewReader(failStream), &out, &errBuf)
-		if code != 1 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"runtime_error"`) {
+		if code := cli.Run(t.Context(), []string{"check", "-json", "-root", repo, "-stdin"}, strings.NewReader(failStream), &out, &errBuf); code != 1 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"runtime_error"`) {
 			t.Fatalf("check -json (fail) code=%d out=%q err=%q", code, out.String(), errBuf.String())
 		}
 	})
+}
+
+func TestCLIInvalidDirAndPrescanValueFlag(t *testing.T) {
+	t.Parallel()
+
+	var out, errBuf bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"generate", "-json", "-dir", "../escape", "-stdin"}, strings.NewReader(""), &out, &errBuf); code != 2 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"usage_error"`) {
+		t.Fatalf("generate -dir ../escape got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	// Value flag followed by "-json" must not activate JSON error mode.
+	if code := cli.Run(t.Context(), []string{"generate", "-dir", "-json", "-formats", "xml"}, nil, &out, &errBuf); code != 2 || strings.Contains(errBuf.String(), `"error_code"`) {
+		t.Fatalf("generate -dir -json should stay plain usage text: code=%d err=%q", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"cover"}, nil, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "unknown command") {
+		t.Fatalf("removed cover command got code=%d err=%q, want exit 2 unknown command", code, errBuf.String())
+	}
 }

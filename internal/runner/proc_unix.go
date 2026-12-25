@@ -9,7 +9,8 @@ import (
 	"syscall"
 )
 
-func configureProcessTree(cmd *exec.Cmd) {
+// ConfigureProcessTree isolates the child command in its own process group so cancellation kills descendants.
+func ConfigureProcessTree(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

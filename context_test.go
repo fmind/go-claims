@@ -1357,3 +1357,128 @@ func TestNoteCap(t *testing.T) {
 		t.Fatalf("expected (unnamed step) for unnamed parent step in caps.json:\n%s", js)
 	}
 }
+
+func TestCAttrScrubsAndRejectsReservedKeys(t *testing.T) {
+	t.Parallel()
+
+	sec := "synth-attr-secret-77321"
+	repo := writeTempModule(t, map[string]string{
+		"claim_attr_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "attr", Title: "Attr", Description: "Attr scrubbing."}
+
+func TestAttrScrub(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "ATTR-1", Title: "Attr scrubs secrets"}, func(c *claims.C) {
+		sec := "` + sec + `"
+		c.Record("tok", claims.Mask(sec))
+		c.Attr("k-"+sec, "v-"+sec)
+	})
+}
+`,
+	})
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, out)
+	}
+	if strings.Contains(out, sec) {
+		t.Fatalf("c.Attr leaked secret:\n%s", out)
+	}
+	if !strings.Contains(out, `"Key":"k-***"`) || !strings.Contains(out, `"Value":"v-***"`) {
+		t.Fatalf("expected scrubbed attr key/value in output:\n%s", out)
+	}
+
+	reservedRepo := writeTempModule(t, map[string]string{
+		"claim_attr_res_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "attrres", Title: "AttrRes", Description: "Reserved attr."}
+
+func TestAttrReserved(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "ATTR-2", Title: "Reject reserved attr key"}, func(c *claims.C) {
+		c.Attr("claims.event", "{}")
+	})
+}
+`,
+	})
+	resOut, resCode := runGoTestCmd(t, reservedRepo, "-json", "./...")
+	if resCode == 0 || !strings.Contains(resOut, "reserved attribute key") {
+		t.Fatalf("expected reserved attr rejection (code=%d):\n%s", resCode, resOut)
+	}
+}
+
+func TestCOutputLongDSNAndSplitWrite(t *testing.T) {
+	t.Parallel()
+
+	midSecret := "synth-mid-dsn-secret-" + strings.Repeat("a", 320)
+	longSecret := "synth-long-dsn-secret-" + strings.Repeat("b", 9500)
+	repo := writeTempModule(t, map[string]string{
+		"claim_outdsn_test.go": `package demo_test
+
+import (
+	"io"
+	"strings"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "outdsn", Title: "OutDSN", Description: "Long DSN output."}
+
+func TestLongDSNSplit(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "DSN-1", Title: "Long split DSN stays redacted"}, func(c *claims.C) {
+		w := c.Output()
+		buf := make([]byte, 8200)
+		for i := range buf {
+			buf[i] = 'x'
+		}
+		_, _ = w.Write(append(buf, []byte(" https://u:` + midSecret + `")...))
+		_, _ = io.WriteString(w, "@db.internal/app\n")
+		_, _ = io.WriteString(w, "next https://u:` + longSecret + `")
+		_, _ = io.WriteString(w, "@other.internal/done\n")
+		// Split right inside "://" (len 8193, overlap 256, cut 7937).
+		_, _ = io.WriteString(w, strings.Repeat("x", 7931)+"https://u:"+strings.Repeat("p", 249))
+		_, _ = io.WriteString(w, "@split.internal/a\n")
+		// Non-letter before scheme ("1https://") and digit in scheme ("s3://").
+		_, _ = io.WriteString(w, strings.Repeat("x", 8200)+"1https://u:"+strings.Repeat("q", 300))
+		_, _ = io.WriteString(w, "@digitpref.internal/b\n")
+		_, _ = io.WriteString(w, strings.Repeat("x", 7934)+"s3://u:"+strings.Repeat("r", 249))
+		_, _ = io.WriteString(w, "@s3.internal/c\n")
+	})
+}
+`,
+	})
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, out)
+	}
+	for _, needle := range []string{
+		"synth-mid-dsn-secret",
+		"synth-long-dsn-secret",
+		strings.Repeat("p", 20),
+		strings.Repeat("q", 20),
+		strings.Repeat("r", 20),
+	} {
+		if strings.Contains(out, needle) {
+			t.Fatalf("c.Output() leaked %q across chunk boundary", needle)
+		}
+	}
+	for _, want := range []string{
+		"https://***@db.internal/app",
+		"https://***@other.internal/done",
+		"https://***@split.internal/a",
+		"1https://***@digitpref.internal/b",
+		"s3://***@s3.internal/c",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected redacted DSN %q preserved in output", want)
+		}
+	}
+}

@@ -4,4 +4,5 @@ package runner
 
 import "os/exec"
 
-func configureProcessTree(*exec.Cmd) {}
+// ConfigureProcessTree is a no-op on platforms without Unix process groups or Windows taskkill.
+func ConfigureProcessTree(*exec.Cmd) {}

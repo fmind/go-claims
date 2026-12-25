@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"math"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +17,23 @@ import (
 
 type testMasked struct{ raw any }
 
-func (m testMasked) Raw() any { return m.raw }
+type unrelatedRaw struct{ val any }
+
+func (u unrelatedRaw) Raw() any { return u.val }
+
+func unwrapTestMasked(v any) (any, bool) {
+	switch m := v.(type) {
+	case testMasked:
+		return m.raw, true
+	case *testMasked:
+		if m == nil {
+			return nil, true
+		}
+		return m.raw, true
+	default:
+		return nil, false
+	}
+}
 
 func TestIsSensitiveKeyAndShouldMaskEntry(t *testing.T) {
 	t.Parallel()
@@ -43,6 +60,7 @@ func TestIsSensitiveKeyAndShouldMaskEntry(t *testing.T) {
 		{key: "password_count", val: 2, sensitive: true, mask: true},
 		{key: "role", val: "editor", sensitive: false, mask: false},
 		{key: "note", val: testMasked{raw: "synth-secret-123"}, sensitive: false, mask: true},
+		{key: "note", val: unrelatedRaw{val: "plain-visible"}, sensitive: false, mask: false},
 	}
 
 	for _, tc := range cases {
@@ -51,7 +69,7 @@ func TestIsSensitiveKeyAndShouldMaskEntry(t *testing.T) {
 			if got := sanitize.IsSensitiveKey(tc.key); got != tc.sensitive {
 				t.Errorf("IsSensitiveKey(%q) = %v, want %v", tc.key, got, tc.sensitive)
 			}
-			if got := sanitize.ShouldMaskEntry(tc.key, tc.val); got != tc.mask {
+			if got := sanitize.ShouldMaskEntry(tc.key, tc.val, unwrapTestMasked); got != tc.mask {
 				t.Errorf("ShouldMaskEntry(%q, %T) = %v, want %v", tc.key, tc.val, got, tc.mask)
 			}
 		})
@@ -138,12 +156,12 @@ func TestNormalizeValueAndHarvestPastCap(t *testing.T) {
 
 	// Arbitrary struct is rejected.
 	type opaque struct{ X int }
-	if _, err := sanitize.NormalizeValue(opaque{X: 1}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err == nil {
+	if _, err := sanitize.NormalizeValue(opaque{X: 1}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err == nil {
 		t.Fatal("expected NormalizeValue to reject arbitrary struct")
 	}
 
 	// Non-finite float becomes string.
-	nanVal, err := sanitize.NormalizeValue(math.NaN(), scrubber, false, secrets, sanitize.MaxStringLen, 0)
+	nanVal, err := sanitize.NormalizeValue(math.NaN(), scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked)
 	if err != nil {
 		t.Fatalf("unexpected error for NaN: %v", err)
 	}
@@ -159,7 +177,7 @@ func TestNormalizeValueAndHarvestPastCap(t *testing.T) {
 	pastCapSecret := "synth-past-cap-secret-7890"
 	big = append(big, testMasked{raw: pastCapSecret})
 
-	norm, err := sanitize.NormalizeValue(big, scrubber, false, secrets, sanitize.MaxStringLen, 0)
+	norm, err := sanitize.NormalizeValue(big, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked)
 	if err != nil {
 		t.Fatalf("NormalizeValue(big) unexpected error: %v", err)
 	}
@@ -183,7 +201,7 @@ func TestNormalizeValueAndHarvestPastCap(t *testing.T) {
 	gotMap, err := sanitize.NormalizeValue(map[string]any{
 		pwKey:  pwVal,
 		"role": "viewer",
-	}, scrubber, false, secrets, sanitize.MaxStringLen, 0)
+	}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked)
 	if err != nil {
 		t.Fatalf("NormalizeValue(map) unexpected error: %v", err)
 	}
@@ -234,7 +252,7 @@ func TestHarvestTypedSecretsAndNamedScalars(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			localSecrets := make(map[string]struct{})
-			norm, err := sanitize.NormalizeValue(testMasked{raw: tc.val}, scrubber, false, localSecrets, sanitize.MaxStringLen, 0)
+			norm, err := sanitize.NormalizeValue(testMasked{raw: tc.val}, scrubber, false, localSecrets, sanitize.MaxStringLen, unwrapTestMasked)
 			if err != nil {
 				t.Fatalf("NormalizeValue(testMasked{%s}) error: %v", tc.name, err)
 			}
@@ -249,26 +267,26 @@ func TestHarvestTypedSecretsAndNamedScalars(t *testing.T) {
 	}
 
 	// Defined scalar types normalize cleanly.
-	if got, err := sanitize.NormalizeValue(Role("admin"), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != "admin" {
+	if got, err := sanitize.NormalizeValue(Role("admin"), scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil || got != "admin" {
 		t.Fatalf("Role normalization got (%#v, %v), want (\"admin\", nil)", got, err)
 	}
-	if got, err := sanitize.NormalizeValue(Code(201), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != int64(201) && got != 201 {
+	if got, err := sanitize.NormalizeValue(Code(201), scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil || got != int64(201) && got != 201 {
 		t.Fatalf("Code normalization got (%#v, %v), want (201, nil)", got, err)
 	}
-	if got, err := sanitize.NormalizeValue(Flag(true), scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil {
+	if got, err := sanitize.NormalizeValue(Flag(true), scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
 		t.Fatalf("Flag normalization err = %v", err)
 	} else if b, ok := got.(bool); !ok || !b {
 		t.Fatalf("Flag normalization got %#v, want true", got)
 	}
 
 	// Unmasked []byte is rejected with an explicit hint.
-	if _, err := sanitize.NormalizeValue([]byte("raw-bytes"), scrubber, false, secrets, sanitize.MaxStringLen, 0); err == nil {
+	if _, err := sanitize.NormalizeValue([]byte("raw-bytes"), scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err == nil {
 		t.Fatal("expected unmasked []byte to be rejected")
 	}
 
 	// Masked []byte still succeeds and harvests its secret.
 	rawSecret := []byte("synth-masked-bytes-55555")
-	if got, err := sanitize.NormalizeValue(testMasked{raw: rawSecret}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != sanitize.RedactedPlaceholder {
+	if got, err := sanitize.NormalizeValue(testMasked{raw: rawSecret}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil || got != sanitize.RedactedPlaceholder {
 		t.Fatalf("testMasked{[]byte} got (%#v, %v)", got, err)
 	}
 	if scrubbed := sanitize.ScrubSecrets("seen "+string(rawSecret), secrets); strings.Contains(scrubbed, string(rawSecret)) {
@@ -281,7 +299,7 @@ func TestHarvestTypedSecretsAndNamedScalars(t *testing.T) {
 		hidden   string
 	}
 	structSecret := "synth-struct-secret-66778"
-	if got, err := sanitize.NormalizeValue(testMasked{raw: creds{Password: structSecret, hidden: "ignored"}}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil || got != sanitize.RedactedPlaceholder {
+	if got, err := sanitize.NormalizeValue(testMasked{raw: creds{Password: structSecret, hidden: "ignored"}}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil || got != sanitize.RedactedPlaceholder {
 		t.Fatalf("testMasked{struct} got (%#v, %v)", got, err)
 	}
 	if scrubbed := sanitize.ScrubSecrets("leak "+structSecret, secrets); strings.Contains(scrubbed, structSecret) {
@@ -338,7 +356,7 @@ func TestRecordSecretBudgetCapsLargeMaskedSlice(t *testing.T) {
 		items[i] = "synth-item-" + strings.Repeat("x", 10) + string(rune('a'+(i%26))) + string(rune('0'+(i%10)))
 	}
 	secrets := make(map[string]struct{})
-	if _, err := sanitize.NormalizeValue(testMasked{raw: items}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil {
+	if _, err := sanitize.NormalizeValue(testMasked{raw: items}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
 		t.Fatalf("NormalizeValue error: %v", err)
 	}
 	if len(secrets) > sanitize.MaxSecretHarvestNodes*4 {
@@ -526,7 +544,7 @@ func TestScrubDSNCredentialsAndHarvestStrings(t *testing.T) {
 	t.Run("harvests DSN from plain string", func(t *testing.T) {
 		t.Parallel()
 		secrets := make(map[string]struct{})
-		sanitize.HarvestSecrets("postgres://app:synth-plain-dsn-9182@db.example/prod", secrets, "", 0, nil)
+		sanitize.HarvestSecrets("postgres://app:synth-plain-dsn-9182@db.example/prod", secrets, "", unwrapTestMasked)
 		if got := sanitize.ScrubSecrets("err synth-plain-dsn-9182", secrets); strings.Contains(got, "synth-plain-dsn-9182") {
 			t.Fatalf("DSN password not harvested from string: %q", got)
 		}
@@ -542,7 +560,7 @@ func TestScrubDSNCredentialsAndHarvestStrings(t *testing.T) {
 		sanitize.HarvestSecrets(payload{
 			Secret: testMasked{raw: "synth-struct-harvest-4411"},
 			Note:   "redis://" + ":synth-struct-dsn-5522" + "@cache:6379/0",
-		}, secrets, "", 0, nil)
+		}, secrets, "", unwrapTestMasked)
 		for _, leaked := range []string{"synth-struct-harvest-4411", "synth-struct-dsn-5522"} {
 			if got := sanitize.ScrubSecrets("leak "+leaked, secrets); strings.Contains(got, leaked) {
 				t.Fatalf("secret %q not harvested from struct: %q", leaked, got)
@@ -553,7 +571,7 @@ func TestScrubDSNCredentialsAndHarvestStrings(t *testing.T) {
 	t.Run("normalize value harvests DSN from non-sensitive key", func(t *testing.T) {
 		t.Parallel()
 		secrets := make(map[string]struct{})
-		got, err := sanitize.NormalizeValue("postgres://app:synth-norm-dsn-7733@db.example/prod", scrubber, false, secrets, sanitize.MaxStringLen, 0)
+		got, err := sanitize.NormalizeValue("postgres://app:synth-norm-dsn-7733@db.example/prod", scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked)
 		if err != nil {
 			t.Fatalf("NormalizeValue error: %v", err)
 		}
@@ -634,8 +652,8 @@ func TestHarvestSecretsMaskedCollections(t *testing.T) {
 	mapSec := "synth-map-sec-1111"
 	sliceSec := "synth-slice-sec-2222"
 	secrets := make(map[string]struct{})
-	sanitize.HarvestSecrets(testMasked{raw: map[string]any{"k": mapSec}}, secrets, "", 0, nil)
-	sanitize.HarvestSecrets(testMasked{raw: []any{sliceSec}}, secrets, "", 0, nil)
+	sanitize.HarvestSecrets(testMasked{raw: map[string]any{"k": mapSec}}, secrets, "", unwrapTestMasked)
+	sanitize.HarvestSecrets(testMasked{raw: []any{sliceSec}}, secrets, "", unwrapTestMasked)
 
 	if _, ok := secrets[mapSec]; !ok {
 		t.Errorf("missing harvested map secret %q", mapSec)
@@ -700,7 +718,7 @@ func TestNormalizeValueNonFiniteFloats(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := sanitize.NormalizeValue(tc.in, scrubber, false, nil, sanitize.MaxStringLen, 0)
+			got, err := sanitize.NormalizeValue(tc.in, scrubber, false, nil, sanitize.MaxStringLen, unwrapTestMasked)
 			if err != nil {
 				t.Fatalf("NormalizeValue(%v) unexpected error: %v", tc.in, err)
 			}
@@ -732,20 +750,23 @@ func TestHarvestSecretsPointersStructsAndBudget(t *testing.T) {
 	}
 
 	secrets := make(map[string]struct{})
-	sanitize.HarvestSecrets(&h, secrets, "", 0, nil)
+	sanitize.HarvestSecrets(&h, secrets, "", unwrapTestMasked)
 	for _, want := range []string{"synth-ptr-dsn-111", "synth-struct-mask-222", "synth-slice-mask-333"} {
 		if _, ok := secrets[want]; !ok {
 			t.Errorf("expected harvested secret %q, got %v", want, secrets)
 		}
 	}
 
-	for _, startBudget := range []int{0, 1} {
-		b := startBudget
-		bounded := make(map[string]struct{})
-		sanitize.HarvestSecrets(&h, bounded, "", 0, &b)
-		if len(bounded) != 0 {
-			t.Errorf("budget %d harvested unexpected secrets: %v", startBudget, bounded)
-		}
+	// Verify the internal harvest node budget stops scanning past MaxSecretHarvestNodes.
+	filler := make([]any, 0, sanitize.MaxSecretHarvestNodes+11)
+	for range sanitize.MaxSecretHarvestNodes + 10 {
+		filler = append(filler, "ok")
+	}
+	filler = append(filler, testMasked{raw: "synth-past-budget-999"})
+	bounded := make(map[string]struct{})
+	sanitize.HarvestSecrets(filler, bounded, "", unwrapTestMasked)
+	if _, leaked := bounded["synth-past-budget-999"]; leaked {
+		t.Errorf("expected budget cap to stop before index %d, got %v", len(filler)-1, bounded)
 	}
 }
 
@@ -753,6 +774,24 @@ func TestNormalizeValueDepthTruncationAndOverflowHarvestSecrets(t *testing.T) {
 	t.Parallel()
 
 	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{})
+	wrap := func(levels int, leaf any) any {
+		cur := leaf
+		for range levels {
+			cur = []any{cur}
+		}
+		return cur
+	}
+	unwrapAt := func(levels int, val any) any {
+		cur := val
+		for range levels {
+			sl, ok := cur.([]any)
+			if !ok || len(sl) != 1 {
+				t.Fatalf("unexpected wrapped value at depth %d: %#v", levels, cur)
+			}
+			cur = sl[0]
+		}
+		return cur
+	}
 
 	t.Run("truncation at MaxRecordDepth harvests nested secrets", func(t *testing.T) {
 		t.Parallel()
@@ -763,12 +802,12 @@ func TestNormalizeValueDepthTruncationAndOverflowHarvestSecrets(t *testing.T) {
 			"nested":  map[string]any{"wrapped": testMasked{raw: maskSec}},
 		}
 		sink := make(map[string]struct{})
-		got, err := sanitize.NormalizeValue(deep, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth)
+		got, err := sanitize.NormalizeValue(wrap(sanitize.MaxRecordDepth, deep), scrubber, false, sink, sanitize.MaxStringLen, unwrapTestMasked)
 		if err != nil {
 			t.Fatalf("NormalizeValue() unexpected error: %v", err)
 		}
-		if got != sanitize.TruncationMarker {
-			t.Fatalf("NormalizeValue() = %#v, want %q", got, sanitize.TruncationMarker)
+		if leaf := unwrapAt(sanitize.MaxRecordDepth, got); leaf != sanitize.TruncationMarker {
+			t.Fatalf("NormalizeValue() leaf = %#v, want %q", leaf, sanitize.TruncationMarker)
 		}
 		for _, want := range []string{apiSec, maskSec} {
 			if _, ok := sink[want]; !ok {
@@ -788,7 +827,7 @@ func TestNormalizeValueDepthTruncationAndOverflowHarvestSecrets(t *testing.T) {
 		items[sanitize.MaxCollectionItems] = map[string]any{"api_key": firstVal}
 		items[sanitize.MaxCollectionItems+1] = map[string]any{"wrapped": testMasked{raw: secondVal}}
 		sink := make(map[string]struct{})
-		if _, err := sanitize.NormalizeValue(items, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth-1); err != nil {
+		if _, err := sanitize.NormalizeValue(wrap(sanitize.MaxRecordDepth-1, items), scrubber, false, sink, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
 			t.Fatalf("NormalizeValue(slice) unexpected error: %v", err)
 		}
 		for _, want := range []string{firstVal, secondVal} {
@@ -809,7 +848,7 @@ func TestNormalizeValueDepthTruncationAndOverflowHarvestSecrets(t *testing.T) {
 		m["zz1"] = map[string]any{"api_key": firstVal}
 		m["zz2"] = map[string]any{"wrapped": testMasked{raw: secondVal}}
 		sink := make(map[string]struct{})
-		if _, err := sanitize.NormalizeValue(m, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth-1); err != nil {
+		if _, err := sanitize.NormalizeValue(wrap(sanitize.MaxRecordDepth-1, m), scrubber, false, sink, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
 			t.Fatalf("NormalizeValue(map) unexpected error: %v", err)
 		}
 		for _, want := range []string{firstVal, secondVal} {
@@ -826,11 +865,11 @@ func TestNormalizeValueDepthTruncationAndOverflowHarvestSecrets(t *testing.T) {
 			"auth": map[string]any{"password": nestedVal},
 		}
 		sink := make(map[string]struct{})
-		got, err := sanitize.NormalizeValue(m, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth-1)
+		got, err := sanitize.NormalizeValue(wrap(sanitize.MaxRecordDepth-1, m), scrubber, false, sink, sanitize.MaxStringLen, unwrapTestMasked)
 		if err != nil {
 			t.Fatalf("NormalizeValue(sensitive map) unexpected error: %v", err)
 		}
-		outMap, ok := got.(map[string]any)
+		outMap, ok := unwrapAt(sanitize.MaxRecordDepth-1, got).(map[string]any)
 		if !ok || outMap["auth"] != sanitize.RedactedPlaceholder {
 			t.Fatalf("got %#v, want auth=%q", got, sanitize.RedactedPlaceholder)
 		}
@@ -844,10 +883,10 @@ func TestNormalizeValueDepthTruncationAndOverflowHarvestSecrets(t *testing.T) {
 		forcedVal := "synth-forced-depth-8888"
 		maskedVal := "synth-masked-depth-9999"
 		sink := make(map[string]struct{})
-		if _, err := sanitize.NormalizeValue(map[string]any{"k": forcedVal}, scrubber, true, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth); err != nil {
+		if _, err := sanitize.NormalizeValue(map[string]any{"k": forcedVal}, scrubber, true, sink, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
 			t.Fatalf("NormalizeValue(forceMask) error: %v", err)
 		}
-		if _, err := sanitize.NormalizeValue(testMasked{raw: map[string]any{"k": maskedVal}}, scrubber, false, sink, sanitize.MaxStringLen, sanitize.MaxRecordDepth); err != nil {
+		if _, err := sanitize.NormalizeValue(testMasked{raw: map[string]any{"k": maskedVal}}, scrubber, false, sink, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
 			t.Fatalf("NormalizeValue(Masked) error: %v", err)
 		}
 		for _, want := range []string{forcedVal, maskedVal} {
@@ -870,7 +909,7 @@ func TestHarvestSecretsSensitiveStructFieldName(t *testing.T) {
 		Label:  "ok",
 	}
 	sink := make(map[string]struct{})
-	sanitize.HarvestSecrets(payload, sink, "", 0, nil)
+	sanitize.HarvestSecrets(payload, sink, "", unwrapTestMasked)
 	if _, ok := sink[secret]; !ok {
 		t.Errorf("expected sensitive struct field APIKey secret %q to be harvested, got %v", secret, sink)
 	}
@@ -880,7 +919,7 @@ func TestNormalizeValuePreservesFloat32Precision(t *testing.T) {
 	t.Parallel()
 
 	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{})
-	got, err := sanitize.NormalizeValue(float32(0.1), scrubber, false, nil, sanitize.MaxStringLen, 0)
+	got, err := sanitize.NormalizeValue(float32(0.1), scrubber, false, nil, sanitize.MaxStringLen, unwrapTestMasked)
 	if err != nil {
 		t.Fatalf("NormalizeValue(float32(0.1)) unexpected error: %v", err)
 	}
@@ -899,7 +938,7 @@ func TestMaskedDSNFullRedactionAndUnrelatedPreserved(t *testing.T) {
 	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
 	dsn := "https://svc:" + "synth-dsn-pw-1111" + "@api.example.invalid/hook/synth-path-tok-2222?sig=synth-sig-3333"
 	secrets := make(map[string]struct{})
-	if _, err := sanitize.NormalizeValue(testMasked{raw: dsn}, scrubber, false, secrets, sanitize.MaxStringLen, 0); err != nil {
+	if _, err := sanitize.NormalizeValue(testMasked{raw: dsn}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
 		t.Fatalf("NormalizeValue(masked dsn) error: %v", err)
 	}
 
@@ -909,7 +948,7 @@ func TestMaskedDSNFullRedactionAndUnrelatedPreserved(t *testing.T) {
 	}
 
 	// Simulate an earlier record normalized with secrets=nil before the masked DSN was seen.
-	earlyNorm, err := sanitize.NormalizeValue("earlier "+dsn, scrubber, false, nil, sanitize.MaxStringLen, 0)
+	earlyNorm, err := sanitize.NormalizeValue("earlier "+dsn, scrubber, false, nil, sanitize.MaxStringLen, unwrapTestMasked)
 	if err != nil {
 		t.Fatalf("NormalizeValue(early) error: %v", err)
 	}
@@ -961,4 +1000,148 @@ func TestPathScrubberCaseInsensitive(t *testing.T) {
 			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestHarvestSeqSecretsByteSliceAndScalars(t *testing.T) {
+	t.Parallel()
+
+	dsnPw := "synth-bytes-dsn-pw-8841"
+	lateSecret := "synth-after-bytes-9921"
+	rawBytes := append([]byte("https://svc:"+dsnPw+"@db.internal "), make([]byte, 300)...)
+	ints := make([]int, 300)
+	secrets := make(map[string]struct{})
+	sanitize.HarvestSecrets([]any{rawBytes, ints, testMasked{raw: lateSecret}}, secrets, "", unwrapTestMasked)
+
+	if _, ok := secrets[lateSecret]; !ok {
+		t.Fatalf("secret after 300-byte slice and 300-int slice was not harvested: %v", secrets)
+	}
+	if _, ok := secrets[dsnPw]; !ok {
+		t.Fatalf("DSN password inside []byte was not harvested: %v", secrets)
+	}
+}
+
+func TestMultilineSecretWithTabAndSpacesRedacted(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	line := "user\tsynth-tab-secret-1234  end"
+	raw := "header\r" + line
+	secrets := make(map[string]struct{})
+	if _, err := sanitize.NormalizeValue(testMasked{raw: raw}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
+		t.Fatalf("NormalizeValue error: %v", err)
+	}
+	got := sanitize.ScrubTextMultiline("auth failed: "+line, scrubber, secrets)
+	if strings.Contains(got, "synth-tab-secret-1234") {
+		t.Fatalf("multiline secret with tab/spaces and bare CR leaked: %q", got)
+	}
+}
+
+func TestScrubJSONMapAndValueCaps(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	bigMap := make(map[string]any, 200)
+	for i := range 200 {
+		bigMap[string(rune('a'+(i%26)))+strings.Repeat("x", i%10)+string(rune('0'+(i/26)))] = i
+	}
+	gotMap := sanitize.ScrubJSONMap(bigMap, nil, scrubber, sanitize.MaxStringLen)
+	if len(gotMap) != sanitize.MaxCollectionItems+1 || gotMap["_truncated"] != sanitize.TruncationMarker {
+		t.Fatalf("ScrubJSONMap cap unexpected: len=%d trunc=%v", len(gotMap), gotMap["_truncated"])
+	}
+
+	// Valid live-captured 32-key + _truncated map stays intact.
+	liveMap := make(map[string]any, sanitize.MaxCollectionItems+1)
+	for i := range sanitize.MaxCollectionItems {
+		liveMap[strings.Repeat("k", 1)+string(rune('A'+i))] = i
+	}
+	liveMap["_truncated"] = sanitize.TruncationMarker
+	gotLiveMap := sanitize.ScrubJSONMap(liveMap, nil, scrubber, sanitize.MaxStringLen)
+	if len(gotLiveMap) != sanitize.MaxCollectionItems+1 || gotLiveMap["_truncated"] != sanitize.TruncationMarker {
+		t.Fatalf("live 32+_truncated map altered: len=%d trunc=%v", len(gotLiveMap), gotLiveMap["_truncated"])
+	}
+
+	bigSlice := make([]any, 50)
+	for i := range bigSlice {
+		bigSlice[i] = i
+	}
+	gotSlice, ok := sanitize.ScrubJSONValue(bigSlice, nil, scrubber, sanitize.MaxStringLen).([]any)
+	if !ok || len(gotSlice) != sanitize.MaxCollectionItems+1 || gotSlice[sanitize.MaxCollectionItems] != sanitize.TruncationMarker {
+		t.Fatalf("ScrubJSONValue slice cap unexpected: ok=%v len=%d", ok, len(gotSlice))
+	}
+
+	nested := any("leaf")
+	for range sanitize.MaxRecordDepth + 3 {
+		nested = []any{nested}
+	}
+	cur := sanitize.ScrubJSONValue(nested, nil, scrubber, sanitize.MaxStringLen)
+	for range sanitize.MaxRecordDepth {
+		sl, ok := cur.([]any)
+		if !ok || len(sl) != 1 {
+			t.Fatalf("unexpected nesting before cap: %#v", cur)
+		}
+		cur = sl[0]
+	}
+	if cur != sanitize.TruncationMarker {
+		t.Fatalf("expected depth cap marker %q, got %#v", sanitize.TruncationMarker, cur)
+	}
+}
+
+func FuzzScrubSecretsAndUnsafeUnicode(f *testing.F) {
+	f.Add("synthSecret1234", "prefix ", " suffix", "hello\x1b[31m\u202eworld\nline2", true, 16)
+	f.Add("abcdefghijkl", "", "", "café €10 → OK", false, 5)
+	f.Fuzz(func(t *testing.T, secret, prefix, suffix, anyText string, multiline bool, maxBytes int) {
+		if len(secret) >= sanitize.MinTransientSecretLen {
+			raw := prefix + secret + suffix
+			secrets := map[string]struct{}{secret: {}}
+			once := sanitize.ScrubSecrets(raw, secrets)
+			twice := sanitize.ScrubSecrets(once, secrets)
+			if strings.Contains(once, secret) {
+				t.Fatalf("secret leaked in %q", once)
+			}
+			if once != twice {
+				t.Fatalf("ScrubSecrets not idempotent: %q != %q", once, twice)
+			}
+		}
+
+		clean := sanitize.StripUnsafeUnicode(anyText, multiline)
+		check := clean
+		if multiline {
+			check = strings.ReplaceAll(check, "\n", "")
+		}
+		if sanitize.HasUnsafeUnicode(check) {
+			t.Fatalf("StripUnsafeUnicode(multiline=%v) left unsafe rune in %q", multiline, clean)
+		}
+		if sanitize.StripUnsafeUnicode(clean, multiline) != clean {
+			t.Fatalf("StripUnsafeUnicode not idempotent on %q", clean)
+		}
+
+		bound := max(0, min(maxBytes, 128))
+		clipped := sanitize.ClipUTF8(anyText, bound)
+		if len(clipped) > bound {
+			t.Fatalf("ClipUTF8(%d) too long: len=%d", bound, len(clipped))
+		}
+		if utf8.ValidString(anyText) && !utf8.ValidString(clipped) {
+			t.Fatalf("ClipUTF8(%d) produced invalid UTF-8 from valid input: %q", bound, clipped)
+		}
+	})
+}
+
+func FuzzCleanRepoRelativePath(f *testing.F) {
+	f.Add("claim_auth_test.go")
+	f.Add("../escape/file.go")
+	f.Add(`dir\file.go`)
+	f.Add("/etc/passwd")
+	f.Add("javascript:alert(1)")
+	f.Fuzz(func(t *testing.T, raw string) {
+		clean, err := sanitize.CleanRepoRelativePath(raw)
+		if err != nil {
+			return
+		}
+		if clean == "" || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+			t.Fatalf("CleanRepoRelativePath(%q) returned escaping path %q", raw, clean)
+		}
+		if strings.Contains(clean, `\`) {
+			t.Fatalf("CleanRepoRelativePath(%q) retained backslash: %q", raw, clean)
+		}
+	})
 }

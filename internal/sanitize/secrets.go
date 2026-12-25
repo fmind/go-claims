@@ -87,33 +87,31 @@ var (
 	}
 )
 
-// Masked is implemented by wrapped secret values such as claims.MaskedValue.
-type Masked interface {
-	Raw() any
-}
+// MaskedUnwrapper unwraps an opaque secret wrapper such as claims.MaskedValue.
+type MaskedUnwrapper func(any) (any, bool)
 
-// unwrapMasked returns the inner secret value and true when v implements Masked (handling typed nil pointers).
-func unwrapMasked(v any) (any, bool) {
-	m, ok := v.(Masked)
-	if !ok {
+func unwrapMasked(v any, unwrap MaskedUnwrapper) (any, bool) {
+	if unwrap == nil || v == nil {
 		return nil, false
 	}
-	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Pointer && rv.IsNil() {
-		return nil, true
-	}
-	return m.Raw(), true
+	return unwrap(v)
+}
+
+func errUnsupportedValueType(value any) error {
+	return fmt.Errorf("record accepts JSON-safe scalars, slices, or string-keyed maps, not %T; pass an explicit deterministic string instead", value)
+}
+
+func errRawByteSlice(value any) error {
+	return fmt.Errorf("record does not accept raw %T; pass string(b) or claims.Mask(b) instead", value)
+}
+
+func errNonStringMapKey(keyType reflect.Type) error {
+	return fmt.Errorf("record map keys must be string, got %s", keyType)
 }
 
 func normalizeKeyWords(name string) []string {
 	cleaned := StripUnsafeUnicode(name, false)
-	expanded := camelBoundaryRe.ReplaceAllStringFunc(cleaned, func(m string) string {
-		sub := camelBoundaryRe.FindStringSubmatch(m)
-		if sub[1] != "" {
-			return sub[1] + "_" + sub[2]
-		}
-		return sub[3] + "_" + sub[4]
-	})
+	expanded := camelBoundaryRe.ReplaceAllString(cleaned, "${1}${3}_${2}${4}")
 	parts := nonAlnumRe.Split(strings.ToLower(expanded), -1)
 	words := make([]string, 0, len(parts))
 	for _, raw := range parts {
@@ -152,14 +150,12 @@ func hasStrictSecretWord(words []string) bool {
 	return false
 }
 
-// IsSensitiveKey reports whether key matches sensitive terms across snake/kebab/camelCase.
-func IsSensitiveKey(name string) bool {
-	words := normalizeKeyWords(name)
+func classifyKeyWords(words []string) (sensitive, strict bool) {
 	if len(words) == 0 {
-		return false
+		return false, false
 	}
 	if hasStrictSecretWord(words) {
-		return true
+		return true, true
 	}
 	hasAmbient := false
 	for _, w := range words {
@@ -169,26 +165,33 @@ func IsSensitiveKey(name string) bool {
 		}
 	}
 	if !hasAmbient {
-		return false
+		return false, false
 	}
 	if len(words) >= 2 {
 		if _, ok := nonSecretMetadataSuffixes[words[len(words)-1]]; ok {
-			return false
+			return false, false
 		}
 	}
-	return true
+	return true, false
+}
+
+// IsSensitiveKey reports whether key matches sensitive terms across snake/kebab/camelCase.
+func IsSensitiveKey(name string) bool {
+	sensitive, _ := classifyKeyWords(normalizeKeyWords(name))
+	return sensitive
 }
 
 // ShouldMaskEntry reports whether a recorded key/value pair must be auto-redacted.
-func ShouldMaskEntry(name string, value any) bool {
-	if _, ok := unwrapMasked(value); ok {
+func ShouldMaskEntry(name string, value any, unwrap MaskedUnwrapper) bool {
+	if _, ok := unwrapMasked(value, unwrap); ok {
 		return true
 	}
-	if !IsSensitiveKey(name) {
+	words := normalizeKeyWords(name)
+	sensitive, strict := classifyKeyWords(words)
+	if !sensitive {
 		return false
 	}
-	words := normalizeKeyWords(name)
-	if isNumericValue(value) && slices.Contains(words, "token") && !hasStrictSecretWord(words) {
+	if isNumericValue(value) && slices.Contains(words, "token") && !strict {
 		return false
 	}
 	return true
@@ -210,12 +213,12 @@ func isNumericValue(v any) bool {
 
 // ScrubSecrets replaces non-trivial secret strings (and truncated prefixes >= 16 bytes) with "***".
 func ScrubSecrets(text string, secrets map[string]struct{}) string {
-	return scrubSecrets(text, secrets, true)
+	return redactSecrets(text, secrets, true)
 }
 
-func scrubSecrets(text string, secrets map[string]struct{}, matchTruncated bool) string {
-	if text == "" || len(secrets) == 0 {
-		return text
+func sortSecretStrings(secrets map[string]struct{}) []string {
+	if len(secrets) == 0 {
+		return nil
 	}
 	ordered := slices.Collect(maps.Keys(secrets))
 	slices.SortFunc(ordered, func(a, b string) int {
@@ -224,6 +227,27 @@ func scrubSecrets(text string, secrets map[string]struct{}, matchTruncated bool)
 		}
 		return cmp.Compare(a, b)
 	})
+	return ordered
+}
+
+func prepareOrderedSecrets(secrets map[string]struct{}, scrubber *PathScrubber) []string {
+	if len(secrets) == 0 {
+		return nil
+	}
+	return sortSecretStrings(augmentSecrets(secrets, scrubber))
+}
+
+func redactSecrets(text string, secrets map[string]struct{}, matchTruncated bool) string {
+	if text == "" || len(secrets) == 0 {
+		return text
+	}
+	return redactOrderedSecrets(text, sortSecretStrings(secrets), matchTruncated)
+}
+
+func redactOrderedSecrets(text string, ordered []string, matchTruncated bool) string {
+	if text == "" || len(ordered) == 0 {
+		return text
+	}
 	for _, secret := range ordered {
 		if len(secret) < MinTransientSecretLen {
 			continue
@@ -280,10 +304,16 @@ func recordSecretText(raw string, sink map[string]struct{}) {
 		addSecretCandidate(string(b[1:len(b)-1]), sink)
 	}
 	if strings.ContainsAny(raw, "\r\n") {
-		for line := range strings.SplitSeq(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(raw)
+		for line := range strings.SplitSeq(normalized, "\n") {
+			addSecretCandidate(line, sink)
+			addSecretCandidate(strings.TrimSpace(line), sink)
 			addSecretCandidate(StripUnsafeUnicode(line, false), sink)
 			if q := strconv.Quote(line); len(q) >= 2 {
 				addSecretCandidate(q[1:len(q)-1], sink)
+			}
+			if b, err := json.Marshal(line, jsontext.EscapeForHTML(false)); err == nil && len(b) >= 2 {
+				addSecretCandidate(string(b[1:len(b)-1]), sink)
 			}
 		}
 	}
@@ -334,7 +364,7 @@ func recordURLSecret(u *url.URL, sink map[string]struct{}) {
 	}
 }
 
-func recordSecret(raw any, sink map[string]struct{}, depth int, budget *int) {
+func recordSecret(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
 	if sink == nil || depth > MaxRecordDepth || raw == nil {
 		return
 	}
@@ -346,8 +376,8 @@ func recordSecret(raw any, sink map[string]struct{}, depth int, budget *int) {
 		return
 	}
 	*budget--
-	if inner, ok := unwrapMasked(raw); ok {
-		recordSecret(inner, sink, depth+1, budget)
+	if inner, ok := unwrapMasked(raw, unwrap); ok {
+		recordSecret(inner, sink, depth+1, budget, unwrap)
 		return
 	}
 	switch v := raw.(type) {
@@ -360,33 +390,33 @@ func recordSecret(raw any, sink map[string]struct{}, depth int, budget *int) {
 	case url.URL:
 		recordURLSecret(&v, sink)
 	case map[string]any:
-		recordSecretMapAny(v, sink, depth+1, budget)
+		recordSecretMapAny(v, sink, depth+1, budget, unwrap)
 	case []any:
-		recordSecretSliceAny(v, sink, depth+1, budget)
+		recordSecretSliceAny(v, sink, depth+1, budget, unwrap)
 	default:
-		recordSecretReflect(raw, sink, depth, budget)
+		recordSecretReflect(raw, sink, depth, budget, unwrap)
 	}
 }
 
-func recordSecretMapAny(m map[string]any, sink map[string]struct{}, depth int, budget *int) {
+func recordSecretMapAny(m map[string]any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
 	for _, child := range m {
 		if *budget <= 0 {
 			return
 		}
-		recordSecret(child, sink, depth, budget)
+		recordSecret(child, sink, depth, budget, unwrap)
 	}
 }
 
-func recordSecretSliceAny(s []any, sink map[string]struct{}, depth int, budget *int) {
+func recordSecretSliceAny(s []any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
 	for _, child := range s {
 		if *budget <= 0 {
 			return
 		}
-		recordSecret(child, sink, depth, budget)
+		recordSecret(child, sink, depth, budget, unwrap)
 	}
 }
 
-func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *int) {
+func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
 	rv := reflect.ValueOf(raw)
 	if rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
@@ -395,7 +425,7 @@ func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *i
 		if s, ok := raw.(fmt.Stringer); ok {
 			recordSecretString(s.String(), sink)
 		}
-		recordSecret(rv.Elem().Interface(), sink, depth+1, budget)
+		recordSecret(rv.Elem().Interface(), sink, depth+1, budget, unwrap)
 		return
 	}
 	if s, ok := raw.(fmt.Stringer); ok {
@@ -405,11 +435,11 @@ func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *i
 	case reflect.String:
 		recordSecretString(rv.String(), sink)
 	case reflect.Slice, reflect.Array:
-		recordSecretSeq(rv, sink, depth+1, budget)
+		recordSecretSeq(rv, sink, depth+1, budget, unwrap)
 	case reflect.Map:
 		iter := rv.MapRange()
 		for iter.Next() && *budget > 0 {
-			recordSecret(iter.Value().Interface(), sink, depth+1, budget)
+			recordSecret(iter.Value().Interface(), sink, depth+1, budget, unwrap)
 		}
 	case reflect.Struct:
 		for _, f := range rv.Fields() {
@@ -417,13 +447,13 @@ func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *i
 				break
 			}
 			if f.CanInterface() {
-				recordSecret(f.Interface(), sink, depth+1, budget)
+				recordSecret(f.Interface(), sink, depth+1, budget, unwrap)
 			}
 		}
 	}
 }
 
-func recordSecretSeq(rv reflect.Value, sink map[string]struct{}, depth int, budget *int) {
+func recordSecretSeq(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
 	if rv.Type().Elem().Kind() == reflect.Uint8 {
 		buf := make([]byte, rv.Len())
 		for i := range rv.Len() {
@@ -438,12 +468,16 @@ func recordSecretSeq(rv reflect.Value, sink map[string]struct{}, depth int, budg
 		if *budget <= 0 {
 			return
 		}
-		recordSecret(rv.Index(i).Interface(), sink, depth, budget)
+		recordSecret(rv.Index(i).Interface(), sink, depth, budget, unwrap)
 	}
 }
 
 // HarvestSecrets collects secrets from masked values and sensitive map entries up to a bounded node budget.
-func HarvestSecrets(value any, sink map[string]struct{}, key string, depth int, budget *int) {
+func HarvestSecrets(value any, sink map[string]struct{}, key string, unwrap MaskedUnwrapper) {
+	collectSecrets(value, sink, key, 0, nil, unwrap)
+}
+
+func collectSecrets(value any, sink map[string]struct{}, key string, depth int, budget *int, unwrap MaskedUnwrapper) {
 	if sink == nil || depth > MaxRecordDepth || value == nil {
 		return
 	}
@@ -456,12 +490,12 @@ func HarvestSecrets(value any, sink map[string]struct{}, key string, depth int, 
 	}
 	*budget--
 
-	if inner, isMasked := unwrapMasked(value); isMasked {
-		recordSecret(inner, sink, depth, budget)
+	if inner, isMasked := unwrapMasked(value, unwrap); isMasked {
+		recordSecret(inner, sink, depth, budget, unwrap)
 		return
 	}
-	if key != "" && ShouldMaskEntry(key, value) {
-		recordSecret(value, sink, depth, budget)
+	if key != "" && ShouldMaskEntry(key, value, unwrap) {
+		recordSecret(value, sink, depth, budget, unwrap)
 		return
 	}
 
@@ -471,204 +505,77 @@ func HarvestSecrets(value any, sink map[string]struct{}, key string, depth int, 
 		extractDSNSecrets(rv.String(), sink)
 	case reflect.Pointer:
 		if !rv.IsNil() {
-			HarvestSecrets(rv.Elem().Interface(), sink, key, depth+1, budget)
+			collectSecrets(rv.Elem().Interface(), sink, key, depth+1, budget, unwrap)
 		}
 	case reflect.Map:
-		harvestMapSecrets(rv, sink, depth+1, budget)
+		harvestMapSecrets(rv, sink, depth+1, budget, unwrap)
 	case reflect.Slice, reflect.Array:
-		harvestSeqSecrets(rv, sink, depth+1, budget)
+		harvestSeqSecrets(rv, sink, depth+1, budget, unwrap)
 	case reflect.Struct:
-		harvestStructSecrets(rv, sink, depth+1, budget)
+		harvestStructSecrets(rv, sink, depth+1, budget, unwrap)
 	}
 }
 
-func harvestMapSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int) {
+func harvestMapSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
 	iter := rv.MapRange()
 	for iter.Next() && *budget > 0 {
 		childKey := ""
 		if iter.Key().Kind() == reflect.String {
 			childKey = iter.Key().String()
 		}
-		HarvestSecrets(iter.Value().Interface(), sink, childKey, depth, budget)
+		collectSecrets(iter.Value().Interface(), sink, childKey, depth, budget, unwrap)
 	}
 }
 
-func harvestSeqSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int) {
+func isBuiltinScalarKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64,
+		reflect.Complex64, reflect.Complex128:
+		return true
+	default:
+		return false
+	}
+}
+
+func harvestSeqSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+	elem := rv.Type().Elem()
+	if elem.Kind() == reflect.Uint8 {
+		const maxHarvestBytes = 64 << 10
+		n := min(rv.Len(), maxHarvestBytes)
+		if rv.Kind() == reflect.Slice && elem.PkgPath() == "" {
+			extractDSNSecrets(string(rv.Bytes()[:n]), sink)
+			return
+		}
+		buf := make([]byte, n)
+		for i := range n {
+			if v := rv.Index(i).Uint(); v <= math.MaxUint8 {
+				buf[i] = byte(v)
+			}
+		}
+		extractDSNSecrets(string(buf), sink)
+		return
+	}
+	if elem.PkgPath() == "" && isBuiltinScalarKind(elem.Kind()) {
+		return
+	}
 	for i := range rv.Len() {
 		if *budget <= 0 {
 			return
 		}
-		HarvestSecrets(rv.Index(i).Interface(), sink, "", depth, budget)
+		collectSecrets(rv.Index(i).Interface(), sink, "", depth, budget, unwrap)
 	}
 }
 
-func harvestStructSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int) {
+func harvestStructSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
 	for sf, f := range rv.Fields() {
 		if *budget <= 0 {
 			return
 		}
 		if f.CanInterface() {
-			HarvestSecrets(f.Interface(), sink, sf.Name, depth, budget)
+			collectSecrets(f.Interface(), sink, sf.Name, depth, budget, unwrap)
 		}
-	}
-}
-
-// NormalizeValue converts deterministic Go values into JSON-safe normalized values.
-// Defined scalar types are accepted; raw byte slices, arbitrary structs, pointers, funcs, and chans are rejected.
-func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[string]struct{}, maxLen, depth int) (any, error) {
-	if forceMask {
-		recordSecret(value, sink, 0, nil)
-		return RedactedPlaceholder, nil
-	}
-	if inner, ok := unwrapMasked(value); ok {
-		recordSecret(inner, sink, 0, nil)
-		return RedactedPlaceholder, nil
-	}
-	if value == nil {
-		return nil, nil //nolint:nilnil // nil represents JSON null
-	}
-
-	rv := reflect.ValueOf(value)
-	switch rv.Kind() {
-	case reflect.Bool:
-		return rv.Bool(), nil
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32:
-		return int(rv.Int()), nil
-	case reflect.Int64:
-		return rv.Int(), nil
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return rv.Uint(), nil
-	case reflect.Float32:
-		f := rv.Float()
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return strconv.FormatFloat(f, 'g', -1, 32), nil
-		}
-		return float32(f), nil
-	case reflect.Float64:
-		f := rv.Float()
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return strconv.FormatFloat(f, 'g', -1, 64), nil
-		}
-		return f, nil
-	case reflect.String:
-		s := rv.String()
-		extractDSNSecrets(s, sink)
-		return SanitizeSingleLine(s, scrubber, maxLen, nil), nil
-	}
-
-	if depth >= MaxRecordDepth {
-		HarvestSecrets(value, sink, "", 0, nil)
-		return TruncationMarker, nil
-	}
-
-	switch rv.Kind() {
-	case reflect.Slice, reflect.Array:
-		return normalizeSlice(value, rv, scrubber, sink, maxLen, depth)
-	case reflect.Map:
-		return normalizeMap(rv, scrubber, sink, maxLen, depth)
-	default:
-		return nil, fmt.Errorf("record accepts JSON-safe scalars, slices, or string-keyed maps, not %T; pass an explicit deterministic string instead", value)
-	}
-}
-
-func normalizeSlice(value any, rv reflect.Value, scrubber *PathScrubber, sink map[string]struct{}, maxLen, depth int) (any, error) {
-	if rv.Type().Elem().Kind() == reflect.Uint8 {
-		return nil, fmt.Errorf("record does not accept raw %T; pass string(b) or claims.Mask(b) instead", value)
-	}
-	if rv.Kind() == reflect.Slice && rv.IsNil() {
-		return []any{}, nil
-	}
-	n := rv.Len()
-	items := make([]any, 0, min(n, MaxCollectionItems+1))
-	budget := MaxSecretHarvestNodes
-	for i := range n {
-		if i >= MaxCollectionItems {
-			if i == MaxCollectionItems {
-				items = append(items, TruncationMarker)
-			}
-			HarvestSecrets(rv.Index(i).Interface(), sink, "", 0, &budget)
-			continue
-		}
-		elem, err := NormalizeValue(rv.Index(i).Interface(), scrubber, false, sink, maxLen, depth+1)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, elem)
-	}
-	return items, nil
-}
-
-func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]struct{}, maxLen, depth int) (any, error) {
-	if rv.Type().Key().Kind() != reflect.String {
-		return nil, fmt.Errorf("record map keys must be string, got %s", rv.Type().Key())
-	}
-	if rv.IsNil() {
-		return map[string]any{}, nil
-	}
-	type kv struct {
-		k string
-		v any
-	}
-	pairs := make([]kv, 0, rv.Len())
-	iter := rv.MapRange()
-	for iter.Next() {
-		pairs = append(pairs, kv{k: iter.Key().String(), v: iter.Value().Interface()})
-	}
-	slices.SortFunc(pairs, func(a, b kv) int {
-		return cmp.Compare(a.k, b.k)
-	})
-	res := make(map[string]any, min(len(pairs), MaxCollectionItems+1))
-	budget := MaxSecretHarvestNodes
-	for i, pair := range pairs {
-		if i >= MaxCollectionItems {
-			if i == MaxCollectionItems {
-				res["_truncated"] = TruncationMarker
-			}
-			HarvestSecrets(pair.v, sink, pair.k, 0, &budget)
-			continue
-		}
-		cleanKey := SanitizeSingleLine(pair.k, scrubber, maxLen, nil)
-		if ShouldMaskEntry(pair.k, pair.v) {
-			recordSecret(pair.v, sink, 0, &budget)
-			res[cleanKey] = RedactedPlaceholder
-			continue
-		}
-		norm, err := NormalizeValue(pair.v, scrubber, false, sink, maxLen, depth+1)
-		if err != nil {
-			return nil, err
-		}
-		res[cleanKey] = norm
-	}
-	return res, nil
-}
-
-// ScrubJSONMap returns a new map with sorted, sanitized keys (max 128 bytes) and scrubbed values.
-func ScrubJSONMap(in map[string]any, secrets map[string]struct{}, scrubber *PathScrubber, maxValLen int) map[string]any {
-	out := make(map[string]any, len(in))
-	for _, k := range slices.Sorted(maps.Keys(in)) {
-		ck := SanitizeSingleLine(k, scrubber, 128, secrets)
-		if ck == "" {
-			continue
-		}
-		out[ck] = ScrubJSONValue(in[k], secrets, scrubber, maxValLen)
-	}
-	return out
-}
-
-// ScrubJSONValue recursively scrubs transient secrets and applies final length bounds to JSON values.
-func ScrubJSONValue(value any, secrets map[string]struct{}, scrubber *PathScrubber, maxLen int) any {
-	switch v := value.(type) {
-	case string:
-		return SanitizeSingleLine(v, scrubber, maxLen, secrets)
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = ScrubJSONValue(item, secrets, scrubber, maxLen)
-		}
-		return out
-	case map[string]any:
-		return ScrubJSONMap(v, secrets, scrubber, maxLen)
-	default:
-		return value
 	}
 }

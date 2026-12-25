@@ -21,11 +21,17 @@ import (
 
 const (
 	// ModulePath identifies the library import path for full-module coverage checks.
-	ModulePath      = "github.com/fmind/go-claims"
-	maxLineBytes    = 4 << 20 // 4 MiB per NDJSON event line
-	maxAttrParts    = 2048
-	maxStderrBytes  = 64 << 10
-	maxGoListOutput = 8 << 20
+	ModulePath            = "github.com/fmind/go-claims"
+	maxLineBytes          = 4 << 20 // 4 MiB per NDJSON event line
+	maxAttrParts          = 2048
+	maxStderrBytes        = 64 << 10
+	maxGoListOutput       = 32 << 20
+	maxStreamEvents       = 50_000
+	maxStreamBytes        = 64 << 20
+	maxDecodedEventsBytes = 32 << 20
+	maxPendingAttrStreams = 1024
+	maxPendingAttrBytes   = 16 << 20
+	maxTestKeyLen         = 512
 )
 
 // TestEvent matches Go's cmd/test2json TestEvent struct including Go 1.25+ Attr fields.
@@ -79,7 +85,10 @@ type streamParser struct {
 	finished           map[string]string
 	execTop            map[string]map[string]struct{}
 	events             []indexedWireEvent
+	decodedEventBytes  int
 	attrParts          map[testKey]*pendingAttrPart
+	pendingAttrBytes   int
+	eventCount         int
 	firstErr           map[testKey]string
 	testFailed         map[testKey]bool
 	failedTestSet      map[string]struct{}
@@ -103,6 +112,10 @@ func newStreamParser(repoRoot string) *streamParser {
 }
 
 func (p *streamParser) handleEvent(te TestEvent) error {
+	p.eventCount++
+	if p.eventCount > maxStreamEvents {
+		return fmt.Errorf("go test JSON stream exceeded %d events", maxStreamEvents)
+	}
 	if te.FailedBuild != "" {
 		p.recordFailedBuild(te)
 		return nil
@@ -177,10 +190,14 @@ func (p *streamParser) recordRun(te TestEvent) {
 }
 
 func (p *streamParser) decodeAndAppendWireEvent(pkg, test, raw string) error {
+	if p.decodedEventBytes+len(raw) > maxDecodedEventsBytes {
+		return fmt.Errorf("decoded claim events exceeded %d bytes", maxDecodedEventsBytes)
+	}
 	var ev model.WireEvent
 	if err := json.Unmarshal([]byte(raw), &ev, json.WithUnmarshalers(model.ExactNumberUnmarshalers())); err != nil {
 		return fmt.Errorf("decode %s attribute on %s.%s: %w", model.AttrName, pkg, test, err)
 	}
+	p.decodedEventBytes += len(raw)
 	p.events = append(p.events, indexedWireEvent{pkg: pkg, test: test, ev: ev})
 	return nil
 }
@@ -219,6 +236,9 @@ func (p *streamParser) recordAttrPart(te TestEvent) error {
 	if idx < 1 || idx > total {
 		return fmt.Errorf("out-of-range %s index %d/%d on %s.%s", model.AttrPartName, idx, total, te.Package, te.Test)
 	}
+	if len(te.Package) > maxTestKeyLen || len(te.Test) > maxTestKeyLen {
+		return fmt.Errorf("%s package/test identifier exceeded %d bytes", model.AttrPartName, maxTestKeyLen)
+	}
 
 	tk := testKey{pkg: te.Package, test: te.Test}
 	part, err := p.ensureAttrPart(tk, idx, total)
@@ -228,10 +248,15 @@ func (p *streamParser) recordAttrPart(te TestEvent) error {
 	if part.buf.Len()+len(chunk) > maxLineBytes {
 		return fmt.Errorf("%s payload exceeded %d bytes on %s.%s", model.AttrPartName, maxLineBytes, te.Package, te.Test)
 	}
+	if p.pendingAttrBytes+len(chunk) > maxPendingAttrBytes {
+		return fmt.Errorf("%s pending bytes exceeded %d", model.AttrPartName, maxPendingAttrBytes)
+	}
 	part.buf.WriteString(chunk)
+	p.pendingAttrBytes += len(chunk)
 	part.nextIdx++
 	if idx == total {
 		raw := part.buf.String()
+		p.pendingAttrBytes -= part.buf.Len()
 		delete(p.attrParts, tk)
 		return p.decodeAndAppendWireEvent(te.Package, te.Test, raw)
 	}
@@ -243,6 +268,9 @@ func (p *streamParser) ensureAttrPart(tk testKey, idx, total int) (*pendingAttrP
 	if idx == 1 {
 		if part != nil {
 			return nil, fmt.Errorf("overlapping %s stream on %s.%s", model.AttrPartName, tk.pkg, tk.test)
+		}
+		if len(p.attrParts) >= maxPendingAttrStreams {
+			return nil, fmt.Errorf("too many concurrent %s streams (limit %d)", model.AttrPartName, maxPendingAttrStreams)
 		}
 		part = &pendingAttrPart{total: total, nextIdx: 1}
 		p.attrParts[tk] = part
@@ -272,7 +300,7 @@ func (p *streamParser) recordOutput(te TestEvent) {
 	if te.Test != "" {
 		tk := testKey{pkg: te.Package, test: te.Test}
 		if _, exists := p.firstErr[tk]; !exists {
-			p.firstErr[tk] = trimmed
+			p.firstErr[tk] = sanitize.SanitizeSingleLine(trimmed, p.scrubber, sanitize.MaxStringLen, nil)
 		}
 	}
 	if p.failureSummary == "" {
@@ -359,7 +387,12 @@ func ParseStream(r io.Reader, repoRoot string) (StreamResult, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64<<10), maxLineBytes)
 
+	var readBytes int
 	for scanner.Scan() {
+		readBytes += len(scanner.Bytes()) + 1
+		if readBytes > maxStreamBytes {
+			return StreamResult{}, fmt.Errorf("go test JSON stream exceeded %d bytes", maxStreamBytes)
+		}
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 || line[0] != '{' {
 			continue
@@ -408,9 +441,9 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 	cmd := exec.CommandContext(cmdCtx, "go", args...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices
 	cmd.Dir = repoRoot
 	cmd.WaitDelay = 5 * time.Second
-	configureProcessTree(cmd)
-	var stderr boundedBuffer
-	stderr.limit = maxStderrBytes
+	ConfigureProcessTree(cmd)
+	var stderr BoundedBuffer
+	stderr.Limit = maxStderrBytes
 	cmd.Stderr = &stderr
 
 	stdout, err := cmd.StdoutPipe()
@@ -448,14 +481,16 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 	return res, nil
 }
 
-type boundedBuffer struct {
+// BoundedBuffer captures up to Limit bytes and records whether output was truncated.
+type BoundedBuffer struct {
 	buf       bytes.Buffer
-	limit     int
+	Limit     int
 	truncated bool
 }
 
-func (b *boundedBuffer) Write(p []byte) (int, error) {
-	rem := b.limit - b.buf.Len()
+// Write appends up to Limit bytes, discarding excess and recording truncation.
+func (b *BoundedBuffer) Write(p []byte) (int, error) {
+	rem := b.Limit - b.buf.Len()
 	if len(p) > rem {
 		b.truncated = true
 		if rem > 0 {
@@ -469,6 +504,12 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (b *boundedBuffer) String() string {
+// String returns the captured bytes.
+func (b *BoundedBuffer) String() string {
 	return b.buf.String()
+}
+
+// Truncated reports whether any written bytes exceeded Limit.
+func (b *BoundedBuffer) Truncated() bool {
+	return b.truncated
 }

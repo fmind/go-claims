@@ -2,6 +2,7 @@ package claims_test
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -401,14 +402,53 @@ func TestMaskedValueContract(t *testing.T) {
 	t.Parallel()
 
 	mv := claims.Mask("synth-val")
-	if got := mv.Raw(); got != "synth-val" {
-		t.Errorf("Raw() = %v, want %q", got, "synth-val")
-	}
 	if got := mv.String(); got != "***" {
 		t.Errorf("String() = %q, want %q", got, "***")
 	}
 	if got := mv.GoString(); got != `MaskedValue("***")` {
 		t.Errorf("GoString() = %q, want %q", got, `MaskedValue("***")`)
+	}
+	if got := string(claims.Implemented); got != "implemented" {
+		t.Errorf("claims.Implemented = %q, want %q", got, "implemented")
+	}
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_rawtype_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+type rawString string
+
+func (r rawString) Raw() any { return string(r) }
+
+var mod = claims.Module{Slug: "rawtype", Title: "RawType", Description: "Unrelated Raw method stays unmasked."}
+
+func TestUnrelatedRawNotMasked(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "RAW-1",
+		Title:  "Unrelated type with Raw method is not treated as MaskedValue",
+		Status: claims.Implemented,
+	}, func(c *claims.C) {
+		c.Case(claims.Case{Name: "explicit-impl", Status: claims.Implemented}, func(sub *claims.C) {
+			sub.Record("label", rawString("plain-visible"))
+		})
+	})
+}
+`,
+	})
+	if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "rawtype.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"value": "plain-visible"`) {
+		t.Fatalf("unrelated Raw() value was falsely masked:\n%s", data)
 	}
 }
 
@@ -703,5 +743,106 @@ func TestBigClaimEvent(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "item-29 ") || !strings.Contains(string(data), "BIG-1") {
 		t.Fatalf("big.json missing round-tripped content:\n%s", string(data))
+	}
+}
+
+func TestMaskedValueMarshalTextAndJSON(t *testing.T) {
+	t.Parallel()
+
+	mv := claims.Mask("synth-marshal-secret-111")
+	text, err := mv.MarshalText()
+	if err != nil {
+		t.Fatalf("MarshalText error: %v", err)
+	}
+	if string(text) != "***" {
+		t.Fatalf("MarshalText = %q, want %q", string(text), "***")
+	}
+	js, err := json.Marshal(mv)
+	if err != nil {
+		t.Fatalf("json.Marshal(MaskedValue) error: %v", err)
+	}
+	if string(js) != `"***"` {
+		t.Fatalf("json.Marshal(MaskedValue) = %s, want %q", js, "***")
+	}
+}
+
+func TestTodoContextCanceledBeforeCleanups(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_todoctx_test.go": `package demo_test
+
+import (
+	"sync"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "todoctx", Title: "TodoCtx", Description: "Todo context lifecycle."}
+
+func TestTodoCtxCleanup(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "TCTX-1",
+		Title:  "Todo context cancels before cleanup waits",
+		Status: claims.Todo,
+		Reason: "pending",
+	}, func(c *claims.C) {
+		ctx := c.Context()
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-ctx.Done()
+		})
+		c.Cleanup(wg.Wait)
+		c.Fatal("expected todo fail")
+	})
+}
+`,
+	})
+	if out, code := runGoTestCmd(t, repo, "-timeout=15s", "./..."); code != 0 {
+		t.Fatalf("todo context lifecycle test failed or deadlocked (code %d):\n%s", code, out)
+	}
+}
+
+func TestHelperFunctionAttributesClaimFile(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"helper_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func runWrappedClaim(t *testing.T, id string) {
+	t.Helper()
+	claims.Test(t, claims.Spec{
+		Module: claims.Module{Title: "Wrapped"},
+		ID:     id,
+		Title:  "Helper attributes claim file",
+	}, func(c *claims.C) {
+		c.Note("ok")
+	})
+}
+`,
+		"claim_wrapped_test.go": `package demo_test
+
+import "testing"
+
+func TestWrapped(t *testing.T) {
+	runWrappedClaim(t, "WRP-1")
+}
+`,
+	})
+	if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+		t.Fatalf("generate failed for helper-wrapped claim: %s", stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "wrapped.json"))
+	if err != nil {
+		t.Fatalf("expected derived slug wrapped.json: %v", err)
+	}
+	if !strings.Contains(string(data), `"path": "claim_wrapped_test.go"`) {
+		t.Fatalf("expected claim_wrapped_test.go source attribution, got:\n%s", data)
 	}
 }

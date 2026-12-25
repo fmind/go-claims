@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -872,5 +873,206 @@ func TestParseStreamChunkedAttrParts(t *testing.T) {
 				t.Fatalf("ParseStream(%s) err = %v, want %q", tc.name, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseStreamEventAndAttrBounds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects excessive concurrent attr part streams", func(t *testing.T) {
+		t.Parallel()
+		var b strings.Builder
+		b.WriteString(`{"Action":"start","Package":"example.com/flood"}` + "\n")
+		for i := range 1026 {
+			b.WriteString(`{"Action":"attr","Package":"example.com/flood","Test":"T`)
+			b.WriteString(strconv.Itoa(i))
+			b.WriteString(`","Key":"` + model.AttrPartName + `","Value":"1/2:x"}` + "\n")
+		}
+		if _, err := runner.ParseStream(strings.NewReader(b.String()), ""); err == nil || !strings.Contains(err.Error(), "too many concurrent") {
+			t.Fatalf("expected concurrent attrPart limit error, got %v", err)
+		}
+	})
+
+	t.Run("rejects excessive total stream events", func(t *testing.T) {
+		t.Parallel()
+		line := `{"Action":"output","Package":"example.com/flood","Output":"x\n"}` + "\n"
+		stream := strings.Repeat(line, 50_005)
+		if _, err := runner.ParseStream(strings.NewReader(stream), ""); err == nil || !strings.Contains(err.Error(), "exceeded") {
+			t.Fatalf("expected stream event cap error, got %v", err)
+		}
+	})
+}
+
+func TestCheckPartialRunTestMainAndOverlay(t *testing.T) {
+	t.Parallel()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Clean(filepath.Join(cwd, "..", ".."))
+
+	t.Run("does not re-run TestMain during scope check", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		goMod := "module example.com/tmcount\n\ngo 1.27\n\nrequire github.com/fmind/go-claims v0.0.0\n\nreplace github.com/fmind/go-claims => " + repoRoot + "\n"
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte(goMod), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		counter := filepath.Join(repo, "runs.log")
+		src := `package tmcount_test
+
+import (
+	"os"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestMain(m *testing.M) {
+	f, err := os.OpenFile(` + "`" + counter + "`" + `, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		panic(err)
+	}
+	_, _ = f.WriteString("run\n")
+	_ = f.Close()
+	os.Exit(m.Run())
+}
+
+func TestClaim(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: claims.Module{Slug: "tmc", Title: "TMC"}, ID: "TMC-1", Title: "Runs once"}, func(c *claims.C) {})
+}
+`
+		if err := os.WriteFile(filepath.Join(repo, "claim_tmc_test.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest error: %v", err)
+		}
+		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); reason != "" {
+			t.Fatalf("CheckPartialRun unexpected reason: %q", reason)
+		}
+		data, err := os.ReadFile(counter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(data), "run\n"); got != 1 {
+			t.Fatalf("TestMain executed %d times, want 1", got)
+		}
+	})
+
+	t.Run("catches TestMain exiting zero before m.Run", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		goMod := "module example.com/tmskip\n\ngo 1.27\n\nrequire github.com/fmind/go-claims v0.0.0\n\nreplace github.com/fmind/go-claims => " + repoRoot + "\n"
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte(goMod), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		src := `package tmskip_test
+
+import (
+	"os"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestMain(m *testing.M) {
+	os.Exit(0)
+}
+
+func TestSkippedClaim(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: claims.Module{Slug: "tms", Title: "TMS"}, ID: "TMS-1", Title: "Skipped"}, func(c *claims.C) {})
+}
+`
+		if err := os.WriteFile(filepath.Join(repo, "claim_tms_test.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest error: %v", err)
+		}
+		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); !strings.Contains(reason, "TestSkippedClaim") {
+			t.Fatalf("expected CheckPartialRun to catch skipped TestSkippedClaim, got %q", reason)
+		}
+	})
+
+	t.Run("honors relative -overlay file", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		goMod := "module example.com/ovl\n\ngo 1.27\n\nrequire github.com/fmind/go-claims v0.0.0\n\nreplace github.com/fmind/go-claims => " + repoRoot + "\n"
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte(goMod), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		orig := `package ovl_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestBase(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: claims.Module{Slug: "ovl", Title: "Ovl"}, ID: "OVL-1", Title: "Base"}, func(c *claims.C) {})
+}
+`
+		alt := orig + "\nfunc TestOverlayAdded(t *testing.T) {}\n"
+		if err := os.WriteFile(filepath.Join(repo, "claim_ovl_test.go"), []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		altPath := filepath.Join(repo, "alt_test.go.ovl")
+		if err := os.WriteFile(altPath, []byte(alt), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		overlayJSON := `{"Replace":{"claim_ovl_test.go":"alt_test.go.ovl"}}`
+		if err := os.WriteFile(filepath.Join(repo, "overlay.json"), []byte(overlayJSON), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest error: %v", err)
+		}
+		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, []string{"-overlay=overlay.json"}, res, true); !strings.Contains(reason, "TestOverlayAdded") {
+			t.Fatalf("expected CheckPartialRun with relative -overlay value to detect missing TestOverlayAdded, got %q", reason)
+		}
+	})
+}
+
+func TestCheckPartialRunOverlayFromGOFLAGS(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Clean(filepath.Join(cwd, "..", ".."))
+	repo := t.TempDir()
+	goMod := "module example.com/ovlgf\n\ngo 1.27\n\nrequire github.com/fmind/go-claims v0.0.0\n\nreplace github.com/fmind/go-claims => " + repoRoot + "\n"
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := `package ovlgf_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestBase(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: claims.Module{Slug: "ovlgf", Title: "OvlGF"}, ID: "OVLGF-1", Title: "Base"}, func(c *claims.C) {})
+}
+`
+	if err := os.WriteFile(filepath.Join(repo, "claim_ovlgf_test.go"), []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "alt_test.go.ovl"), []byte(orig+"\nfunc TestGFAdded(t *testing.T) {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "overlay.json"), []byte(`{"Replace":{"claim_ovlgf_test.go":"alt_test.go.ovl"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+	if err != nil {
+		t.Fatalf("RunGoTest error: %v", err)
+	}
+	t.Setenv("GOFLAGS", "-overlay=overlay.json")
+	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); !strings.Contains(reason, "TestGFAdded") {
+		t.Fatalf("expected CheckPartialRun with GOFLAGS=-overlay to detect missing TestGFAdded, got %q", reason)
 	}
 }

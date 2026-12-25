@@ -456,10 +456,7 @@ func TestReportStdinEdgeCasesAndFailureFormatting(t *testing.T) {
 			t.Fatalf("Generate(>5 failed tests) err = %v, want (+2 more)", err)
 		}
 
-		pkgOnlyFail := strings.Join([]string{
-			`{"Action":"start","Package":"example.com/pkgfail"}`,
-			`{"Action":"fail","Package":"example.com/pkgfail"}`,
-		}, "\n")
+		pkgOnlyFail := `{"Action":"start","Package":"example.com/pkgfail"}` + "\n" + `{"Action":"fail","Package":"example.com/pkgfail"}`
 		if _, err := claims.Check(t.Context(), claims.Options{
 			Root:  repo,
 			Stdin: strings.NewReader(pkgOnlyFail),
@@ -523,10 +520,7 @@ func TestReportStdinEdgeCasesAndFailureFormatting(t *testing.T) {
 		t.Parallel()
 		repo := t.TempDir()
 
-		emptyStream := strings.Join([]string{
-			`{"Action":"start","Package":"example.com/empty"}`,
-			`{"Action":"pass","Package":"example.com/empty"}`,
-		}, "\n")
+		emptyStream := `{"Action":"start","Package":"example.com/empty"}` + "\n" + `{"Action":"pass","Package":"example.com/empty"}`
 		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(emptyStream)}); err == nil || !strings.Contains(err.Error(), "zero claims executed") {
 			t.Fatalf("Generate(empty, non-draft) err = %v, want zero claims error", err)
 		}

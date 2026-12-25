@@ -98,7 +98,7 @@ func (col *collector) recordSkip(msg string) {
 func (col *collector) addNote(text string) {
 	col.mu.Lock()
 	defer col.mu.Unlock()
-	sanitize.HarvestSecrets(text, col.secrets, "", 0, nil)
+	sanitize.HarvestSecrets(text, col.secrets, "", unwrapMaskedValue)
 	if col.recordsTruncated {
 		return
 	}
@@ -118,11 +118,11 @@ func (col *collector) addRecord(key string, value any) error {
 	col.mu.Lock()
 	defer col.mu.Unlock()
 	if col.recordsTruncated {
-		sanitize.HarvestSecrets(value, col.secrets, key, 0, nil)
+		sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
 		return nil
 	}
 	if len(col.records) >= maxRecordsPerCase {
-		sanitize.HarvestSecrets(value, col.secrets, key, 0, nil)
+		sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
 		col.records = append(col.records, pendingRecord{kind: "text_str", rawVal: sanitize.TruncationMarker})
 		col.recordsTruncated = true
 		return nil

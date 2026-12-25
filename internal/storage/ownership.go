@@ -402,9 +402,9 @@ func WriteClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) erro
 		return err
 	}
 
-	claimsRoot, err := repoRootHandle.OpenRoot(relDir)
+	claimsRoot, err := openClaimsRoot(repoRootHandle, relDir)
 	if err != nil {
-		return fmt.Errorf("open claims dir %q: %w", relDir, err)
+		return err
 	}
 	defer func() { _ = claimsRoot.Close() }()
 
@@ -514,7 +514,7 @@ func CheckClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) ([]s
 		return nil, "", err
 	}
 
-	info, err := repoRootHandle.Lstat(relDir)
+	_, err = repoRootHandle.Lstat(relDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		missing := make([]string, 0, len(desired))
 		for _, name := range slices.Sorted(maps.Keys(desired)) {
@@ -525,13 +525,10 @@ func CheckClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) ([]s
 	if err != nil {
 		return nil, "", fmt.Errorf("lstat claims dir %q: %w", relDir, err)
 	}
-	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-		return nil, "", fmt.Errorf("claims directory %q must be a regular directory", relDir)
-	}
 
-	claimsRoot, err := repoRootHandle.OpenRoot(relDir)
+	claimsRoot, err := openClaimsRoot(repoRootHandle, relDir)
 	if err != nil {
-		return nil, "", fmt.Errorf("open claims dir %q: %w", relDir, err)
+		return nil, "", err
 	}
 	defer func() { _ = claimsRoot.Close() }()
 

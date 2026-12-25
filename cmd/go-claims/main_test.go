@@ -42,9 +42,8 @@ func TestMain(m *testing.M) {
 	} else {
 		binPath = bin
 	}
-	code := m.Run()
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	defer func() { _ = os.RemoveAll(dir) }()
+	m.Run()
 }
 
 func runBin(t *testing.T, workDir string, args ...string) (stdout, stderr string, code int) {

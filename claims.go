@@ -1,6 +1,7 @@
 package claims
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -38,12 +39,12 @@ func Version() string {
 }
 
 // Status represents a claim's declared lifecycle status.
-// The zero value ("") means Implemented.
+// Both the zero value ("") and Implemented denote an active claim.
 type Status string
 
 const (
-	// Implemented is the default active claim status.
-	Implemented Status = ""
+	// Implemented is the default active claim status (the zero value "" is also accepted).
+	Implemented Status = "implemented"
 	//nolint:godox // Todo is the exported Status constant name
 	// Todo marks a planned claim that runs as a strict expected failure.
 	Todo Status = "todo"
@@ -64,9 +65,18 @@ func Mask(v any) MaskedValue {
 	return MaskedValue{raw: v}
 }
 
-// Raw returns the underlying secret value for eager harvesting.
-func (m MaskedValue) Raw() any {
-	return m.raw
+func unwrapMaskedValue(v any) (any, bool) {
+	switch m := v.(type) {
+	case MaskedValue:
+		return m.raw, true
+	case *MaskedValue:
+		if m == nil {
+			return nil, true
+		}
+		return m.raw, true
+	default:
+		return nil, false
+	}
 }
 
 // String always returns "***" so fmt formatting never leaks secrets.
@@ -77,6 +87,11 @@ func (m MaskedValue) String() string {
 // GoString always returns a redacted representation.
 func (m MaskedValue) GoString() string {
 	return `MaskedValue("***")`
+}
+
+// MarshalText always emits "***" so text and JSON encoders never expose secrets or empty objects.
+func (m MaskedValue) MarshalText() ([]byte, error) {
+	return []byte(sanitize.RedactedPlaceholder), nil
 }
 
 // Module defines report-level metadata shared across claims in a test file.
@@ -129,14 +144,14 @@ type claimMeta struct {
 
 func normalizeDeclaredStatus(s Status) (model.DeclaredStatus, error) {
 	switch s {
-	case Implemented, "implemented":
+	case "", Implemented:
 		return model.DeclaredImplemented, nil
 	case Todo:
 		return model.DeclaredTodo, nil
 	case Skipped:
 		return model.DeclaredSkipped, nil
 	default:
-		return "", fmt.Errorf("invalid claim status %q; expected \"\", \"todo\", or \"skipped\"", s)
+		return "", fmt.Errorf("invalid claim status %q; expected \"\", \"implemented\", \"todo\", or \"skipped\"", s)
 	}
 }
 
@@ -178,7 +193,7 @@ func runTest(t *testing.T, spec Spec, fn func(c *C), callerSkip int) {
 		t.Fatal("claims.Test: callback fn is required")
 	}
 
-	_, callerFile, callerLine, ok := runtime.Caller(callerSkip)
+	callerFile, callerLine, ok := resolveCallerFrame(callerSkip)
 	if !ok {
 		t.Fatal("claims.Test: failed to determine caller source location")
 	}
@@ -336,11 +351,19 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 
 func runTodoIsolated(c *C, fn func(c *C)) (model.ClaimStatus, string) {
 	var panicked bool
+	todoCtx, todoCancel := context.WithCancel(c.TB.Context())
+	defer todoCancel()
+	c.todoMu.Lock()
+	c.todoCtx = todoCtx
+	c.todoMu.Unlock()
+
 	done := make(chan struct{})
 
 	go func() {
 		defer close(done)
 		defer func() {
+			// Cancel c.Context() before draining Todo cleanups to match testing.TB.Context().
+			todoCancel()
 			// Drain cleanups LIFO in isolated goroutines so Fatal/Goexit in one
 			// cleanup never aborts earlier cleanups and nested cleanups still execute.
 			for {
@@ -498,13 +521,13 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 func normalizeEntry(key string, value any, scrubber *sanitize.PathScrubber, secrets map[string]struct{}) (cleanKey string, normVal any, ok bool, err error) {
 	cleanKey = sanitize.SanitizeSingleLine(key, scrubber, sanitize.MaxRawCaptureLen, nil)
 	if cleanKey == "" {
-		sanitize.HarvestSecrets(value, secrets, key, 0, nil)
+		sanitize.HarvestSecrets(value, secrets, key, unwrapMaskedValue)
 		return "", nil, false, nil
 	}
-	forceMask := sanitize.ShouldMaskEntry(key, value)
-	normVal, err = sanitize.NormalizeValue(value, scrubber, forceMask, secrets, sanitize.MaxRawCaptureLen, 0)
+	forceMask := sanitize.ShouldMaskEntry(key, value, unwrapMaskedValue)
+	normVal, err = sanitize.NormalizeValue(value, scrubber, forceMask, secrets, sanitize.MaxRawCaptureLen, unwrapMaskedValue)
 	if err != nil {
-		sanitize.HarvestSecrets(value, secrets, key, 0, nil)
+		sanitize.HarvestSecrets(value, secrets, key, unwrapMaskedValue)
 		return "", nil, false, err
 	}
 	return cleanKey, normVal, true, nil
@@ -517,7 +540,7 @@ func normalizeParams(params Params, scrubber *sanitize.PathScrubber) (map[string
 	for _, k := range slices.Sorted(maps.Keys(params)) {
 		raw := params[k]
 		if firstErr != nil {
-			sanitize.HarvestSecrets(raw, secrets, k, 0, nil)
+			sanitize.HarvestSecrets(raw, secrets, k, unwrapMaskedValue)
 			continue
 		}
 		cleanKey, norm, ok, err := normalizeEntry(k, raw, scrubber, secrets)
@@ -563,6 +586,36 @@ var (
 	repoRootCache sync.Map // map[string]string
 	modPathCache  sync.Map // map[string]string
 )
+
+func resolveCallerFrame(callerSkip int) (file string, line int, ok bool) {
+	var pcs [32]uintptr
+	// Add 2 to account for runtime.Callers and resolveCallerFrame itself.
+	n := runtime.Callers(callerSkip+2, pcs[:])
+	if n == 0 {
+		return "", 0, false
+	}
+	frames := runtime.CallersFrames(pcs[:n])
+	firstFile, firstLine, hasFirst := "", 0, false
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "testing.tRunner" {
+			break
+		}
+		if !hasFirst && frame.File != "" {
+			firstFile, firstLine, hasFirst = frame.File, frame.Line, true
+		}
+		if isClaimTestFilename(filepath.ToSlash(frame.File)) {
+			return frame.File, frame.Line, true
+		}
+		if !more {
+			break
+		}
+	}
+	if hasFirst {
+		return firstFile, firstLine, true
+	}
+	return "", 0, false
+}
 
 func resolveSourceLocation(callerFile string) (repoRoot, relSource string) {
 	if filepath.IsAbs(callerFile) {

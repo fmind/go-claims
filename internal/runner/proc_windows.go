@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-func configureProcessTree(cmd *exec.Cmd) {
+// ConfigureProcessTree terminates the child process tree via taskkill on cancellation on Windows.
+func ConfigureProcessTree(cmd *exec.Cmd) {
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

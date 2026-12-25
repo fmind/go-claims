@@ -9,18 +9,17 @@
 //
 //	generate (gen)  Run go test and write deterministic claims/ reports
 //	check           Verify committed claims/ reports match test execution
-//	cover           Run merged unit + black-box GOCOVERDIR coverage gate
 //	preview         Print rendered Markdown to stdout without writing disk
 //	schema          Print the embedded Draft 2020-12 JSON Schema v1
 //	version         Print the go-claims version
 //	help            Show this help message
 //
-// Common flags:
+// Report flags (generate, check, preview):
 //
 //	-dir string     output directory relative to repository root (default "claims")
 //	-root string    repository root directory (defaults to cwd)
 //	-source-lines   include #L line numbers in source links and JSON
-//	-race           pass -race to go test
+//	-race           pass -race to go test (default false)
 //	-stdin          read go test -json stream from stdin instead of invoking go test
 //
 // generate and check add -formats (default "json,markdown"), -draft (allow

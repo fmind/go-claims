@@ -14,8 +14,6 @@ import (
 	"strings"
 
 	"github.com/fmind/go-claims"
-	"github.com/fmind/go-claims/internal/cover"
-	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/runner"
 )
 
@@ -30,7 +28,6 @@ const usageText = `Usage: go-claims <command> [flags] [packages...] [-- <go test
 Commands:
   generate (gen)  Run go test and write deterministic claims/ reports
   check           Verify committed claims/ reports match test execution
-  cover           Run merged unit + black-box GOCOVERDIR coverage gate
   preview         Print rendered Markdown to stdout without writing disk
   schema          Print the embedded Draft 2020-12 JSON Schema v1
   version         Print the go-claims version
@@ -44,13 +41,8 @@ type errorEnvelope struct {
 	Message   string   `json:"message"`
 }
 
-var reportValueFlags = map[string]bool{
-	"-dir":      true,
-	"--dir":     true,
-	"-root":     true,
-	"--root":    true,
-	"-formats":  true,
-	"--formats": true,
+type boolFlagger interface {
+	IsBoolFlag() bool
 }
 
 func isTTY(w io.Writer) bool {
@@ -96,7 +88,7 @@ func parseBoolToken(v string) (val, ok bool) {
 	}
 }
 
-func prescanJSONFlag(args []string, valueFlags map[string]bool) bool {
+func prescanJSONFlag(fs *flag.FlagSet, args []string) bool {
 	seenJSON := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -106,20 +98,25 @@ func prescanJSONFlag(args []string, valueFlags map[string]bool) bool {
 		if a == "-h" || a == "--help" {
 			return false
 		}
-		if valueFlags[a] {
-			i++
+		if !strings.HasPrefix(a, "-") || a == "-" {
 			continue
 		}
-		switch {
-		case a == "-json" || a == "--json":
-			seenJSON = true
-		case strings.HasPrefix(a, "-json="):
-			if b, ok := parseBoolToken(strings.TrimPrefix(a, "-json=")); ok {
+		trimmed := strings.TrimLeft(a, "-")
+		name, val, hasEq := strings.Cut(trimmed, "=")
+		if name == "json" && fs.Lookup("json") != nil {
+			if !hasEq {
+				seenJSON = true
+			} else if b, ok := parseBoolToken(val); ok {
 				seenJSON = b
 			}
-		case strings.HasPrefix(a, "--json="):
-			if b, ok := parseBoolToken(strings.TrimPrefix(a, "--json=")); ok {
-				seenJSON = b
+			continue
+		}
+		if hasEq {
+			continue
+		}
+		if f := fs.Lookup(name); f != nil {
+			if bf, ok := f.Value.(boolFlagger); !ok || !bf.IsBoolFlag() {
+				i++
 			}
 		}
 	}
@@ -160,8 +157,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runReportCmd(ctx, "generate", rest, stdin, stdout, stderr)
 	case "check":
 		return runReportCmd(ctx, "check", rest, stdin, stdout, stderr)
-	case "cover":
-		return runCoverCmd(ctx, rest, stdout, stderr)
 	case "preview":
 		return runReportCmd(ctx, "preview", rest, stdin, stdout, stderr)
 	default:
@@ -171,7 +166,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 }
 
 func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
-	asJSON := prescanJSONFlag(rest, nil)
 	fs := flag.NewFlagSet("go-claims version", flag.ContinueOnError)
 	var parseBuf bytes.Buffer
 	fs.SetOutput(&parseBuf)
@@ -180,6 +174,7 @@ func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
 		parseBuf.WriteString("Usage: go-claims version\n\nPrint the go-claims version\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
+	asJSON := prescanJSONFlag(fs, rest)
 
 	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -262,14 +257,19 @@ func validateReportInputs(stderr io.Writer, mode string, patterns []string, form
 			_ = failUsage(stderr, mode, "-json cannot be combined with -test-json", true)
 			return nil, false
 		}
-		fmts = parseFormatsFlag(formatsRaw)
-		if len(fmts) == 0 {
+		rawFmts := splitCommaList(formatsRaw)
+		if len(rawFmts) == 0 {
 			_ = failUsage(stderr, mode, "-formats must specify at least one format (json, markdown)", asJSON)
 			return nil, false
 		}
-		if _, err := model.ParseFormats(fmts); err != nil {
-			_ = failUsage(stderr, mode, err.Error(), asJSON)
-			return nil, false
+		fmts = make([]claims.Format, len(rawFmts))
+		for i, f := range rawFmts {
+			lower := strings.ToLower(f)
+			if lower != string(claims.FormatJSON) && lower != string(claims.FormatMarkdown) {
+				_ = failUsage(stderr, mode, fmt.Sprintf("invalid format %q; expected \"markdown\" or \"json\"", f), asJSON)
+				return nil, false
+			}
+			fmts[i] = claims.Format(lower)
 		}
 	}
 	if len(patterns) > 0 {
@@ -283,7 +283,6 @@ func validateReportInputs(stderr io.Writer, mode string, patterns []string, form
 
 func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flagArgs, extraTestArgs := splitDashDash(args)
-	asJSON := mode != "preview" && prescanJSONFlag(flagArgs, reportValueFlags)
 
 	fs := flag.NewFlagSet("go-claims "+mode, flag.ContinueOnError)
 	var parseBuf bytes.Buffer
@@ -309,6 +308,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON summary on stdout and error envelope on stderr")
 		fs.BoolVar(&testJSON, "test-json", false, "stream raw go test -json events to stdout (omits summary on success)")
 	}
+	asJSON := mode != "preview" && prescanJSONFlag(fs, flagArgs)
 
 	if err := fs.Parse(flagArgs); err != nil {
 		return handleReportParseErr(stdout, stderr, &parseBuf, err, asJSON)
@@ -403,14 +403,17 @@ func writeReportSummaryJSON(stdout, stderr io.Writer, mode, dir string, res clai
 	return exitOK
 }
 
-func writeReportFailure(stderr io.Writer, res claims.Result, err error, jsonOut bool) int {
+func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err error, jsonOut bool) int {
+	if errors.Is(err, claims.ErrInvalidOptions) {
+		return failUsage(stderr, mode, err.Error(), jsonOut)
+	}
 	if jsonOut {
 		env := errorEnvelope{
 			ErrorCode: "runtime_error",
 			Message:   err.Error(),
 		}
 		switch {
-		case len(res.Diffs) > 0:
+		case errors.Is(err, claims.ErrDrift) || len(res.Diffs) > 0:
 			env.ErrorCode = "conflict"
 			env.Diffs = res.Diffs
 			env.Hint = "Run go-claims generate to update committed claims."
@@ -450,13 +453,13 @@ func dispatchReport(ctx context.Context, mode, dir string, opts claims.Options, 
 	case "generate":
 		res, err := claims.Generate(ctx, opts)
 		if err != nil {
-			return writeReportFailure(stderr, res, err, jsonOut)
+			return writeReportFailure(stderr, mode, res, err, jsonOut)
 		}
 		return writeReportSuccess(stdout, stderr, mode, dir, res, jsonOut, testJSON)
 	case "check":
 		res, err := claims.Check(ctx, opts)
 		if err != nil {
-			return writeReportFailure(stderr, res, err, jsonOut)
+			return writeReportFailure(stderr, mode, res, err, jsonOut)
 		}
 		return writeReportSuccess(stdout, stderr, mode, dir, res, jsonOut, testJSON)
 	case "preview":
@@ -464,6 +467,9 @@ func dispatchReport(ctx context.Context, mode, dir string, opts claims.Options, 
 		if err != nil {
 			if isBrokenPipe(err) {
 				return exitOK
+			}
+			if errors.Is(err, claims.ErrInvalidOptions) {
+				return failUsage(stderr, mode, err.Error(), false)
 			}
 			_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
 			return exitFail
@@ -477,16 +483,6 @@ func dispatchReport(ctx context.Context, mode, dir string, opts claims.Options, 
 	}
 }
 
-func parseFormatsFlag(raw string) []claims.Format {
-	var fmts []claims.Format
-	for part := range strings.SplitSeq(raw, ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			fmts = append(fmts, claims.Format(p))
-		}
-	}
-	return fmts
-}
-
 func splitCommaList(raw string) []string {
 	var out []string
 	for part := range strings.SplitSeq(raw, ",") {
@@ -495,104 +491,6 @@ func splitCommaList(raw string) []string {
 		}
 	}
 	return out
-}
-
-var coverValueFlags = map[string]bool{
-	"-root":          true,
-	"--root":         true,
-	"-pkg-patterns":  true,
-	"--pkg-patterns": true,
-	"-exclude":       true,
-	"--exclude":      true,
-	"-blackbox-env":  true,
-	"--blackbox-env": true,
-	"-claims-dir":    true,
-	"--claims-dir":   true,
-	"-min":           true,
-	"--min":          true,
-	"-min-pkg":       true,
-	"--min-pkg":      true,
-}
-
-func runCoverCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	asJSON := prescanJSONFlag(args, coverValueFlags)
-	fs := flag.NewFlagSet("go-claims cover", flag.ContinueOnError)
-	var parseBuf bytes.Buffer
-	fs.SetOutput(&parseBuf)
-
-	root := fs.String("root", "", "repository root directory (defaults to cwd)")
-	pkgPatterns := fs.String("pkg-patterns", "", "comma-separated go list package patterns (default: ./cmd/...,./internal/... or ./...")
-	exclude := fs.String("exclude", "", "comma-separated package suffixes to exclude from coverage floors")
-	blackboxEnv := fs.String("blackbox-env", "", "env var passed a temp GOCOVERDIR for black-box binary coverage")
-	checkClaims := fs.Bool("check-claims", false, "verify committed claims/ drift in the same test pass")
-	claimsDir := fs.String("claims-dir", "claims", "claims directory when -check-claims is set")
-	useGotest := fs.Bool("gotestsum", false, "run tests via gotestsum instead of plain go test")
-	race := fs.Bool("race", true, "pass -race to go test")
-	minTotal := fs.Float64("min", cover.DefaultMinTotal, "minimum total statement coverage percentage")
-	minPkg := fs.Float64("min-pkg", cover.DefaultMinPackage, "minimum per-package statement coverage percentage")
-	jsonOut := fs.Bool("json", false, "emit deterministic JSON summary on stdout and error envelope on stderr")
-
-	if err := fs.Parse(args); err != nil {
-		return handleReportParseErr(stdout, stderr, &parseBuf, err, asJSON)
-	}
-	asJSON = *jsonOut || asJSON
-	if fs.NArg() > 0 {
-		return failUsage(stderr, "cover", "unexpected argument(s): "+strings.Join(fs.Args(), " "), asJSON)
-	}
-	opts := cover.Options{
-		Root:        *root,
-		PkgPatterns: splitCommaList(*pkgPatterns),
-		Exclude:     splitCommaList(*exclude),
-		BlackboxEnv: strings.TrimSpace(*blackboxEnv),
-		CheckClaims: *checkClaims,
-		ClaimsDir:   *claimsDir,
-		UseGotest:   *useGotest,
-		Race:        *race,
-		MinTotal:    *minTotal,
-		MinPackage:  *minPkg,
-		Stdout:      stdout,
-		Stderr:      stderr,
-	}
-	if err := opts.Validate(); err != nil {
-		return failUsage(stderr, "cover", err.Error(), asJSON)
-	}
-	if asJSON {
-		opts.Stdout = io.Discard
-		if *useGotest {
-			opts.Stderr = io.Discard
-		}
-	}
-	rep, err := cover.Run(ctx, opts)
-	if asJSON {
-		return emitCoverJSON(stdout, stderr, rep, err)
-	}
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
-		return exitFail
-	}
-	return exitOK
-}
-
-func emitCoverJSON(stdout, stderr io.Writer, rep cover.Report, err error) int {
-	if len(rep.Packages) > 0 {
-		if werr := writeJSON(stdout, rep); werr != nil && !isBrokenPipe(werr) {
-			writeJSONError(stderr, errorEnvelope{ErrorCode: "runtime_error", Message: werr.Error()})
-			return exitFail
-		}
-		if err != nil {
-			return exitFail
-		}
-		return exitOK
-	}
-	if err != nil {
-		code := "runtime_error"
-		if errors.Is(err, context.DeadlineExceeded) {
-			code = "timeout"
-		}
-		writeJSONError(stderr, errorEnvelope{ErrorCode: code, Message: err.Error()})
-		return exitFail
-	}
-	return exitOK
 }
 
 func splitDashDash(args []string) (before, after []string) {

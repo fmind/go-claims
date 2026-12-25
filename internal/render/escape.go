@@ -7,25 +7,30 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
 var (
-	htmlOpenRe          = regexp.MustCompile(`<([A-Za-z/?!])`)
-	safeHTTPSLinkRe     = regexp.MustCompile(`\[([^\]\[!\\<` + "`" + `]+)\]\((https://[^\s()<>"'\\` + "`" + `]+)\)`)
-	atxHeadingRe        = regexp.MustCompile(`^( {0,3})(#{1,6})(\s+)`)
-	bareATXHeadingRe    = regexp.MustCompile(`^( {0,3})(#{1,6})([ \t]*)$`)
-	setextUnderlineRe   = regexp.MustCompile(`^( {0,3})(=+|-+)[ \t]*$`)
-	col0FenceRe         = regexp.MustCompile("^(`{3,}|~{3,})")
-	closingFenceRe      = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
-	indentedFenceRe     = regexp.MustCompile("^( {1,3})(`{3,}|~{3,})")
-	containerFenceRe    = regexp.MustCompile("^( {0,3})(`{3,}|~{3,})")
-	blockStartRe        = regexp.MustCompile(`^(?:\s{0,3}(?:[-*+]\s|\d+[.)]\s|>\s?|#{1,6}\s|\[[^\]]+\]:|\||` + "`{3,}" + `|~{3,})|\s{4,})`)
-	mdContainerPrefixRe = regexp.MustCompile(`^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)`)
-	gfmTableDelimRe     = regexp.MustCompile(`^[ \t]*[\s|:-]+$`)
-	pipeBackslashRe     = regexp.MustCompile(`(\\*)\|`)
-	multiNewlineRe      = regexp.MustCompile(`\n{3,}`)
+	htmlOpenRe            = regexp.MustCompile(`<([A-Za-z/?!])`)
+	safeHTTPSLinkRe       = regexp.MustCompile(`\[([^\]\[!\\<` + "`" + `]+)\]\((https://[^\s()<>"'\\` + "`" + `]+)\)`)
+	atxHeadingRe          = regexp.MustCompile(`^( {0,3})(#{1,6})(\s+)`)
+	bareATXHeadingRe      = regexp.MustCompile(`^( {0,3})(#{1,6})([ \t]*)$`)
+	setextUnderlineRe     = regexp.MustCompile(`^( {0,3})(=+|-+)[ \t]*$`)
+	anyIndentATXHeadingRe = regexp.MustCompile(`^([ \t]+)(#{1,6})(\s+)`)
+	anyIndentBareATXRe    = regexp.MustCompile(`^([ \t]+)(#{1,6})([ \t]*)$`)
+	anyIndentSetextRe     = regexp.MustCompile(`^([ \t]+)(=+|-+)[ \t]*$`)
+	anyIndentFenceRe      = regexp.MustCompile("^([ \t]+)(`{3,}|~{3,})")
+	blockquotePrefixRe    = regexp.MustCompile(`^[ \t]*>[ \t]*`)
+	listItemLineRe        = regexp.MustCompile(`^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+`)
+	col0FenceRe           = regexp.MustCompile("^(`{3,}|~{3,})")
+	closingFenceRe        = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
+	indentedFenceRe       = regexp.MustCompile("^( {1,3})(`{3,}|~{3,})")
+	containerFenceRe      = regexp.MustCompile("^( {0,3})(`{3,}|~{3,})")
+	blockStartRe          = regexp.MustCompile(`^(?:\s{0,3}(?:[-*+]\s|\d+[.)]\s|>\s?|#{1,6}\s|\[[^\]]+\]:|\||` + "`{3,}" + `|~{3,})|\s{4,})`)
+	mdContainerPrefixRe   = regexp.MustCompile(`^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)`)
+	gfmTableDelimRe       = regexp.MustCompile(`^[ \t]*[\s|:-]+$`)
+	pipeBackslashRe       = regexp.MustCompile(`(\\*)\|`)
+	multiNewlineRe        = regexp.MustCompile(`\n{3,}`)
 )
 
 func escapeUntrustedProseChunk(chunk string) string {
@@ -73,7 +78,59 @@ func escapeFenceMarker(marker string) string {
 	return esc.String()
 }
 
-func sanitizeMarkdownLine(line string) string {
+func splitBlockquotePrefix(line string) (bqPrefix, rest string) {
+	var b strings.Builder
+	rest = line
+	for {
+		loc := blockquotePrefixRe.FindStringIndex(rest)
+		if loc == nil {
+			break
+		}
+		b.WriteString(rest[:loc[1]])
+		rest = rest[loc[1]:]
+	}
+	return b.String(), rest
+}
+
+func updateListDepths(inListAtDepth map[int]bool, bqDepth int, rest string) bool {
+	for d := range inListAtDepth {
+		if d > bqDepth {
+			delete(inListAtDepth, d)
+		}
+	}
+	switch {
+	case listItemLineRe.MatchString(rest):
+		inListAtDepth[bqDepth] = true
+	case strings.TrimSpace(rest) != "" && rest[0] != ' ' && rest[0] != '\t':
+		inListAtDepth[bqDepth] = false
+	}
+	return inListAtDepth[bqDepth]
+}
+
+func sanitizeMarkdownLine(line string, inList bool) string {
+	bqPrefix, afterBQ := splitBlockquotePrefix(line)
+	if inList && !listItemLineRe.MatchString(afterBQ) && afterBQ != "" && (afterBQ[0] == ' ' || afterBQ[0] == '\t') {
+		if m := anyIndentFenceRe.FindStringSubmatch(afterBQ); m != nil {
+			return bqPrefix + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(afterBQ[len(m[0]):])
+		}
+		var rebuilt strings.Builder
+		for _, seg := range SplitInlineCodeSpans(afterBQ) {
+			if seg.IsCode {
+				rebuilt.WriteString(seg.Text)
+			} else {
+				rebuilt.WriteString(sanitizeProseSegment(seg.Text))
+			}
+		}
+		res := rebuilt.String()
+		res = anyIndentATXHeadingRe.ReplaceAllString(res, `$1\$2$3`)
+		res = anyIndentBareATXRe.ReplaceAllString(res, `$1\$2$3`)
+		res = anyIndentSetextRe.ReplaceAllString(res, `$1\$2`)
+		if isGFMTableDelimiterRow(res) {
+			res = strings.ReplaceAll(res, "|", `\|`)
+		}
+		return bqPrefix + res
+	}
+
 	var prefix strings.Builder
 	inner := line
 	for {
@@ -94,7 +151,7 @@ func sanitizeMarkdownLine(line string) string {
 	}
 
 	var rebuilt strings.Builder
-	for _, seg := range model.SplitInlineCodeSpans(inner) {
+	for _, seg := range SplitInlineCodeSpans(inner) {
 		if seg.IsCode {
 			rebuilt.WriteString(seg.Text)
 		} else {
@@ -180,14 +237,18 @@ func SanitizeMarkdownBody(text string) string {
 	unwrapped := unwrapSoftParagraphs(strings.Split(text, "\n"))
 	out := make([]string, 0, len(unwrapped)+1)
 	openFence := ""
+	inListAtDepth := make(map[int]bool)
 	for _, line := range unwrapped {
 		if openFence == "" {
 			if opener := isFenceOpener(line); opener != "" {
 				openFence = opener
+				clear(inListAtDepth)
 				out = append(out, strings.TrimRight(line, " \t"))
 				continue
 			}
-			out = append(out, strings.TrimRight(sanitizeMarkdownLine(line), " \t"))
+			bqPrefix, rest := splitBlockquotePrefix(line)
+			inList := updateListDepths(inListAtDepth, strings.Count(bqPrefix, ">"), rest)
+			out = append(out, strings.TrimRight(sanitizeMarkdownLine(line, inList), " \t"))
 		} else {
 			if isFenceCloser(line, openFence) {
 				openFence = ""
@@ -238,7 +299,7 @@ func escapeInlineChars(text, escapeChars string, escapeLeadingHash bool) string 
 func EscapeMDItemText(text string) string {
 	cleaned := sanitize.StripHTMLComments(text)
 	var b strings.Builder
-	for i, seg := range model.SplitInlineCodeSpans(cleaned) {
+	for i, seg := range SplitInlineCodeSpans(cleaned) {
 		if seg.IsCode {
 			b.WriteString(seg.Text)
 		} else {
@@ -257,7 +318,7 @@ func EscapeMDInline(text string) string {
 func EscapeMDHeading(text string, escapePipes bool) string {
 	cleaned := sanitize.StripHTMLComments(text)
 	var b strings.Builder
-	for _, seg := range model.SplitInlineCodeSpans(cleaned) {
+	for _, seg := range SplitInlineCodeSpans(cleaned) {
 		if seg.IsCode {
 			if escapePipes {
 				b.WriteString(escapeTablePipes(seg.Text))

@@ -48,15 +48,23 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 			if _, _, code := runCLICmd(c, repo, "generate", "./..."); code == 0 {
 				c.Fatal("expected unowned file overwrite to be refused")
 			}
-			if err := os.MkdirAll(filepath.Join(repo, "claims", "json"), 0o755); err != nil {
+
+			tamperedRepo := writeFixtureModule(c, "security_ok", nil)
+			tamperedPath := filepath.Join(tamperedRepo, "claims", "json", "index.json")
+			if err := os.MkdirAll(filepath.Dir(tamperedPath), 0o755); err != nil {
 				c.Fatal(err)
 			}
 			tampered := `{"schema_version":1,"formats":["json","markdown"],"modules":[{"slug":"../bad","json":"json/../bad.json"}]}`
-			if err := os.WriteFile(filepath.Join(repo, "claims", "json", "index.json"), []byte(tampered), 0o644); err != nil {
+			if err := os.WriteFile(tamperedPath, []byte(tampered), 0o644); err != nil {
 				c.Fatal(err)
 			}
-			if _, _, code := runCLICmd(c, repo, "generate", "./..."); code == 0 {
-				c.Fatal("expected tampered index.json to be rejected")
+			_, errOut, code := runCLICmd(c, tamperedRepo, "generate", "./...")
+			if code == 0 || !strings.Contains(errOut, "index.json") {
+				c.Fatalf("expected tampered index.json rejection (code=%d stderr=%q)", code, errOut)
+			}
+			after, err := os.ReadFile(tamperedPath)
+			if err != nil || string(after) != tampered {
+				c.Fatalf("tampered index.json was modified or unreadable: err=%v got=%q", err, string(after))
 			}
 			c.Record("tampered_index", "rejected")
 		})

@@ -199,20 +199,28 @@ func augmentSecrets(secrets map[string]struct{}, scrubber *PathScrubber) map[str
 
 // ScrubTextMultiline scrubs configured paths, embedded DSN credentials, and harvested secrets while preserving newlines.
 func ScrubTextMultiline(text string, scrubber *PathScrubber, secrets map[string]struct{}) string {
-	return scrubTextMultiline(text, scrubber, secrets, true)
+	return redactTextMultiline(text, scrubber, secrets, true)
 }
 
 // ScrubTextMultilineComplete scrubs paths, DSN credentials, and complete secret matches without truncated-prefix guessing.
 func ScrubTextMultilineComplete(text string, scrubber *PathScrubber, secrets map[string]struct{}) string {
-	return scrubTextMultiline(text, scrubber, secrets, false)
+	return redactTextMultiline(text, scrubber, secrets, false)
 }
 
-func scrubTextMultiline(text string, scrubber *PathScrubber, secrets map[string]struct{}, matchTruncated bool) string {
+func redactTextMultiline(text string, scrubber *PathScrubber, secrets map[string]struct{}, matchTruncated bool) string {
 	value := ScrubDSNCredentials(scrubber.Scrub(text))
 	if len(secrets) > 0 {
-		value = scrubSecrets(value, augmentSecrets(secrets, scrubber), matchTruncated)
+		value = redactOrderedSecrets(value, prepareOrderedSecrets(secrets, scrubber), matchTruncated)
 	}
 	return value
+}
+
+func sanitizeSingleLineOrdered(text string, scrubber *PathScrubber, maxLen int, ordered []string) string {
+	value := ScrubDSNCredentials(scrubber.Scrub(StripUnsafeUnicode(text, false)))
+	if len(ordered) > 0 {
+		value = redactOrderedSecrets(value, ordered, true)
+	}
+	return TruncateText(value, maxLen)
 }
 
 // SanitizeSingleLine strips unsafe Unicode, scrubs paths and secrets, and bounds length.
@@ -295,13 +303,7 @@ func stripTestAffixes(name string) string {
 }
 
 func camelToUpperHyphen(s string) string {
-	expanded := camelBoundaryRe.ReplaceAllStringFunc(s, func(m string) string {
-		sub := camelBoundaryRe.FindStringSubmatch(m)
-		if sub[1] != "" {
-			return sub[1] + "-" + sub[2]
-		}
-		return sub[3] + "-" + sub[4]
-	})
+	expanded := camelBoundaryRe.ReplaceAllString(s, "${1}${3}-${2}${4}")
 	return strings.Trim(nonAlnumRe.ReplaceAllString(strings.ToUpper(expanded), "-"), "-")
 }
 

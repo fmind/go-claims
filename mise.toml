@@ -78,7 +78,7 @@ run = "rm -rf bin dist tmp coverage.out"
 
 [tasks.coverage]
 description = "Run unit and black-box GOCOVERDIR tests and enforce coverage floors"
-run = "go run ./cmd/go-claims cover -pkg-patterns ./... -blackbox-env GO_CLAIMS_TEST_GOCOVERDIR"
+run = "go run ./internal/covcheck"
 
 [tasks.format]
 description = "Format Go sources, docs, and config files"

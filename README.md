@@ -149,14 +149,13 @@ Put background decisions, assumptions, and non-goals in hand-written `claims/CON
 | :----------------- | :---------------------------------------------------------------------- |
 | `generate` (`gen`) | Run `go test -json -count=1`, validate full scope, and write `claims/`  |
 | `check`            | Verify committed `claims/` match test execution without writing to disk |
-| `cover`            | Run merged unit + black-box `GOCOVERDIR` coverage floors (80% / 70%)    |
 | `preview`          | Print rendered Markdown to stdout without writing files (allows `-run`) |
 | `schema`           | Print the embedded [Draft 2020-12 JSON Schema v1](schemas/v1.json)      |
 | `version`          | Print the `go-claims` version from Go build info                        |
 
-- **Shared flags**: `-dir` (default `claims`), `-root` (default cwd), `-source-lines`, `-race`, and `-stdin`.
+- **Report flags** (`generate`, `check`, `preview`): `-dir` (default `claims`), `-root` (default cwd), `-source-lines`, `-race` (default `false`), and `-stdin`.
 - **Command flags**: `-formats` (default `json,markdown`), `-draft`, `-json`, and `-test-json` on `generate` and `check`. Use `-json` on `version` and `-run` on `preview`.
-- **Extra flags**: Pass `go test` flags after `--` (`-tags`, `-mod`, `-modfile`, `-overlay`, `-race`, `-msan`, `-asan` forward automatically).
+- **Extra flags**: Pass `go test` flags after `--` on `generate`, `check`, and `preview` (`-tags`, `-mod`, `-modfile`, `-overlay`, `-race`, `-msan`, `-asan` forward automatically).
 - **Exit codes**: `0` success, `1` failure or drift, `2` invalid usage, `130` `SIGINT`, `143` `SIGTERM`.
 
 Stream raw `go test -json` events through `-test-json` into `gotestsum --raw-command` for single-pass CI:

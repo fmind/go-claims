@@ -13,7 +13,28 @@ import (
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
-const maxSanitizedStepDepth = 8
+const (
+	maxSanitizedStepDepth      = 8
+	maxSanitizedStepsPerCase   = 100
+	maxSanitizedRecordsPerCase = 50
+	maxSanitizedTagsPerEvent   = 64
+)
+
+// ExtractModuleSummary returns a clean single-line UTF-8-safe summary from the first paragraph of description.
+func ExtractModuleSummary(description string, maxLen int) string {
+	trimmed := strings.TrimSpace(description)
+	if trimmed == "" {
+		return ""
+	}
+	firstBlock, _, _ := strings.Cut(trimmed, "\n\n")
+	fields := strings.Fields(firstBlock)
+	collapsed := strings.Join(fields, " ")
+	if maxLen <= 0 || len(collapsed) <= maxLen {
+		return collapsed
+	}
+	cut := max(0, maxLen-3)
+	return strings.TrimRight(sanitize.ClipUTF8(collapsed, cut), " \t") + "..."
+}
 
 type ownerKey struct {
 	sourcePath string
@@ -109,23 +130,35 @@ func validateSourceLocation(src SourceLocation) (SourceLocation, error) {
 	return SourceLocation{Path: clean, Line: src.Line}, nil
 }
 
-func sanitizeSteps(steps []StepRecord, scrubber *sanitize.PathScrubber, depth int) []StepRecord {
+type stepBudget struct {
+	count     int
+	truncated bool
+}
+
+func sanitizeSteps(steps []StepRecord, scrubber *sanitize.PathScrubber, depth int, budget *stepBudget) []StepRecord {
 	if len(steps) == 0 || depth >= maxSanitizedStepDepth {
 		return []StepRecord{}
 	}
-	out := make([]StepRecord, 0, len(steps))
+	out := make([]StepRecord, 0, min(len(steps), maxSanitizedStepsPerCase+1))
 	for _, st := range steps {
+		if budget.count >= maxSanitizedStepsPerCase {
+			budget.truncated = true
+			break
+		}
 		status := st.Status
 		switch status {
-		case "", StepPassed:
-			status = StepPassed
 		case StepFailed, StepSkipped:
 		default:
 			status = StepPassed
 		}
 		title := sanitize.SanitizeSingleLine(st.Title, scrubber, sanitize.MaxStringLen, nil)
-		children := sanitizeSteps(st.Children, scrubber, depth+1)
+		if title == "" && len(st.Children) == 0 {
+			continue
+		}
+		budget.count++
+		children := sanitizeSteps(st.Children, scrubber, depth+1, budget)
 		if title == "" && len(children) == 0 {
+			budget.count--
 			continue
 		}
 		if title == "" {
@@ -136,15 +169,19 @@ func sanitizeSteps(steps []StepRecord, scrubber *sanitize.PathScrubber, depth in
 		}
 		out = append(out, StepRecord{Children: children, Status: status, Title: title})
 	}
-	if out == nil {
-		return []StepRecord{}
+	if depth == 0 && budget.truncated {
+		out = append(out, StepRecord{Status: StepPassed, Title: sanitize.TruncationMarker})
 	}
 	return out
 }
 
 func sanitizeRecords(records []RecordEntry, scrubber *sanitize.PathScrubber) []RecordEntry {
-	out := make([]RecordEntry, 0, len(records))
+	out := make([]RecordEntry, 0, min(len(records), maxSanitizedRecordsPerCase+1))
 	for _, r := range records {
+		if len(out) >= maxSanitizedRecordsPerCase {
+			out = append(out, RecordEntry{Text: sanitize.TruncationMarker})
+			break
+		}
 		if r.Key != "" {
 			ck := sanitize.SanitizeSingleLine(r.Key, scrubber, 128, nil)
 			if ck == "" {
@@ -216,6 +253,9 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 	}
 
 	tags := sanitize.SanitizeTags(ev.Tags, scrubber, 64, nil)
+	if len(tags) > maxSanitizedTagsPerEvent {
+		tags = tags[:maxSanitizedTagsPerEvent]
+	}
 	params := sanitize.ScrubJSONMap(ev.Params, nil, scrubber, sanitize.MaxStringLen)
 
 	return WireEvent{
@@ -235,7 +275,7 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 		SectionDescription: sanitize.SanitizeDocstring(ev.SectionDescription, scrubber),
 		Source:             src,
 		Status:             status,
-		Steps:              sanitizeSteps(ev.Steps, scrubber, 0),
+		Steps:              sanitizeSteps(ev.Steps, scrubber, 0, &stepBudget{}),
 		Summary:            sanitize.SanitizeDocstring(ev.Summary, scrubber),
 		Tags:               tags,
 		Title:              title,
@@ -305,7 +345,7 @@ func BuildReports(events []WireEvent, formats []OutputFormat, opts BuildOptions)
 		})
 	}
 
-	index := buildIndexReport(modules, sortedFormats)
+	index := buildIndexReport(modules, sortedFormats, opts.AnchorFunc)
 	return modules, index, nil
 }
 
@@ -564,7 +604,7 @@ func findOpenItemReason(cl ClaimRecord) *string {
 	return nil
 }
 
-func buildIndexReport(modules []ModuleReport, formats []OutputFormat) IndexReport {
+func buildIndexReport(modules []ModuleReport, formats []OutputFormat, anchorFn func(ModuleReport) map[string]string) IndexReport {
 	includeMD := slices.Contains(formats, FormatMarkdown)
 	var allStatuses []ClaimStatus
 	modSummaries := make([]ModuleSummary, 0, len(modules))
@@ -584,7 +624,10 @@ func buildIndexReport(modules []ModuleReport, formats []OutputFormat) IndexRepor
 			Summary:  ExtractModuleSummary(mod.Description, 140),
 			Title:    mod.Title,
 		})
-		anchors := ComputeModuleClaimAnchors(mod)
+		var anchors map[string]string
+		if anchorFn != nil {
+			anchors = anchorFn(mod)
+		}
 		for _, cl := range mod.Claims {
 			allStatuses = append(allStatuses, cl.Status)
 			for _, tag := range cl.Tags {

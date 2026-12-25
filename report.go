@@ -17,6 +17,13 @@ import (
 	"github.com/fmind/go-claims/internal/storage"
 )
 
+var (
+	// ErrInvalidOptions reports invalid options, patterns, formats, full-run flags, or output directory confinement.
+	ErrInvalidOptions = errors.New("invalid options")
+	// ErrDrift reports that committed claim reports differ from test execution.
+	ErrDrift = errors.New("claims reports are out of date")
+)
+
 // Format identifies a supported living-specification output format.
 type Format string
 
@@ -81,11 +88,11 @@ func resolveOptions(opts Options) (Options, []model.OutputFormat, error) {
 		opts.Patterns = []string{"./..."}
 	}
 	if err := runner.ValidatePatterns(opts.Patterns); err != nil {
-		return opts, nil, err
+		return opts, nil, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
 	}
 	fmts, err := model.ParseFormats(opts.Formats)
 	if err != nil {
-		return opts, nil, err
+		return opts, nil, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
 	}
 	return opts, fmts, nil
 }
@@ -196,7 +203,7 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 		return "", "", nil, Result{}, err
 	}
 	if err := runner.ValidateFullRunArgs(opts.TestArgs); err != nil {
-		return "", "", nil, Result{}, err
+		return "", "", nil, Result{}, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
 	}
 	if opts.Stdin == nil {
 		if err := runner.ValidateGOFLAGS(ctx, opts.Root); err != nil {
@@ -205,7 +212,7 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	}
 	relDir, err = storage.ConfineSubdir(opts.Root, opts.Dir)
 	if err != nil {
-		return "", "", nil, Result{}, err
+		return "", "", nil, Result{}, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
 	}
 
 	stream, err := collectStream(ctx, opts)
@@ -225,6 +232,7 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	mods, idx, err := model.BuildReports(stream.Events, fmts, model.BuildOptions{
 		IncludeSourceLines: opts.SourceLines,
 		RepoRoot:           opts.Root,
+		AnchorFunc:         render.ComputeModuleClaimAnchors,
 	})
 	if err != nil {
 		return "", "", nil, Result{}, err
@@ -285,7 +293,7 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	res.Diffs = diffs
 	res.UnifiedDiff = unified
 	if len(diffs) > 0 {
-		return res, fmt.Errorf("claims reports are out of date (%s); regenerate with go-claims generate", strings.Join(diffs, ", "))
+		return res, fmt.Errorf("%w (%s); regenerate with go-claims generate", ErrDrift, strings.Join(diffs, ", "))
 	}
 	return res, nil
 }
@@ -298,7 +306,7 @@ func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
 	}
 	relDir, err := storage.ConfineSubdir(opts.Root, opts.Dir)
 	if err != nil {
-		return Result{}, err
+		return Result{}, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
 	}
 	stream, err := collectStream(ctx, opts)
 	if err != nil {
@@ -310,6 +318,7 @@ func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
 	mods, idx, err := model.BuildReports(stream.Events, fmts, model.BuildOptions{
 		IncludeSourceLines: opts.SourceLines,
 		RepoRoot:           opts.Root,
+		AnchorFunc:         render.ComputeModuleClaimAnchors,
 	})
 	if err != nil {
 		return Result{}, err

@@ -3,10 +3,12 @@ package claims
 import (
 	"bytes"
 	_ "embed"
+
+	"github.com/fmind/go-claims/internal/model"
 )
 
 // SchemaVersion identifies the emitted JSON report schema version.
-const SchemaVersion = 1
+const SchemaVersion = model.SchemaVersion
 
 //go:embed schemas/v1.json
 var schemaV1 []byte

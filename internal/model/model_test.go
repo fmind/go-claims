@@ -253,7 +253,19 @@ func TestBuildReportsOpenItemAnchorsMatchHeading(t *testing.T) {
 		},
 	}
 
-	_, idx, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+	_, idxNoFn, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildReports(nil AnchorFunc) unexpected error: %v", err)
+	}
+	if idxNoFn.OpenItems[0].Anchor != "" {
+		t.Errorf("OpenItem.Anchor without AnchorFunc = %q, want empty", idxNoFn.OpenItems[0].Anchor)
+	}
+
+	_, idx, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{
+		AnchorFunc: func(model.ModuleReport) map[string]string {
+			return map[string]string{"LIFE-TODO": "life-todo-planned-todo-check"}
+		},
+	})
 	if err != nil {
 		t.Fatalf("BuildReports() unexpected error: %v", err)
 	}
@@ -454,9 +466,16 @@ func TestRecordEntryJSONRoundTrip(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects empty and unknown members", func(t *testing.T) {
+	t.Run("rejects empty, dual, empty-key, deep, and unknown members", func(t *testing.T) {
 		t.Parallel()
-		for _, payload := range []string{`{}`, `{"extra":"x","text":"ok"}`} {
+		deep := `{"key":"d","value":` + strings.Repeat("[", 70) + "1" + strings.Repeat("]", 70) + `}`
+		for _, payload := range []string{
+			`{}`,
+			`{"extra":"x","text":"ok"}`,
+			`{"key":"a","value":1,"text":"both"}`,
+			`{"key":"","value":1}`,
+			deep,
+		} {
 			var got model.RecordEntry
 			if err := json.Unmarshal([]byte(payload), &got); err == nil {
 				t.Errorf("Unmarshal(%s) succeeded, want error", payload)
@@ -663,5 +682,52 @@ func TestBuildReportsSectionOrderingAndOpenItemReasonFallback(t *testing.T) {
 	}
 	if idx.OpenItems[0].Reason == nil || *idx.OpenItems[0].Reason != fallbackReason {
 		t.Fatalf("open item reason = %v, want %q", idx.OpenItems[0].Reason, fallbackReason)
+	}
+}
+
+func TestValidateAndSanitizeWireEventCaps(t *testing.T) {
+	t.Parallel()
+
+	steps := make([]model.StepRecord, 120)
+	for i := range steps {
+		steps[i] = model.StepRecord{Status: model.StepPassed, Title: fmt.Sprintf("step-%d", i)}
+	}
+	records := make([]model.RecordEntry, 80)
+	for i := range records {
+		records[i] = model.RecordEntry{Text: fmt.Sprintf("rec-%d", i)}
+	}
+	tags := make([]string, 90)
+	for i := range tags {
+		tags[i] = fmt.Sprintf("tag-%03d", i)
+	}
+
+	ev := model.WireEvent{
+		BaseDeclaredStatus: model.DeclaredImplemented,
+		ClaimID:            "CAP-STDIN",
+		DeclaredStatus:     model.DeclaredImplemented,
+		IDExplicit:         true,
+		ModuleSlug:         "capstdin",
+		ModuleTitle:        "CapStdin",
+		Qualname:           "TestCapStdin",
+		Records:            records,
+		Source:             &model.SourceLocation{Path: "claim_cap_test.go"},
+		Status:             model.StatusImplemented,
+		Steps:              steps,
+		Tags:               tags,
+		Title:              "Enforces stdin bounds",
+	}
+	mods, _, err := model.BuildReports([]model.WireEvent{ev}, model.DefaultFormats(), model.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildReports() error: %v", err)
+	}
+	cl := mods[0].Claims[0]
+	if got := len(cl.Tags); got != 64 {
+		t.Errorf("len(Tags) = %d, want 64", got)
+	}
+	if got := len(cl.Cases[0].Steps); got != 101 || cl.Cases[0].Steps[100].Title != "... [truncated]" {
+		t.Errorf("Steps cap unexpected: len=%d last=%+v", got, cl.Cases[0].Steps[got-1])
+	}
+	if got := len(cl.Cases[0].Records); got != 51 || cl.Cases[0].Records[50].Text != "... [truncated]" {
+		t.Errorf("Records cap unexpected: len=%d last=%+v", got, cl.Cases[0].Records[got-1])
 	}
 }
