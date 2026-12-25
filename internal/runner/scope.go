@@ -413,6 +413,9 @@ func runGoCmd(ctx context.Context, repoRoot string, args []string) (string, erro
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", fmt.Errorf("go %s interrupted: %w", strings.Join(args, " "), ctxErr)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
 			return "", fmt.Errorf("go %s: %w: %s", strings.Join(args, " "), err, msg)

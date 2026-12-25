@@ -4,6 +4,8 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
 	"strconv"
 	"time"
@@ -20,6 +22,10 @@ func ConfigureProcessTree(cmd *exec.Cmd) {
 		if err := exec.CommandContext(killCtx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run(); err == nil { //nolint:gosec // terminates the child go test process tree by numeric PID on Windows
 			return nil
 		}
-		return cmd.Process.Kill()
+		err := cmd.Process.Kill()
+		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, os.ErrInvalid) {
+			return os.ErrProcessDone
+		}
+		return err
 	}
 }

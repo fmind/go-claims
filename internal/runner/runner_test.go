@@ -1145,3 +1145,14 @@ func TestBase(t *testing.T) {
 		t.Fatalf("expected CheckPartialRun with GOFLAGS=-overlay to detect missing TestGFAdded, got %q", reason)
 	}
 }
+
+func TestValidateGOFLAGSPreservesDeadlineExceeded(t *testing.T) {
+	t.Setenv("GOFLAGS", "")
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	err := runner.ValidateGOFLAGS(ctx, t.TempDir())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ValidateGOFLAGS(expired ctx) err = %v, want context.DeadlineExceeded", err)
+	}
+}
