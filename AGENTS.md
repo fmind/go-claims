@@ -9,13 +9,13 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 ### Architecture
 
 - **Keep the core small**: Public API lives in the root package, cohesive internals live under `internal/`, and `cmd/go-claims/` stays thin.
-- **Zero external runtime dependencies**: Runtime packages use only the Go standard library (`CGO_ENABLED=0`). Keep third-party packages test-only.
+- **Zero external dependencies**: Library, CLI, and tests use only the Go standard library (`CGO_ENABLED=0`) with no `go.sum`.
 - **Keep outputs deterministic and compatible**: Omit transient metadata so reports stay byte-identical across runs, matching the embedded Draft 2020-12 JSON Schema v1.
 
 ### Privacy, safety, and lifecycle
 
 - **Scrub eagerly and render safely**: Redact secrets, host paths, and unsafe Unicode before emission. Escape Markdown while keeping JSON plain.
-- **Fail closed**: Reject symlinks, escaping paths, unowned overwrites, tampered indexes, and partial or errored runs. Prune only index-tracked files.
+- **Fail closed**: Reject symlinks, escaping paths, unowned overwrites, tampered indexes, and partial or errored runs. Prune only index-tracked files (or marker-owned files in Markdown-only mode).
 - **Enforce strict `todo` semantics**: Planned specs stay green while failing and fail loudly once they pass.
 
 ### Testing

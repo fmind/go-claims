@@ -21,12 +21,12 @@ var (
 	anyIndentSetextRe     = regexp.MustCompile(`^([ \t]+)(=+|-+)[ \t]*$`)
 	anyIndentFenceRe      = regexp.MustCompile("^([ \t]+)(`{3,}|~{3,})")
 	blockquotePrefixRe    = regexp.MustCompile(`^[ \t]*>[ \t]*`)
-	listItemLineRe        = regexp.MustCompile(`^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+`)
+	listItemLineRe        = regexp.MustCompile(`^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)`)
 	col0FenceRe           = regexp.MustCompile("^(`{3,}|~{3,})")
 	closingFenceRe        = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
 	indentedFenceRe       = regexp.MustCompile("^( {1,3})(`{3,}|~{3,})")
 	containerFenceRe      = regexp.MustCompile("^( {0,3})(`{3,}|~{3,})")
-	blockStartRe          = regexp.MustCompile(`^(?:\s{0,3}(?:[-*+]\s|\d+[.)]\s|>\s?|#{1,6}\s|\[[^\]]+\]:|\||` + "`{3,}" + `|~{3,})|\s{4,})`)
+	blockStartRe          = regexp.MustCompile(`^(?:\s{0,3}(?:[-*+](?:\s|$)|\d+[.)](?:\s|$)|>\s?|#{1,6}\s|\[[^\]]+\]:|\||` + "`{3,}" + `|~{3,})|\s{4,})`)
 	mdContainerPrefixRe   = regexp.MustCompile(`^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)`)
 	gfmTableDelimRe       = regexp.MustCompile(`^[ \t]*[\s|:-]+$`)
 	pipeBackslashRe       = regexp.MustCompile(`(\\*)\|`)
@@ -107,65 +107,78 @@ func updateListDepths(inListAtDepth map[int]bool, bqDepth int, rest string) bool
 	return inListAtDepth[bqDepth]
 }
 
-func sanitizeMarkdownLine(line string, inList bool) string {
-	bqPrefix, afterBQ := splitBlockquotePrefix(line)
-	if inList && !listItemLineRe.MatchString(afterBQ) && afterBQ != "" && (afterBQ[0] == ' ' || afterBQ[0] == '\t') {
-		if m := anyIndentFenceRe.FindStringSubmatch(afterBQ); m != nil {
-			return bqPrefix + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(afterBQ[len(m[0]):])
-		}
-		var rebuilt strings.Builder
-		for _, seg := range SplitInlineCodeSpans(afterBQ) {
-			if seg.IsCode {
-				rebuilt.WriteString(seg.Text)
-			} else {
-				rebuilt.WriteString(sanitizeProseSegment(seg.Text))
-			}
-		}
-		res := rebuilt.String()
-		res = anyIndentATXHeadingRe.ReplaceAllString(res, `$1\$2$3`)
-		res = anyIndentBareATXRe.ReplaceAllString(res, `$1\$2$3`)
-		res = anyIndentSetextRe.ReplaceAllString(res, `$1\$2`)
-		if isGFMTableDelimiterRow(res) {
-			res = strings.ReplaceAll(res, "|", `\|`)
-		}
-		return bqPrefix + res
-	}
-
-	var prefix strings.Builder
-	inner := line
-	for {
-		loc := mdContainerPrefixRe.FindStringIndex(inner)
-		if loc == nil {
-			break
-		}
-		prefix.WriteString(inner[:loc[1]])
-		inner = inner[loc[1]:]
-	}
-
-	if prefix.Len() > 0 {
-		if m := containerFenceRe.FindStringSubmatch(inner); m != nil {
-			return prefix.String() + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
-		}
-	} else if m := indentedFenceRe.FindStringSubmatch(inner); m != nil {
-		return m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
-	}
-
+func rebuildProseSpans(text string) string {
 	var rebuilt strings.Builder
-	for _, seg := range SplitInlineCodeSpans(inner) {
+	for _, seg := range SplitInlineCodeSpans(text) {
 		if seg.IsCode {
 			rebuilt.WriteString(seg.Text)
 		} else {
 			rebuilt.WriteString(sanitizeProseSegment(seg.Text))
 		}
 	}
-	res := rebuilt.String()
+	return rebuilt.String()
+}
+
+func stripMDContainerPrefix(line string) (prefix, inner string) {
+	var b strings.Builder
+	inner = line
+	for {
+		loc := mdContainerPrefixRe.FindStringIndex(inner)
+		if loc == nil {
+			return b.String(), inner
+		}
+		b.WriteString(inner[:loc[1]])
+		inner = inner[loc[1]:]
+	}
+}
+
+func escapeBlockHeadingsAndTables(res string, includeIndented bool) string {
 	res = atxHeadingRe.ReplaceAllString(res, `$1\$2$3`)
 	res = bareATXHeadingRe.ReplaceAllString(res, `$1\$2$3`)
 	res = setextUnderlineRe.ReplaceAllString(res, `$1\$2`)
+	if includeIndented {
+		res = anyIndentATXHeadingRe.ReplaceAllString(res, `$1\$2$3`)
+		res = anyIndentBareATXRe.ReplaceAllString(res, `$1\$2$3`)
+		res = anyIndentSetextRe.ReplaceAllString(res, `$1\$2`)
+	}
 	if isGFMTableDelimiterRow(res) {
 		res = strings.ReplaceAll(res, "|", `\|`)
 	}
-	return prefix.String() + res
+	return res
+}
+
+func sanitizeListContinuationLine(bqPrefix, afterBQ string) string {
+	nestedPrefix, inner := stripMDContainerPrefix(afterBQ)
+	if nestedPrefix != "" {
+		if m := containerFenceRe.FindStringSubmatch(inner); m != nil {
+			return bqPrefix + nestedPrefix + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
+		}
+		if m := anyIndentFenceRe.FindStringSubmatch(inner); m != nil {
+			return bqPrefix + nestedPrefix + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
+		}
+		return bqPrefix + nestedPrefix + escapeBlockHeadingsAndTables(rebuildProseSpans(inner), true)
+	}
+	if m := anyIndentFenceRe.FindStringSubmatch(afterBQ); m != nil {
+		return bqPrefix + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(afterBQ[len(m[0]):])
+	}
+	return bqPrefix + escapeBlockHeadingsAndTables(rebuildProseSpans(afterBQ), true)
+}
+
+func sanitizeMarkdownLine(line string, inList bool) string {
+	bqPrefix, afterBQ := splitBlockquotePrefix(line)
+	if inList && !listItemLineRe.MatchString(afterBQ) && afterBQ != "" && (afterBQ[0] == ' ' || afterBQ[0] == '\t') {
+		return sanitizeListContinuationLine(bqPrefix, afterBQ)
+	}
+
+	prefix, inner := stripMDContainerPrefix(line)
+	if prefix != "" {
+		if m := containerFenceRe.FindStringSubmatch(inner); m != nil {
+			return prefix + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
+		}
+	} else if m := indentedFenceRe.FindStringSubmatch(inner); m != nil {
+		return m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
+	}
+	return prefix + escapeBlockHeadingsAndTables(rebuildProseSpans(inner), false)
 }
 
 func isFenceOpener(line string) string {

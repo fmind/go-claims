@@ -139,6 +139,8 @@ modAuth.Test(t, claims.Spec{
 
 While assertions fail, the suite stays green and lists the item under **Open Items** in `claims/README.md`.
 
+Suites with zero claims or only `claims.Todo` entries require `-draft` on `generate` and `check` (for example, `go tool go-claims generate -draft ./...`).
+
 Once the feature passes, the test fails loudly so you remove `claims.Todo`.
 
 Put background decisions, assumptions, and non-goals in hand-written `claims/CONTEXT.md`. `go-claims` links it and preserves it across runs.
@@ -152,11 +154,13 @@ Put background decisions, assumptions, and non-goals in hand-written `claims/CON
 | `preview`          | Print rendered Markdown to stdout without writing files (allows `-run`) |
 | `schema`           | Print the embedded [Draft 2020-12 JSON Schema v1](schemas/v1.json)      |
 | `version`          | Print the `go-claims` version from Go build info                        |
+| `help`             | Show usage, flags, and exit codes (supports `help <command>`)           |
 
-- **Report flags** (`generate`, `check`, `preview`): `-dir` (default `claims`), `-root` (default cwd), `-source-lines`, `-race` (default `false`), and `-stdin`.
-- **Command flags**: `-formats` (default `json,markdown`), `-draft`, `-json`, and `-test-json` on `generate` and `check`. Use `-json` on `version` and `-run` on `preview`.
-- **Extra flags**: Pass `go test` flags after `--` on `generate`, `check`, and `preview` (`-tags`, `-mod`, `-modfile`, `-overlay`, `-race`, `-msan`, `-asan` forward automatically).
-- **Exit codes**: `0` success, `1` failure or drift, `2` invalid usage, `130` `SIGINT`, `143` `SIGTERM`.
+Common flags include `-dir`, `-formats`, `-draft`, `-race`, `-timeout`, `-json`, `-test-json`, `-stdin`, and `-run` (`preview` only).
+
+Run `go tool go-claims help` or `go tool go-claims help <command>` for the full flag and exit-code reference.
+
+Put `go-claims` flags (including `-race`) before `--` and extra `go test` flags after `--`. `-tags`, `-mod`, `-modfile`, `-overlay`, `-msan`, and `-asan` (plus `-race` if passed after `--`) forward to scope checks automatically.
 
 Stream raw `go test -json` events through `-test-json` into `gotestsum --raw-command` for single-pass CI:
 

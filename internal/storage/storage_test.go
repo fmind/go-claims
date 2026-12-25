@@ -225,7 +225,7 @@ func TestStorageRefusesUnownedOverwriteSymlinksAndTamperedIndex(t *testing.T) {
 		}
 	})
 
-	t.Run("schema version mismatch returns outdated on check", func(t *testing.T) {
+	t.Run("schema version mismatch fails closed on check and write", func(t *testing.T) {
 		t.Parallel()
 		repo := t.TempDir()
 		jsonDir := filepath.Join(repo, "claims", "json")
@@ -239,12 +239,37 @@ func TestStorageRefusesUnownedOverwriteSymlinksAndTamperedIndex(t *testing.T) {
 			"README.md":       "# Claims\n",
 			"json/index.json": `{"schema_version":1,"formats":["json","markdown"],"modules":[]}` + "\n",
 		}
-		diffs, _, err := storage.CheckClaimsDir(repo, "claims", files)
-		if err != nil {
-			t.Fatalf("CheckClaimsDir() unexpected error on schema mismatch: %v", err)
+		if _, _, err := storage.CheckClaimsDir(repo, "claims", files); !errors.Is(err, storage.ErrSchemaVersionMismatch) {
+			t.Fatalf("CheckClaimsDir() err = %v, want ErrSchemaVersionMismatch", err)
 		}
-		if len(diffs) != 1 || diffs[0] != "outdated: json/index.json" {
-			t.Errorf("diffs = %v, want [outdated: json/index.json]", diffs)
+		if err := storage.WriteClaimsDir(repo, "claims", files); !errors.Is(err, storage.ErrSchemaVersionMismatch) {
+			t.Fatalf("WriteClaimsDir() err = %v, want ErrSchemaVersionMismatch", err)
+		}
+	})
+
+	t.Run("markdown-only mode accepts CRLF generated marker", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		claimsDir := filepath.Join(repo, "claims")
+		if err := os.MkdirAll(claimsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		crlfMarker := strings.TrimSuffix(model.GeneratedMarkdownMarker, "\n") + "\r\n"
+		if err := os.WriteFile(filepath.Join(claimsDir, "README.md"), []byte(crlfMarker+"\r\n# Claims\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(claimsDir, "old.md"), []byte(crlfMarker+"\r\n# Old\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		next := map[string]string{
+			"README.md": model.GeneratedMarkdownMarker + "\n# Claims\n",
+			"new.md":    model.GeneratedMarkdownMarker + "\n# New\n",
+		}
+		if err := storage.WriteClaimsDir(repo, "claims", next); err != nil {
+			t.Fatalf("WriteClaimsDir(CRLF) unexpected error: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(claimsDir, "old.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected CRLF-marked old.md to be pruned, err=%v", err)
 		}
 	})
 
@@ -700,9 +725,9 @@ func TestOwnershipIndexParityWithModelIndexReport(t *testing.T) {
 		},
 	}
 
-	idxJSON, err := render.RenderIndexJSON(idx)
+	idxJSON, err := render.RenderJSON(idx)
 	if err != nil {
-		t.Fatalf("RenderIndexJSON error: %v", err)
+		t.Fatalf("RenderJSON(idx) error: %v", err)
 	}
 	repo := t.TempDir()
 	files := map[string]string{

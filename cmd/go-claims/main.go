@@ -20,6 +20,7 @@
 //	-root string    repository root directory (defaults to cwd)
 //	-source-lines   include #L line numbers in source links and JSON
 //	-race           pass -race to go test (default false)
+//	-timeout dur    abort after duration (e.g. 5m)
 //	-stdin          read go test -json stream from stdin instead of invoking go test
 //
 // generate and check add -formats (default "json,markdown"), -draft (allow

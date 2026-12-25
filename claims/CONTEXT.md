@@ -20,4 +20,4 @@ Per-claim contracts live in [claims/README.md](README.md).
 
 - **Strict `todo` semantics**: Planned specs stay green while failing and fail loudly once they pass.
 - **Fail closed**: Reject symlinks, escaping paths, unowned overwrites, tampered indexes, and partial or errored runs.
-- **Validated pruning**: Only files tracked in a valid `claims/json/index.json` may be pruned.
+- **Validated pruning**: Only files tracked in a valid `claims/json/index.json` (or marker-owned `.md` files in Markdown-only mode) may be pruned.

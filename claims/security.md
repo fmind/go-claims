@@ -24,7 +24,7 @@ All file operations run through `os.Root` with `Lstat` checks, failing closed on
 
 Steps:
 
-- [x] Reject escaping and symlinked -dir values
+- [x] Reject escaping and symlinked `-dir` values
 - [x] Refuse overwriting unowned files and tampered index.json entries
 
 Records:

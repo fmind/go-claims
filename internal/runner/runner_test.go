@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,6 +41,8 @@ func TestValidateTestArgsRejectsNarrowingFlags(t *testing.T) {
 		{"-test.count=0"},
 		{"-args"},
 		{"--args"},
+		{"--"},
+		{"--", "-test.count=2"},
 		{"-exec=echo"},
 		{"-toolexec=echo"},
 		{"-C=/tmp"},
@@ -895,12 +898,78 @@ func TestParseStreamEventAndAttrBounds(t *testing.T) {
 
 	t.Run("rejects excessive total stream events", func(t *testing.T) {
 		t.Parallel()
-		line := `{"Action":"output","Package":"example.com/flood","Output":"x\n"}` + "\n"
-		stream := strings.Repeat(line, 50_005)
-		if _, err := runner.ParseStream(strings.NewReader(stream), ""); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		line := []byte(`{"Action":"output","Package":"example.com/flood","Output":"x\n"}` + "\n")
+		r := &repeatLineReader{line: line, remaining: 500_005}
+		if _, err := runner.ParseStream(r, ""); err == nil || !strings.Contains(err.Error(), "exceeded") {
 			t.Fatalf("expected stream event cap error, got %v", err)
 		}
 	})
+}
+
+type repeatLineReader struct {
+	line      []byte
+	offset    int
+	remaining int
+}
+
+func (r *repeatLineReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, io.EOF
+	}
+	n := 0
+	for n < len(p) && r.remaining > 0 {
+		copied := copy(p[n:], r.line[r.offset:])
+		n += copied
+		r.offset += copied
+		if r.offset == len(r.line) {
+			r.offset = 0
+			r.remaining--
+		}
+	}
+	return n, nil
+}
+
+func TestRunGoTestArgOrderCustomFlagAndPreviewArgs(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/argorder\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range []string{"a", "b"} {
+		dir := filepath.Join(repo, "pkg", pkg)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := "package " + pkg + "_test\n\nimport (\n\t\"flag\"\n\t\"testing\"\n)\n\nvar customFlag = flag.String(\"custom\", \"\", \"custom flag\")\n\nfunc Test" + strings.ToUpper(pkg) + "(t *testing.T) {\n\tif *customFlag != \"ok\" {\n\t\tt.Fatalf(\"custom=%q, want ok\", *customFlag)\n\t}\n}\n"
+		if err := os.WriteFile(filepath.Join(dir, pkg+"_test.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, []string{"-custom=ok"}, nil)
+	if err != nil {
+		t.Fatalf("RunGoTest(custom flag) error: %v", err)
+	}
+	if res.HasFailure || len(res.PackagesPassed) != 2 {
+		t.Fatalf("expected both packages to pass with -custom=ok, got HasFailure=%v passed=%v failed=%v", res.HasFailure, res.PackagesPassed, res.PackagesFailed)
+	}
+
+	// Preview-style -args after package pattern must deliver trailing args to the test binary.
+	argsDir := filepath.Join(repo, "pkg", "args")
+	if err := os.MkdirAll(argsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argsSrc := "package args_test\n\nimport (\n\t\"flag\"\n\t\"slices\"\n\t\"testing\"\n)\n\nfunc TestArgs(t *testing.T) {\n\tif !slices.Equal(flag.Args(), []string{\"foo\"}) {\n\t\tt.Fatalf(\"args=%v, want [foo]\", flag.Args())\n\t}\n}\n"
+	if err := os.WriteFile(filepath.Join(argsDir, "args_test.go"), []byte(argsSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	argsRes, err := runner.RunGoTest(t.Context(), repo, []string{"./pkg/args"}, []string{"-args", "foo"}, nil)
+	if err != nil {
+		t.Fatalf("RunGoTest(-args foo) error: %v", err)
+	}
+	if argsRes.HasFailure || len(argsRes.PackagesPassed) != 1 {
+		t.Fatalf("expected ./pkg/args to pass with -args foo, got HasFailure=%v passed=%v", argsRes.HasFailure, argsRes.PackagesPassed)
+	}
 }
 
 func TestCheckPartialRunTestMainAndOverlay(t *testing.T) {

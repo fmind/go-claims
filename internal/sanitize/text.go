@@ -15,10 +15,15 @@ import (
 )
 
 const (
-	TruncationMarker = "... [truncated]"
-	MaxStringLen     = 400
-	MaxRawCaptureLen = 4096
-	MaxSummaryLen    = 4000
+	TruncationMarker  = "... [truncated]"
+	MaxStringLen      = 400
+	MaxRawCaptureLen  = 4096
+	MaxSummaryLen     = 4000
+	MaxStepsPerCase   = 100
+	MaxStepDepth      = 8
+	MaxRecordsPerCase = 50
+	MaxTagsPerEvent   = 64
+	MaxKeyLen         = 128
 )
 
 var (
@@ -231,22 +236,20 @@ func SanitizeSingleLine(text string, scrubber *PathScrubber, maxLen int, secrets
 
 // SanitizeHeadingText sanitizes authored heading text before JSON and Markdown emission.
 func SanitizeHeadingText(text string, scrubber *PathScrubber, maxLen int) string {
-	bounded := ClipUTF8(text, max(maxLen, MaxRawCaptureLen))
-	cleaned := StripHTMLComments(StripUnsafeUnicode(bounded, false))
+	cleaned := StripHTMLComments(StripUnsafeUnicode(text, false))
 	return TruncateText(strings.TrimSpace(ScrubDSNCredentials(scrubber.Scrub(cleaned))), maxLen)
 }
 
 // SanitizeDocstring sanitizes a multiline doc description for the data model and JSON.
 func SanitizeDocstring(raw string, scrubber *PathScrubber) string {
-	if strings.TrimSpace(raw) == "" {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return ""
 	}
-	bounded := ClipUTF8(strings.TrimSpace(raw), MaxSummaryLen*4)
-	text := StripUnsafeUnicode(bounded, true)
+	text := StripHTMLComments(StripUnsafeUnicode(trimmed, true))
 	text = ScrubDSNCredentials(scrubber.Scrub(text))
-	text = StripHTMLComments(text)
-	text = TruncateText(text, MaxSummaryLen)
-	return strings.TrimSpace(multiNewlineRe.ReplaceAllString(text, "\n\n"))
+	text = strings.TrimSpace(multiNewlineRe.ReplaceAllString(text, "\n\n"))
+	return TruncateText(text, MaxSummaryLen)
 }
 
 // SanitizeTags deduplicates, scrubs, bounds, and sorts tag values (returning []string{} when empty).
@@ -260,7 +263,11 @@ func SanitizeTags(raw []string, scrubber *PathScrubber, maxLen int, secrets map[
 	if len(set) == 0 {
 		return []string{}
 	}
-	return slices.Sorted(maps.Keys(set))
+	tags := slices.Sorted(maps.Keys(set))
+	if len(tags) > MaxTagsPerEvent {
+		tags = tags[:MaxTagsPerEvent]
+	}
+	return tags
 }
 
 // FormatValueDisplay formats a JSON-safe value deterministically without scientific notation for integers.

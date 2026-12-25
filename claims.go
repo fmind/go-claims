@@ -5,15 +5,11 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"io"
 	"maps"
-	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/fmind/go-claims/internal/model"
@@ -45,7 +41,6 @@ type Status string
 const (
 	// Implemented is the default active claim status (the zero value "" is also accepted).
 	Implemented Status = "implemented"
-	//nolint:godox // Todo is the exported Status constant name
 	// Todo marks a planned claim that runs as a strict expected failure.
 	Todo Status = "todo"
 	// Skipped marks deferred behavior without executing the test body.
@@ -219,7 +214,6 @@ func runTest(t *testing.T, spec Spec, fn func(c *C), callerSkip int) {
 		}
 	}
 
-	topTestName := topLevelTestName(t.Name())
 	claimID := spec.ID
 	idExplicit := claimID != ""
 	if idExplicit {
@@ -227,7 +221,7 @@ func runTest(t *testing.T, spec Spec, fn func(c *C), callerSkip int) {
 			t.Fatalf("claims.Test: invalid claim ID %q", claimID)
 		}
 	} else {
-		claimID, err = sanitize.DeriveClaimID(modSlug, spec.Section.Title, topTestName)
+		claimID, err = sanitize.DeriveClaimID(modSlug, spec.Section.Title, t.Name())
 		if err != nil {
 			t.Fatalf("claims.Test: %v", err)
 		}
@@ -316,7 +310,7 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 	t.Cleanup(func() {
 		// If this claim spawned sub-cases via c.Case, each sub-case emitted its own event.
 		// Still emit a broken event when the parent body itself failed (e.g. second-case validation or parent Fatal).
-		if !isSubCase && c.hasCases {
+		if !isSubCase && c.hasCases.Load() {
 			c.col.mu.Lock()
 			parentFailed := c.col.failed
 			firstErr := c.col.firstErr
@@ -575,146 +569,4 @@ func formatParamName(params map[string]any) string {
 		parts[i] = k + "=" + sanitize.FormatValueDisplay(params[k])
 	}
 	return strings.Join(parts, ",")
-}
-
-func topLevelTestName(full string) string {
-	top, _, _ := strings.Cut(full, "/")
-	return top
-}
-
-var (
-	repoRootCache sync.Map // map[string]string
-	modPathCache  sync.Map // map[string]string
-)
-
-func resolveCallerFrame(callerSkip int) (file string, line int, ok bool) {
-	var pcs [32]uintptr
-	// Add 2 to account for runtime.Callers and resolveCallerFrame itself.
-	n := runtime.Callers(callerSkip+2, pcs[:])
-	if n == 0 {
-		return "", 0, false
-	}
-	frames := runtime.CallersFrames(pcs[:n])
-	firstFile, firstLine, hasFirst := "", 0, false
-	for {
-		frame, more := frames.Next()
-		if frame.Function == "testing.tRunner" {
-			break
-		}
-		if !hasFirst && frame.File != "" {
-			firstFile, firstLine, hasFirst = frame.File, frame.Line, true
-		}
-		if isClaimTestFilename(filepath.ToSlash(frame.File)) {
-			return frame.File, frame.Line, true
-		}
-		if !more {
-			break
-		}
-	}
-	if hasFirst {
-		return firstFile, firstLine, true
-	}
-	return "", 0, false
-}
-
-func resolveSourceLocation(callerFile string) (repoRoot, relSource string) {
-	if filepath.IsAbs(callerFile) {
-		repoRoot = findRepoRoot(filepath.Dir(callerFile))
-		relSource = filepath.Base(callerFile)
-		if repoRoot != "" {
-			if rel, err := filepath.Rel(repoRoot, callerFile); err == nil && !strings.HasPrefix(rel, "..") {
-				relSource = filepath.ToSlash(rel)
-			}
-		}
-		return repoRoot, relSource
-	}
-
-	// Under `go test -trimpath`, runtime.Caller returns a virtual module-relative path.
-	slashCaller := filepath.ToSlash(callerFile)
-	relSource = filepath.Base(slashCaller)
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", relSource
-	}
-	repoRoot = findRepoRoot(wd)
-	if repoRoot == "" {
-		return "", relSource
-	}
-	if modPath := readModulePath(repoRoot); modPath != "" {
-		if trimmed, ok := strings.CutPrefix(slashCaller, modPath+"/"); ok && trimmed != "" {
-			return repoRoot, trimmed
-		}
-	}
-	if rel, relErr := filepath.Rel(repoRoot, filepath.Join(wd, filepath.Base(slashCaller))); relErr == nil && !strings.HasPrefix(rel, "..") {
-		return repoRoot, filepath.ToSlash(rel)
-	}
-	return repoRoot, relSource
-}
-
-func readModulePath(repoRoot string) string {
-	if cached, ok := modPathCache.Load(repoRoot); ok {
-		s, _ := cached.(string)
-		return s
-	}
-	root, err := os.OpenRoot(repoRoot)
-	if err != nil {
-		modPathCache.Store(repoRoot, "")
-		return ""
-	}
-	defer func() { _ = root.Close() }()
-	info, err := root.Lstat("go.mod")
-	if err != nil || !info.Mode().IsRegular() {
-		modPathCache.Store(repoRoot, "")
-		return ""
-	}
-	f, err := root.Open("go.mod")
-	if err != nil {
-		modPathCache.Store(repoRoot, "")
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	const maxGoModBytes = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(f, maxGoModBytes))
-	if err != nil {
-		modPathCache.Store(repoRoot, "")
-		return ""
-	}
-	modPath := ""
-	for line := range strings.SplitSeq(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		fields := strings.Fields(trimmed)
-		if len(fields) >= 2 && fields[0] == "module" {
-			modPath = strings.Trim(fields[1], `"`)
-			break
-		}
-	}
-	modPathCache.Store(repoRoot, modPath)
-	return modPath
-}
-
-func findRepoRoot(startDir string) string {
-	if cached, ok := repoRootCache.Load(startDir); ok {
-		s, _ := cached.(string)
-		return s
-	}
-	cur := startDir
-	found := ""
-	for {
-		if exists(filepath.Join(cur, "go.mod")) || exists(filepath.Join(cur, ".git")) {
-			found = cur
-			break
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
-	}
-	repoRootCache.Store(startDir, found)
-	return found
-}
-
-func exists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }

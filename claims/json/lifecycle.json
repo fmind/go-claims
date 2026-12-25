@@ -15,7 +15,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "Run multiple parallel claims under -race and confirm isolated records"
+              "title": "Run multiple parallel claims under `-race` and confirm isolated records"
             }
           ]
         }
@@ -148,7 +148,7 @@
         "path": "claim_lifecycle_test.go"
       },
       "status": "implemented",
-      "summary": "This forces teams and coding agents to remove `claims.Todo` as soon as a capability works.",
+      "summary": "Strict todo enforcement forces teams and coding agents to remove `claims.Todo` as soon as a capability works.",
       "tags": [
         "lifecycle"
       ],

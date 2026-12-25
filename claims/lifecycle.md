@@ -25,7 +25,7 @@ Concurrent `claims.Test` suites isolate collectors and records per test so `-rac
 
 Steps:
 
-- [x] Run multiple parallel claims under -race and confirm isolated records
+- [x] Run multiple parallel claims under `-race` and confirm isolated records
 
 Records:
 
@@ -78,7 +78,7 @@ Metadata:
 
 Status: [implemented]
 
-This forces teams and coding agents to remove `claims.Todo` as soon as a capability works.
+Strict todo enforcement forces teams and coding agents to remove `claims.Todo` as soon as a capability works.
 
 Steps:
 

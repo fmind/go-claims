@@ -1,7 +1,6 @@
 package claims
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -9,17 +8,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
-const (
-	maxOutputLineBuf    = 8192
-	maxPendingDSNWindow = maxOutputLineBuf
-	minOutputOverlap    = 256
-)
+const maxCaseSubtestNameLen = 128
 
 // C is the testing.TB-compatible handle passed to claim test callbacks.
 type C struct {
@@ -34,7 +30,7 @@ type C struct {
 	reason         string
 	tags           []string
 	isCase         bool
-	hasCases       bool
+	hasCases       atomic.Bool
 	todoMu         sync.Mutex
 	todoCtx        context.Context //nolint:containedctx // implements testing.TB.Context() cancellation lifecycle before Todo cleanups drain
 	todoFailed     bool
@@ -43,7 +39,7 @@ type C struct {
 	todoCleanups   []func()
 	todoErr        string
 	outMu          sync.Mutex
-	outWriter      *scrubbingWriter
+	outWriter      *sanitize.ScrubbingWriter
 }
 
 // Log records a scrubbed message to the underlying testing.TB.
@@ -201,11 +197,36 @@ func (c *C) Context() context.Context {
 // Attr records a scrubbed test attribute while rejecting reserved go-claims keys.
 func (c *C) Attr(key, value string) {
 	c.Helper()
-	if key == model.AttrName || key == model.AttrPartName {
-		c.fatalMisuse("claims.Attr: reserved attribute key " + key)
+	cleanKey := c.scrubTestMessage(key)
+	if key == model.AttrName || key == model.AttrPartName || cleanKey == model.AttrName || cleanKey == model.AttrPartName {
+		badKey := key
+		if cleanKey == model.AttrName || cleanKey == model.AttrPartName {
+			badKey = cleanKey
+		}
+		c.fatalMisuse("claims.Attr: reserved attribute key " + badKey)
 		return
 	}
-	c.TB.Attr(c.scrubTestMessage(key), c.scrubTestMessage(value))
+	c.TB.Attr(cleanKey, c.scrubTestMessage(value))
+}
+
+// Chdir changes the working directory for the test, failing loudly as misuse inside Todo claims.
+func (c *C) Chdir(dir string) {
+	c.Helper()
+	if c.todoMode() {
+		c.fatalMisuse("claims.Chdir: cannot call Chdir inside a Todo claim")
+		return
+	}
+	c.TB.Chdir(dir)
+}
+
+// Setenv sets an environment variable for the test, failing loudly as misuse inside Todo claims.
+func (c *C) Setenv(key, value string) {
+	c.Helper()
+	if c.todoMode() {
+		c.fatalMisuse("claims.Setenv: cannot call Setenv inside a Todo claim")
+		return
+	}
+	c.TB.Setenv(key, value)
 }
 
 // Parallel signals that this claim can run in parallel with other parallel tests.
@@ -237,148 +258,11 @@ func (c *C) Output() io.Writer {
 	c.outMu.Lock()
 	defer c.outMu.Unlock()
 	if c.outWriter == nil {
-		w := &scrubbingWriter{c: c, w: c.TB.Output()}
+		w := sanitize.NewScrubbingWriter(c.TB.Output(), c.col.scrubber, c.col.snapshotSecrets)
 		c.outWriter = w
-		c.Cleanup(w.flush)
+		c.Cleanup(w.Flush)
 	}
 	return c.outWriter
-}
-
-type scrubbingWriter struct {
-	mu        sync.Mutex
-	c         *C
-	w         io.Writer
-	buf       []byte
-	inLongDSN bool
-}
-
-func isDSNUserinfoTerminator(r rune) bool {
-	switch r {
-	case '@', ' ', '\t', '\r', '\n', '/', '?', '#', '"', '\'', '<', '>', '\\', '`':
-		return true
-	default:
-		return false
-	}
-}
-
-func isASCIISchemeLetter(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func isASCIISchemeChar(b byte) bool {
-	return isASCIISchemeLetter(b) || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
-}
-
-func findPendingDSN(scrubbed string, cut int) (schemeStart, sep int, ok bool) {
-	searchEnd := len(scrubbed)
-	for searchEnd > 0 {
-		idx := strings.LastIndex(scrubbed[:searchEnd], "://")
-		if idx <= 0 {
-			return 0, 0, false
-		}
-		start := idx
-		for start > 0 && isASCIISchemeChar(scrubbed[start-1]) {
-			start--
-		}
-		for start < idx && !isASCIISchemeLetter(scrubbed[start]) {
-			start++
-		}
-		if start == idx || start >= cut {
-			searchEnd = idx
-			continue
-		}
-		if idx+3 < len(scrubbed) && strings.IndexFunc(scrubbed[idx+3:], isDSNUserinfoTerminator) != -1 {
-			searchEnd = idx
-			continue
-		}
-		return start, idx, true
-	}
-	return 0, 0, false
-}
-
-func (s *scrubbingWriter) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	origLen := len(p)
-	if s.inLongDSN {
-		idx := bytes.IndexFunc(p, isDSNUserinfoTerminator)
-		if idx < 0 {
-			return origLen, nil
-		}
-		s.inLongDSN = false
-		p = p[idx:]
-	}
-	s.buf = append(s.buf, p...)
-	if idx := bytes.LastIndexByte(s.buf, '\n'); idx >= 0 {
-		chunk := string(s.buf[:idx+1])
-		s.buf = append(s.buf[:0], s.buf[idx+1:]...)
-		if err := s.flushChunkLocked(chunk); err != nil {
-			return 0, err
-		}
-	}
-	overlap := s.overlapLen()
-	if len(s.buf) > max(maxOutputLineBuf, overlap*2) {
-		return s.flushOverflowLocked(origLen, overlap)
-	}
-	return origLen, nil
-}
-
-func (s *scrubbingWriter) flushOverflowLocked(origLen, overlap int) (int, error) {
-	// Scrub complete matches on the full buffer before splitting so secrets, DSNs,
-	// and paths straddling the cut boundary never leak across adjacent chunks.
-	scrubbed := sanitize.ScrubTextMultilineComplete(string(s.buf), s.c.col.scrubber, s.c.col.snapshotSecrets())
-	if len(scrubbed) <= overlap {
-		s.buf = append(s.buf[:0], scrubbed...)
-		return origLen, nil
-	}
-	cut := len(sanitize.ClipUTF8(scrubbed, len(scrubbed)-overlap))
-	if schemeStart, sep, pending := findPendingDSN(scrubbed, cut); pending {
-		if len(scrubbed)-schemeStart > maxPendingDSNWindow {
-			if _, err := io.WriteString(s.w, scrubbed[:sep+3]+sanitize.RedactedPlaceholder); err != nil {
-				return 0, err
-			}
-			s.buf = s.buf[:0]
-			s.inLongDSN = true
-			return origLen, nil
-		}
-		cut = schemeStart
-	}
-	if cut <= 0 {
-		s.buf = append(s.buf[:0], scrubbed...)
-		return origLen, nil
-	}
-	if _, err := io.WriteString(s.w, scrubbed[:cut]); err != nil {
-		return 0, err
-	}
-	s.buf = append(s.buf[:0], scrubbed[cut:]...)
-	return origLen, nil
-}
-
-func (s *scrubbingWriter) overlapLen() int {
-	overlap := max(minOutputOverlap, s.c.col.scrubber.MaxPrefixLen())
-	for sec := range s.c.col.snapshotSecrets() {
-		overlap = max(overlap, len(sec))
-	}
-	return overlap
-}
-
-func (s *scrubbingWriter) flushChunkLocked(chunk string) error {
-	if chunk == "" {
-		return nil
-	}
-	_, err := io.WriteString(s.w, s.c.scrubTestMessage(chunk))
-	return err
-}
-
-func (s *scrubbingWriter) flush() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.buf) == 0 {
-		return
-	}
-	chunk := string(s.buf)
-	s.buf = s.buf[:0]
-	_ = s.flushChunkLocked(chunk)
 }
 
 // Step records a named, optionally nested execution step inside the active claim.
@@ -390,16 +274,21 @@ func (c *C) Step(title string, fn func()) {
 		c.fatalMisuse("claims.Step: callback fn is required")
 		return
 	}
-	raw := sanitize.ClipUTF8(title, sanitize.MaxRawCaptureLen)
+	if !c.isCase && c.hasCases.Load() {
+		c.col.harvestText(title)
+		c.Error("claims.Step: called on parent *claims.C after c.Case; use the sub-case *claims.C handle instead")
+		return
+	}
 
 	c.col.mu.Lock()
-	if c.col.stepCount >= maxStepsPerCase {
+	raw := c.col.prepareStepTitleLocked(title)
+	if c.col.stepCount >= sanitize.MaxStepsPerCase {
 		c.col.stepsTruncated = true
 		c.col.mu.Unlock()
 		fn()
 		return
 	}
-	if len(c.col.stepStack) >= maxStepDepth {
+	if len(c.col.stepStack) >= sanitize.MaxStepDepth {
 		c.col.mu.Unlock()
 		fn()
 		return
@@ -452,6 +341,12 @@ func (c *C) Step(title string, fn func()) {
 // In parameterized claims using [C.Case], call Note on the sub-case handle so it
 // is recorded on that case's event.
 func (c *C) Note(text string) {
+	c.Helper()
+	if !c.isCase && c.hasCases.Load() {
+		c.col.harvestText(text)
+		c.Error("claims.Note: called on parent *claims.C after c.Case; use the sub-case *claims.C handle instead")
+		return
+	}
 	c.col.addNote(text)
 }
 
@@ -461,6 +356,11 @@ func (c *C) Note(text string) {
 // facts are emitted; secrets harvested on the parent still propagate into sub-cases.
 func (c *C) Record(key string, value any) {
 	c.Helper()
+	if !c.isCase && c.hasCases.Load() {
+		c.col.harvestEntry(key, value)
+		c.Error("claims.Record: called on parent *claims.C after c.Case; use the sub-case *claims.C handle instead")
+		return
+	}
 	if err := c.col.addRecord(key, value); err != nil {
 		c.fatalMisuse(fmt.Sprintf("claims.Record(%q): %v", key, err))
 	}
@@ -507,12 +407,16 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 	maps.Copy(mergedSecrets, paramSecrets)
 	tags := sanitize.SanitizeTags(mergeTags(c.tags, cs.Tags), c.col.scrubber, sanitize.MaxRawCaptureLen, mergedSecrets)
 
-	name := sanitize.SanitizeSingleLine(cs.Name, c.col.scrubber, sanitize.MaxStringLen, mergedSecrets)
+	name := sanitize.SanitizeSingleLine(cs.Name, c.col.scrubber, maxCaseSubtestNameLen, mergedSecrets)
 	if name == "" {
 		name = formatParamName(sanitize.ScrubJSONMap(normParams, mergedSecrets, c.col.scrubber, sanitize.MaxStringLen))
 	}
+	name = strings.TrimSpace(sanitize.ClipUTF8(name, maxCaseSubtestNameLen))
+	if name == "" {
+		name = "case"
+	}
 
-	c.hasCases = true
+	c.hasCases.Store(true)
 	c.t.Run(name, func(subT *testing.T) {
 		subT.Helper()
 		subCol := newCollector(c.col.scrubber.Clone(), mergedSecrets)

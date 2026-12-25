@@ -19,7 +19,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "Reject escaping and symlinked -dir values"
+              "title": "Reject escaping and symlinked `-dir` values"
             },
             {
               "status": "passed",

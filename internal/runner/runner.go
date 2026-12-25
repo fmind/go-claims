@@ -26,12 +26,12 @@ const (
 	maxAttrParts          = 2048
 	maxStderrBytes        = 64 << 10
 	maxGoListOutput       = 32 << 20
-	maxStreamEvents       = 50_000
+	maxStreamEvents       = 500_000
 	maxStreamBytes        = 64 << 20
 	maxDecodedEventsBytes = 32 << 20
 	maxPendingAttrStreams = 1024
 	maxPendingAttrBytes   = 16 << 20
-	maxTestKeyLen         = 512
+	maxTestKeyLen         = 2048
 )
 
 // TestEvent matches Go's cmd/test2json TestEvent struct including Go 1.25+ Attr fields.
@@ -430,10 +430,10 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 	if err := ValidatePatterns(patterns); err != nil {
 		return StreamResult{}, err
 	}
-	args := make([]string, 0, 3+len(extraArgs)+len(patterns))
+	args := make([]string, 0, 3+len(patterns)+len(extraArgs))
 	args = append(args, "test", "-json", "-count=1")
-	args = append(args, extraArgs...)
 	args = append(args, patterns...)
+	args = append(args, extraArgs...)
 
 	cmdCtx, cancelCmd := context.WithCancel(ctx)
 	defer cancelCmd()

@@ -846,3 +846,97 @@ func TestWrapped(t *testing.T) {
 		t.Fatalf("expected claim_wrapped_test.go source attribution, got:\n%s", data)
 	}
 }
+
+func TestSubtestAutoIDUnique(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_subid_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "subid", Title: "SubID", Description: "Subtest auto ID uniqueness."}
+
+func TestRoles(t *testing.T) {
+	t.Run("Admin", func(t *testing.T) {
+		mod.Test(t, claims.Spec{Title: "Admin access"}, func(c *claims.C) {
+			c.Record("role", "admin")
+		})
+	})
+	t.Run("Editor", func(t *testing.T) {
+		mod.Test(t, claims.Spec{Title: "Editor access"}, func(c *claims.C) {
+			c.Record("role", "editor")
+		})
+	})
+}
+`,
+	})
+	if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+		t.Fatalf("generate failed on subtest auto IDs: %s", stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "subid.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "SUBID-ROLES-ADMIN") || !strings.Contains(string(data), "SUBID-ROLES-EDITOR") {
+		t.Fatalf("expected distinct subtest claim IDs in subid.json:\n%s", data)
+	}
+}
+
+func TestLargeAnonymousCaseChunksEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_bigcase_test.go": `package demo_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "bigcase", Title: "BigCase", Description: "Large anonymous case chunking."}
+
+func TestBigAnonymousCase(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "BIGC-1",
+		Title:  "Anonymous case with large params chunks cleanly",
+	}, func(c *claims.C) {
+		c.Case(claims.Case{
+			Params: claims.Params{
+				"p1": strings.Repeat("a", 200),
+				"p2": strings.Repeat("b", 200),
+				"p3": strings.Repeat("c", 200),
+			},
+		}, func(sub *claims.C) {
+			for i := range 30 {
+				sub.Note(fmt.Sprintf("item-%02d ", i) + strings.Repeat("word ", 30))
+			}
+		})
+	})
+}
+`,
+	})
+	rawOut, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code != 0 {
+		t.Fatalf("go test -json failed (code %d):\n%s", code, rawOut)
+	}
+	if !strings.Contains(rawOut, `"Key":"claims.event.part"`) {
+		t.Fatalf("expected claims.event.part in raw go test -json output")
+	}
+	if _, stderr, genCode := runCLICmd(t, repo, "generate", "./..."); genCode != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "bigcase.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "item-29 ") || !strings.Contains(string(data), "BIGC-1") {
+		t.Fatalf("bigcase.json missing round-tripped content:\n%s", data)
+	}
+}

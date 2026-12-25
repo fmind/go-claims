@@ -93,7 +93,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "Verify filtered preview writes zero files and markdown-only omits json/"
+              "title": "Verify filtered preview writes zero files and markdown-only omits `json/`"
             }
           ]
         }

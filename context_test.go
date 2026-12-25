@@ -1482,3 +1482,192 @@ func TestLongDSNSplit(t *testing.T) {
 		}
 	}
 }
+
+func TestAttrRejectsPathPrefixedReservedKey(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_attrspoof_test.go": `package demo_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "attrspoof", Title: "AttrSpoof", Description: "Attr spoofing guard."}
+
+func TestSpoofedAttr(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "SP-1", Title: "Reject path-prefixed reserved attr key"}, func(c *claims.C) {
+		wd, _ := os.Getwd()
+		c.Attr(filepath.Join(wd, "claims.event"), "{}")
+	})
+}
+`,
+	})
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code == 0 || !strings.Contains(out, "reserved attribute key") {
+		t.Fatalf("expected path-prefixed reserved attr rejection (code=%d):\n%s", code, out)
+	}
+}
+
+func TestNoteAndStepCollapsiblePrefixDSN(t *testing.T) {
+	t.Parallel()
+
+	dsnPw := "synth-step-note-dsn-55119"
+	sec := "synth-step-note-sec-66228"
+	lateSec := "synth-late-prefix-sec-77339"
+	repo := writeTempModule(t, map[string]string{
+		"claim_clip_test.go": `package demo_test
+
+import (
+	"strings"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "clip", Title: "Clip", Description: "Scrub before clip."}
+
+func TestScrubBeforeClip(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "CLIP-1", Title: "Note and Step scrub before clipping"}, func(c *claims.C) {
+		prefix := strings.Repeat(" ", 4090)
+		dsn := "postgres://admin:` + dsnPw + `@db.example.invalid/prod"
+		c.Record("tok", claims.Mask("` + sec + `"))
+		c.Note(prefix + dsn + " ` + sec + `")
+		c.Step(prefix+dsn+" ` + sec + ` ` + lateSec + `", func() {
+			c.Record("late_tok", claims.Mask("` + lateSec + `"))
+		})
+	})
+}
+`,
+	})
+	if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+		t.Fatalf("generate failed: %s", stderr)
+	}
+	tree := readDirTree(t, filepath.Join(repo, "claims"))
+	for name, data := range tree {
+		text := string(data)
+		if strings.Contains(text, dsnPw) || strings.Contains(text, sec) || strings.Contains(text, lateSec) || strings.Contains(text, "synth-step-note") || strings.Contains(text, "synth-late-prefix") {
+			t.Fatalf("leaked secret or DSN prefix in %s:\n%s", name, text)
+		}
+	}
+	if !strings.Contains(string(tree["clip.md"]), `postgres://\*\*\*@db.example.invalid/prod`) {
+		t.Fatalf("expected scrubbed DSN to survive collapsible prefix in clip.md:\n%s", tree["clip.md"])
+	}
+	if !strings.Contains(string(tree["json/clip.json"]), "postgres://***@db.example.invalid/prod *** ***") {
+		t.Fatalf("expected scrubbed DSN and late secret in json/clip.json:\n%s", tree["json/clip.json"])
+	}
+}
+
+func TestTodoChdirAndSetenvMisuse(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_todotb_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "todotb", Title: "TodoTB", Description: "Todo Chdir/Setenv guards."}
+
+func TestTodoChdir(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "TTB-1", Title: "Todo Chdir fails loudly", Status: claims.Todo}, func(c *claims.C) {
+		c.Chdir(c.TempDir())
+	})
+}
+
+func TestTodoSetenv(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "TTB-2", Title: "Todo Setenv fails loudly", Status: claims.Todo}, func(c *claims.C) {
+		c.Setenv("GO_CLAIMS_TEST_VAR", "1")
+	})
+}
+`,
+	})
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code == 0 {
+		t.Fatalf("expected Todo Chdir/Setenv to fail loudly, got code 0:\n%s", out)
+	}
+	for _, want := range []string{"cannot call Chdir inside a Todo claim", "cannot call Setenv inside a Todo claim"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing misuse diagnostic %q:\n%s", want, out)
+		}
+	}
+
+	okRepo := writeTempModule(t, map[string]string{
+		"claim_oktb_test.go": `package demo_test
+
+import (
+	"os"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "oktb", Title: "OkTB", Description: "Implemented Chdir/Setenv."}
+
+func TestImplementedChdirSetenv(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "OTB-1", Title: "Implemented Chdir and Setenv work"}, func(c *claims.C) {
+		c.Chdir(c.TempDir())
+		c.Setenv("GO_CLAIMS_OK_VAR", "yes")
+		if os.Getenv("GO_CLAIMS_OK_VAR") != "yes" {
+			c.Fatal("setenv did not take effect")
+		}
+	})
+}
+`,
+	})
+	if out, okCode := runGoTestCmd(t, okRepo, "./..."); okCode != 0 {
+		t.Fatalf("implemented Chdir/Setenv failed (code %d):\n%s", okCode, out)
+	}
+}
+
+func TestParentCallsAfterCaseFailClosed(t *testing.T) {
+	t.Parallel()
+
+	sec := "synth-parent-after-case-77123"
+	for _, tc := range []struct {
+		name string
+		call string
+		want string
+	}{
+		{name: "Record", call: `c.Record("late", claims.Mask("` + sec + `"))`, want: "claims.Record: called on parent *claims.C after c.Case"},
+		{name: "Note", call: `c.Note("postgres://" + "u:" + "` + sec + `@db.example.invalid/app")`, want: "claims.Note: called on parent *claims.C after c.Case"},
+		{name: "Step", call: `c.Step("postgres://" + "u:" + "` + sec + `@db.example.invalid/app", func() {})`, want: "claims.Step: called on parent *claims.C after c.Case"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := writeTempModule(t, map[string]string{
+				"claim_parafter_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "parafter", Title: "ParAfter", Description: "Parent after Case guard."}
+
+func TestParentAfterCase(t *testing.T) {
+	claims.Test(t, claims.Spec{Module: mod, ID: "PA-1", Title: "Reject parent call after Case"}, func(c *claims.C) {
+		c.Case(claims.Case{Name: "sub"}, func(sub *claims.C) {
+			` + tc.call + `
+		})
+		c.Log("after ` + sec + `")
+	})
+}
+`,
+			})
+			out, code := runGoTestCmd(t, repo, "-race", "-json", "./...")
+			if code == 0 {
+				t.Fatalf("expected failure for parent %s after c.Case, got code 0:\n%s", tc.name, out)
+			}
+			if strings.Contains(out, sec) {
+				t.Fatalf("secret leaked on parent %s misuse:\n%s", tc.name, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("expected %q in output:\n%s", tc.want, out)
+			}
+		})
+	}
+}

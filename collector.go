@@ -9,12 +9,6 @@ import (
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
-const (
-	maxStepsPerCase   = 100
-	maxStepDepth      = 8
-	maxRecordsPerCase = 50
-)
-
 type mutableStep struct {
 	rawTitle string
 	status   model.StepStatus
@@ -95,6 +89,24 @@ func (col *collector) recordSkip(msg string) {
 	}
 }
 
+func (col *collector) harvestText(text string) {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	sanitize.HarvestSecrets(text, col.secrets, "", unwrapMaskedValue)
+}
+
+func (col *collector) harvestEntry(key string, value any) {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
+}
+
+func (col *collector) prepareStepTitleLocked(title string) string {
+	sanitize.HarvestSecrets(title, col.secrets, "", unwrapMaskedValue)
+	scrubbed := sanitize.ScrubTextMultiline(sanitize.StripUnsafeUnicode(title, false), col.scrubber, col.secrets)
+	return sanitize.ClipUTF8(strings.Join(strings.Fields(scrubbed), " "), sanitize.MaxRawCaptureLen)
+}
+
 func (col *collector) addNote(text string) {
 	col.mu.Lock()
 	defer col.mu.Unlock()
@@ -102,13 +114,14 @@ func (col *collector) addNote(text string) {
 	if col.recordsTruncated {
 		return
 	}
-	if len(col.records) >= maxRecordsPerCase {
+	if len(col.records) >= sanitize.MaxRecordsPerCase {
 		col.records = append(col.records, pendingRecord{kind: "text_str", rawVal: sanitize.TruncationMarker})
 		col.recordsTruncated = true
 		return
 	}
-	bounded := sanitize.ClipUTF8(text, sanitize.MaxRawCaptureLen)
-	if strings.TrimSpace(bounded) == "" {
+	scrubbed := sanitize.ScrubTextMultiline(sanitize.StripUnsafeUnicode(text, false), col.scrubber, col.secrets)
+	bounded := sanitize.ClipUTF8(strings.Join(strings.Fields(scrubbed), " "), sanitize.MaxRawCaptureLen)
+	if bounded == "" {
 		return
 	}
 	col.records = append(col.records, pendingRecord{kind: "text_str", rawVal: bounded})
@@ -121,7 +134,7 @@ func (col *collector) addRecord(key string, value any) error {
 		sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
 		return nil
 	}
-	if len(col.records) >= maxRecordsPerCase {
+	if len(col.records) >= sanitize.MaxRecordsPerCase {
 		sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
 		col.records = append(col.records, pendingRecord{kind: "text_str", rawVal: sanitize.TruncationMarker})
 		col.recordsTruncated = true
@@ -165,7 +178,7 @@ func (col *collector) freezeRecords() []model.RecordEntry {
 				out = append(out, model.RecordEntry{Text: clean})
 			}
 		case "kw":
-			ck := sanitize.SanitizeSingleLine(r.rawKey, col.scrubber, 128, col.secrets)
+			ck := sanitize.SanitizeSingleLine(r.rawKey, col.scrubber, sanitize.MaxKeyLen, col.secrets)
 			if ck == "" {
 				continue
 			}

@@ -586,3 +586,19 @@ func TestReportStdinEdgeCasesAndFailureFormatting(t *testing.T) {
 		}
 	})
 }
+
+func TestPreviewFailsOnPreEventFailure(t *testing.T) {
+	t.Parallel()
+
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/prefail"}`,
+		`{"Action":"run","Package":"example.com/prefail","Test":"TestBrokenSpec"}`,
+		`{"Action":"output","Package":"example.com/prefail","Test":"TestBrokenSpec","OutputType":"error","Output":"    claim_bad_test.go:10: invalid claim ID\n"}`,
+		`{"Action":"fail","Package":"example.com/prefail","Test":"TestBrokenSpec"}`,
+		`{"Action":"fail","Package":"example.com/prefail"}`,
+	}, "\n")
+	var buf bytes.Buffer
+	if _, err := claims.Preview(t.Context(), claims.Options{Root: t.TempDir(), Stdin: strings.NewReader(stream)}, &buf); err == nil || !strings.Contains(err.Error(), "invalid claim ID") {
+		t.Fatalf("Preview(pre-event fail) err = %v, want invalid claim ID error", err)
+	}
+}

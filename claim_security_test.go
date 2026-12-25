@@ -26,7 +26,7 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 		Description: "All file operations run through `os.Root` with `Lstat` checks, failing closed on escaping `-dir` paths, symlinks, unowned files, and path-traversal index entries.",
 		Tags:        []string{"security", "storage"},
 	}, func(c *claims.C) {
-		c.Step("Reject escaping and symlinked -dir values", func() {
+		c.Step("Reject escaping and symlinked `-dir` values", func() {
 			repo := writeFixtureModule(c, "security_ok", nil)
 			outside := c.TempDir()
 			if err := os.Symlink(outside, filepath.Join(repo, "symclaims")); err != nil {

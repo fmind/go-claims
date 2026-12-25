@@ -97,7 +97,7 @@ func TestRptPreviewAndFormats(t *testing.T) {
 		Description: "Previewing a subset of tests prints rendered Markdown to stdout without touching `claims/`, and Markdown-only mode skips `claims/json/`.",
 		Tags:        []string{"cli", "reporting"},
 	}, func(c *claims.C) {
-		c.Step("Verify filtered preview writes zero files and markdown-only omits json/", func() {
+		c.Step("Verify filtered preview writes zero files and markdown-only omits `json/`", func() {
 			repo := writeFixtureModule(c, "reporting_preview", nil)
 			out, stderr, code := runCLICmd(c, repo, "preview", "-run", "TestFirst", "./...")
 			if code != 0 {

@@ -145,7 +145,7 @@ func TestCLISchemaVersionAndHelp(t *testing.T) {
 			if code != 0 {
 				t.Errorf("cli.Run(%v) code = %d, want 0 (stderr: %q)", args, code, errBuf.String())
 			}
-			if !strings.Contains(out.String(), "Usage of go-claims "+args[0]) {
+			if !strings.Contains(out.String(), "Usage: go-claims "+args[0]) {
 				t.Errorf("cli.Run(%v) stdout missing usage: %q", args, out.String())
 			}
 			if errBuf.Len() != 0 {
@@ -420,7 +420,7 @@ func TestCLIJSONMode(t *testing.T) {
 		t.Parallel()
 		var out, errBuf bytes.Buffer
 		code := cli.Run(t.Context(), []string{"check", "-json", "-h"}, nil, &out, &errBuf)
-		if code != 0 || errBuf.Len() != 0 || !strings.Contains(out.String(), "Usage of go-claims check") {
+		if code != 0 || errBuf.Len() != 0 || !strings.Contains(out.String(), "Usage: go-claims check") {
 			t.Fatalf("check -json -h code=%d out=%q err=%q", code, out.String(), errBuf.String())
 		}
 		errBuf.Reset()
@@ -467,5 +467,85 @@ func TestCLIInvalidDirAndPrescanValueFlag(t *testing.T) {
 	errBuf.Reset()
 	if code := cli.Run(t.Context(), []string{"cover"}, nil, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "unknown command") {
 		t.Fatalf("removed cover command got code=%d err=%q, want exit 2 unknown command", code, errBuf.String())
+	}
+}
+
+func TestCLIHelpTopicsFlagOrderTimeoutAndPreviewFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"help", "generate"}, want: "Usage: go-claims generate"},
+		{args: []string{"help", "gen"}, want: "Usage: go-claims generate"},
+		{args: []string{"help", "check"}, want: "Usage: go-claims check"},
+		{args: []string{"help", "preview"}, want: "Usage: go-claims preview"},
+		{args: []string{"help", "version"}, want: "Usage: go-claims version"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			if code := cli.Run(t.Context(), tc.args, nil, &out, &errBuf); code != 0 || errBuf.Len() != 0 || !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("cli.Run(%v) code=%d out=%q err=%q, want %q", tc.args, code, out.String(), errBuf.String(), tc.want)
+			}
+		})
+	}
+
+	for _, args := range [][]string{
+		{"help", "--bogus"},
+		{"-h", "extra"},
+	} {
+		t.Run("bad help "+strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			if code := cli.Run(t.Context(), args, nil, &out, &errBuf); code != 2 || errBuf.Len() == 0 {
+				t.Fatalf("cli.Run(%v) code=%d out=%q err=%q, want exit 2", args, code, out.String(), errBuf.String())
+			}
+		})
+	}
+
+	// go-claims flags after package patterns report targeted error and do not turn on JSON mode.
+	var out, errBuf bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"check", "./...", "-json"}, nil, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "must appear before package patterns") || strings.Contains(errBuf.String(), `"error_code"`) {
+		t.Fatalf("check ./... -json got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"generate", "./...", "-draft"}, nil, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "must appear before package patterns") {
+		t.Fatalf("generate ./... -draft got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Negative -timeout exits 2; expired timeout under -json emits timeout envelope.
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"check", "-timeout", "-1s", "-stdin"}, strings.NewReader(""), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "-timeout must be non-negative") {
+		t.Fatalf("check -timeout -1s got code=%d err=%q", code, errBuf.String())
+	}
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/tmo\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "tmo_test.go"), []byte("package tmo_test\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"check", "-json", "-root", repo, "-timeout", "1ns", "./..."}, nil, &out, &errBuf); code != 1 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"timeout"`) {
+		t.Fatalf("check -json -timeout 1ns got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Preview fails closed with exit 1 when tests fail before emitting any claim event.
+	failStream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/pfail"}`,
+		`{"Action":"run","Package":"example.com/pfail","Test":"TestPreFail"}`,
+		`{"Action":"output","Package":"example.com/pfail","Test":"TestPreFail","OutputType":"error","Output":"    bad_test.go:5: Spec.ID invalid\n"}`,
+		`{"Action":"fail","Package":"example.com/pfail","Test":"TestPreFail"}`,
+		`{"Action":"fail","Package":"example.com/pfail"}`,
+	}, "\n")
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"preview", "-root", t.TempDir(), "-stdin"}, strings.NewReader(failStream), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "Spec.ID invalid") {
+		t.Fatalf("preview pre-event fail got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }

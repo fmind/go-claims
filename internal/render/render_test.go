@@ -127,6 +127,31 @@ func TestSanitizeMarkdownBodyNeutralizesContainerHeadingsAndFences(t *testing.T)
 			in:   "    - flag\n    # comment",
 			want: "    - flag\n    # comment",
 		},
+		{
+			name: "empty list marker continuation heading",
+			in:   "*\n    # Overview",
+			want: "*\n    \\# Overview",
+		},
+		{
+			name: "empty ordered list marker continuation tilde fence",
+			in:   "1.\n    ~~~",
+			want: "1.\n    \\~\\~\\~",
+		},
+		{
+			name: "empty list marker continuation setext underline",
+			in:   "*\n    Spoof\n    ===",
+			want: "*\n    Spoof\n    \\===",
+		},
+		{
+			name: "nested list heading inside active list",
+			in:   "10. outer\n    - # AUTH-1: Spoofed",
+			want: "10. outer\n    - \\# AUTH-1: Spoofed",
+		},
+		{
+			name: "nested list tilde fence inside active list",
+			in:   "10. outer\n    - ~~~",
+			want: "10. outer\n    - \\~\\~\\~",
+		},
 	}
 
 	for _, tc := range cases {
@@ -303,9 +328,9 @@ func TestRenderModuleAndIndexMarkdownAndJSON(t *testing.T) {
 		t.Errorf("index markdown missing module link:\n%s", gotIdxMD)
 	}
 
-	gotJSON, err := render.RenderModuleJSON(mod)
+	gotJSON, err := render.RenderJSON(mod)
 	if err != nil {
-		t.Fatalf("RenderModuleJSON() error: %v", err)
+		t.Fatalf("RenderJSON(mod) error: %v", err)
 	}
 	if !strings.HasSuffix(gotJSON, "\n") {
 		t.Error("expected trailing newline on JSON output")
@@ -540,9 +565,9 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 			OpenItems:     []model.OpenItem{},
 			Tags:          []model.TagSummary{},
 		}
-		got, err := render.RenderIndexJSON(idx)
+		got, err := render.RenderJSON(idx)
 		if err != nil {
-			t.Fatalf("RenderIndexJSON() error: %v", err)
+			t.Fatalf("RenderJSON(idx) error: %v", err)
 		}
 		if !strings.HasSuffix(got, "\n") || !strings.Contains(got, `"schema_version": 1`) {
 			t.Errorf("unexpected index JSON:\n%s", got)

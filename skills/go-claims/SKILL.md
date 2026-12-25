@@ -13,7 +13,7 @@ Keep unit tests plain and reserve `claims.Test` for high-value behavioral contra
 
 ### 1. Install the library and CLI tool
 
-- Add the runtime-dependency-free library and Go tool dependency to the target module.
+- Add the zero-dependency library and Go tool dependency to the target module.
 
 ```bash
 go get github.com/fmind/go-claims
@@ -56,11 +56,13 @@ func TestAdminAssignsRole(t *testing.T) {
 ### 3. Generate, preview, and verify
 
 - Regenerate `claims/` after spec or behavior changes, preview a single test without touching disk, and verify zero drift in CI.
-- Pass build tags or extra `go test` flags only after `--`. `generate` and `check` forward `-tags`, `-mod`, `-modfile`, `-overlay`, `-race`, `-msan`, and `-asan` to scope checks automatically.
+- Pass `-draft` on `generate` and `check` when a suite has zero claims or only `claims.Todo` entries.
+- Put `go-claims` flags (`-race`, `-timeout`, `-draft`, `-formats`, `-json`, `-test-json`, `-stdin`) before `--` and extra `go test` flags after `--`. `-tags`, `-mod`, `-modfile`, `-overlay`, `-msan`, and `-asan` (plus `-race` if passed after `--`) forward to scope checks automatically.
 - Pass `-json` on `generate`, `check`, or `version` for machine-readable stdout JSON and stderr error envelopes (`error_code`, `message`, optional `diffs` and `hint`).
 
 ```bash
 go tool go-claims generate ./...
+go tool go-claims generate -draft ./... # when all claims are still Todo
 go tool go-claims preview -run TestAdminAssignsRole ./...
 go tool go-claims check ./...
 # Single-pass CI with gotestsum (avoids running slow suites twice):

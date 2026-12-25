@@ -64,7 +64,7 @@ Previewing a subset of tests prints rendered Markdown to stdout without touching
 
 Steps:
 
-- [x] Verify filtered preview writes zero files and markdown-only omits json/
+- [x] Verify filtered preview writes zero files and markdown-only omits `json/`
 
 Records:
 

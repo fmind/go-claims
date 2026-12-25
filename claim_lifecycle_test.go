@@ -22,7 +22,7 @@ func TestLifeTodoStrictExpectedFailure(t *testing.T) {
 	modLifecycle.Test(t, claims.Spec{
 		ID:          "LIFE-TODO",
 		Title:       "Planned `todo` claims stay green while failing and fail loudly once assertions pass",
-		Description: "This forces teams and coding agents to remove `claims.Todo` as soon as a capability works.",
+		Description: "Strict todo enforcement forces teams and coding agents to remove `claims.Todo` as soon as a capability works.",
 		Tags:        []string{"lifecycle"},
 	}, func(c *claims.C) {
 		c.Step("Confirm failing todo spec succeeds in draft mode and records status as todo", func() {
@@ -145,7 +145,7 @@ func TestLifeParallelRaceFree(t *testing.T) {
 		Description: "Concurrent `claims.Test` suites isolate collectors and records per test so `-race` passes with no lost or mixed output.",
 		Tags:        []string{"determinism", "lifecycle"},
 	}, func(c *claims.C) {
-		c.Step("Run multiple parallel claims under -race and confirm isolated records", func() {
+		c.Step("Run multiple parallel claims under `-race` and confirm isolated records", func() {
 			repo := writeFixtureModule(c, "lifecycle_parallel", nil)
 			_, stderr, code := runCLICmd(c, repo, "generate", "-race", "./...")
 			if code != 0 {

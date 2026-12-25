@@ -163,7 +163,7 @@ func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubb
 			truncated = true
 			break
 		}
-		ck := sanitizeSingleLineOrdered(k, scrubber, 128, ordered)
+		ck := sanitizeSingleLineOrdered(k, scrubber, MaxKeyLen, ordered)
 		if ck == "" {
 			continue
 		}

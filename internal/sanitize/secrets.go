@@ -2,6 +2,7 @@ package sanitize
 
 import (
 	"cmp"
+	"encoding"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -416,20 +417,48 @@ func recordSecretSliceAny(s []any, sink map[string]struct{}, depth int, budget *
 	}
 }
 
-func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
-	rv := reflect.ValueOf(raw)
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return
-		}
-		if s, ok := raw.(fmt.Stringer); ok {
-			recordSecretString(s.String(), sink)
-		}
-		recordSecret(rv.Elem().Interface(), sink, depth+1, budget, unwrap)
-		return
-	}
+func recordSecretInterfaces(raw any, sink map[string]struct{}) {
 	if s, ok := raw.(fmt.Stringer); ok {
 		recordSecretString(s.String(), sink)
+	}
+	if e, ok := raw.(error); ok {
+		recordSecretString(e.Error(), sink)
+	}
+	if tm, ok := raw.(encoding.TextMarshaler); ok {
+		if b, err := tm.MarshalText(); err == nil {
+			recordSecretString(string(b), sink)
+		}
+	}
+}
+
+func recordSecretUnwrap(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+	switch u := raw.(type) {
+	case interface{ Unwrap() error }:
+		if inner := u.Unwrap(); inner != nil {
+			recordSecret(inner, sink, depth+1, budget, unwrap)
+		}
+	case interface{ Unwrap() []error }:
+		for _, inner := range u.Unwrap() {
+			if *budget <= 0 {
+				break
+			}
+			if inner != nil {
+				recordSecret(inner, sink, depth+1, budget, unwrap)
+			}
+		}
+	}
+}
+
+func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+	rv := reflect.ValueOf(raw)
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return
+	}
+	recordSecretInterfaces(raw, sink)
+	recordSecretUnwrap(raw, sink, depth, budget, unwrap)
+	if rv.Kind() == reflect.Pointer {
+		recordSecret(rv.Elem().Interface(), sink, depth+1, budget, unwrap)
+		return
 	}
 	switch rv.Kind() {
 	case reflect.String:
@@ -500,6 +529,11 @@ func collectSecrets(value any, sink map[string]struct{}, key string, depth int, 
 	}
 
 	rv := reflect.ValueOf(value)
+	if rv.Kind() != reflect.Pointer || !rv.IsNil() {
+		if e, ok := value.(error); ok {
+			extractDSNSecrets(e.Error(), sink)
+		}
+	}
 	switch rv.Kind() {
 	case reflect.String:
 		extractDSNSecrets(rv.String(), sink)

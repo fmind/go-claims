@@ -99,6 +99,10 @@ linters:
     generated: strict
     warn-unused: true
     rules:
+      - path: ^claims\.go$
+        linters:
+          - godox
+        text: 'Line contains TODO/BUG/FIXME: "Todo marks a planned claim'
       - path: _test\.go
         linters:
           - dupl

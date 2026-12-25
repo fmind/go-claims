@@ -21,7 +21,7 @@ import (
 )
 
 // ErrSchemaVersionMismatch indicates an existing json/index.json uses an unsupported schema_version.
-var ErrSchemaVersionMismatch = errors.New("unsupported schema_version in claims/json/index.json")
+var ErrSchemaVersionMismatch = errors.New("unsupported schema_version in claims/json/index.json; remove or migrate claims/ manually")
 
 type indexModEntry struct {
 	Counts   jsontext.Value `json:"counts"`
@@ -168,15 +168,20 @@ func hasGeneratedMarkdownMarker(root *os.Root, name string) (bool, error) {
 	if !postInfo.Mode().IsRegular() || !os.SameFile(info, postInfo) {
 		return false, nil
 	}
-	marker := []byte(model.GeneratedMarkdownMarker)
-	buf := make([]byte, len(marker))
-	if _, err := io.ReadFull(f, buf); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	lfMarker := []byte(model.GeneratedMarkdownMarker)
+	crlfMarker := []byte(strings.TrimSuffix(model.GeneratedMarkdownMarker, "\n") + "\r\n")
+	buf := make([]byte, len(crlfMarker))
+	n, err := io.ReadFull(f, buf)
+	if err != nil {
+		if errors.Is(err, io.EOF) {
 			return false, nil
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return n >= len(lfMarker) && bytes.Equal(buf[:len(lfMarker)], lfMarker), nil
 		}
 		return false, fmt.Errorf("read marker from %q: %w", name, err)
 	}
-	return bytes.Equal(buf, marker), nil
+	return bytes.Equal(buf, crlfMarker) || bytes.Equal(buf[:len(lfMarker)], lfMarker), nil
 }
 
 func readOwnedFilesFromMarkdownRoot(claimsRoot *os.Root) (map[string]struct{}, error) {
@@ -335,26 +340,23 @@ func prepareDesiredFiles(files map[string]string) (encoded map[string][]byte, de
 	return encoded, desired, needJSONDir, nil
 }
 
-func resolveOwnedFiles(claimsRoot, jsonRoot *os.Root, hasJSONDir, ignoreSchemaMismatch bool) (map[string]struct{}, bool, error) {
+func resolveOwnedFiles(claimsRoot, jsonRoot *os.Root, hasJSONDir bool) (map[string]struct{}, error) {
 	owned := map[string]struct{}{}
 	if hasJSONDir {
 		var err error
 		owned, err = readOwnedFilesFromJSONRoot(jsonRoot)
-		if ignoreSchemaMismatch && errors.Is(err, ErrSchemaVersionMismatch) {
-			return nil, true, nil
-		}
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	if len(owned) == 0 {
 		var err error
 		owned, err = readOwnedFilesFromMarkdownRoot(claimsRoot)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
-	return owned, false, nil
+	return owned, nil
 }
 
 func writeFilesOrdered(claimsRoot, jsonRoot *os.Root, encoded map[string][]byte) error {
@@ -418,7 +420,7 @@ func WriteClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) erro
 		}
 	}()
 
-	owned, _, err := resolveOwnedFiles(claimsRoot, jsonRoot, hasJSONDir, false)
+	owned, err := resolveOwnedFiles(claimsRoot, jsonRoot, hasJSONDir)
 	if err != nil {
 		return err
 	}
@@ -540,12 +542,9 @@ func CheckClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) ([]s
 		defer func() { _ = jsonRoot.Close() }()
 	}
 
-	owned, schemaMismatch, err := resolveOwnedFiles(claimsRoot, jsonRoot, hasJSONDir, true)
+	owned, err := resolveOwnedFiles(claimsRoot, jsonRoot, hasJSONDir)
 	if err != nil {
 		return nil, "", err
-	}
-	if schemaMismatch {
-		return []string{"outdated: " + IndexJSONRel}, "", nil
 	}
 	if err := preflightTargets(claimsRoot, jsonRoot, expected, owned); err != nil {
 		return nil, "", err

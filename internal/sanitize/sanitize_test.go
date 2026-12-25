@@ -1,7 +1,11 @@
 package sanitize_test
 
 import (
+	"bytes"
 	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"path"
@@ -1143,4 +1147,136 @@ func FuzzCleanRepoRelativePath(f *testing.F) {
 			t.Fatalf("CleanRepoRelativePath(%q) retained backslash: %q", raw, clean)
 		}
 	})
+}
+
+type testTextSecret string
+
+func (t testTextSecret) MarshalText() ([]byte, error) {
+	return []byte(t), nil
+}
+
+func TestScrubbingWriterBoundaries(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{
+		RepoRoot: "/work/repo",
+		TempDirs: []string{"/tmp/TestWriter123/001"},
+	})
+	sec := "synth-writer-secret-4815162342"
+	secrets := map[string]struct{}{sec: {}}
+	var out bytes.Buffer
+	w := sanitize.NewScrubbingWriter(&out, scrubber, func() map[string]struct{} { return secrets })
+
+	if _, err := io.WriteString(w, "sec "+sec[:10]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, sec[10:]+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "dsn https://u:synth-pw-77"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "@db.example.invalid/app\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, strings.Repeat("x", 8200)+" https://u:"+strings.Repeat("a", 320)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "@mid.example.invalid/app\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "next https://u:"+strings.Repeat("b", 9000)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "@long.example.invalid/done\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "tail /tmp/TestWriter123"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, "/001/out.txt"); err != nil {
+		t.Fatal(err)
+	}
+	w.Flush()
+
+	got := out.String()
+	for _, leak := range []string{sec, sec[:10], "synth-pw-77", strings.Repeat("a", 20), strings.Repeat("b", 20), "/tmp/TestWriter123"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("ScrubbingWriter leaked %q", leak)
+		}
+	}
+	for _, want := range []string{"sec ***", "dsn https://***@db.example.invalid/app", "https://***@mid.example.invalid/app", "https://***@long.example.invalid/done", "tail <tmp>/out.txt"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("ScrubbingWriter missing %q", want)
+		}
+	}
+}
+
+func TestSanitizeHeadingAndDocstringCollapsiblePrefixDSN(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+	dsnPw := "synth-prefix-dsn-991122"
+	dsn := "postgres://admin:" + dsnPw + "@db.example.invalid/prod"
+
+	heading := strings.Repeat(" ", 4100) + dsn
+	if got := sanitize.SanitizeHeadingText(heading, scrubber, sanitize.MaxStringLen); strings.Contains(got, dsnPw) || !strings.Contains(got, "postgres://***@db.example.invalid/prod") {
+		t.Fatalf("SanitizeHeadingText leaked or lost DSN: %q", got)
+	}
+
+	commentPrefix := "<!-- " + strings.Repeat("x", sanitize.MaxSummaryLen*5) + " -->"
+	doc := commentPrefix + dsn
+	if got := sanitize.SanitizeDocstring(doc, scrubber); strings.Contains(got, dsnPw) || !strings.Contains(got, "postgres://***@db.example.invalid/prod") {
+		t.Fatalf("SanitizeDocstring leaked or lost DSN: %q", got)
+	}
+
+	splitCommentDSN := "postgres://" + "user:pw<!-- comment -->@db.example.invalid/prod"
+	if got := sanitize.SanitizeDocstring(splitCommentDSN, scrubber); strings.Contains(got, "user:pw") || got != "postgres://***@db.example.invalid/prod" {
+		t.Fatalf("SanitizeDocstring comment-split DSN leaked: %q", got)
+	}
+}
+
+func TestHarvestMaskedErrorAndTextMarshaler(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{})
+	errSecret := "synth-err-secret-441122"
+	wrappedErr := fmt.Errorf("connect failed: %w", errors.New(errSecret))
+	textSecret := testTextSecret("synth-text-secret-556677")
+	dsnErr := errors.New("dial postgres://" + "app:" + "synth-err-dsn-7788@db.example.invalid/app")
+	maskedDSNErr := errors.New("dial postgres://" + "app:" + "synth-masked-err-dsn-8899@db.example.invalid/app")
+
+	secrets := make(map[string]struct{})
+	if _, err := sanitize.NormalizeValue(testMasked{raw: wrappedErr}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
+		t.Fatalf("NormalizeValue(masked error) error: %v", err)
+	}
+	if _, err := sanitize.NormalizeValue(testMasked{raw: textSecret}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
+		t.Fatalf("NormalizeValue(masked TextMarshaler) error: %v", err)
+	}
+	if _, err := sanitize.NormalizeValue(testMasked{raw: maskedDSNErr}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
+		t.Fatalf("NormalizeValue(masked DSN error) error: %v", err)
+	}
+	sanitize.HarvestSecrets(dsnErr, secrets, "", unwrapTestMasked)
+
+	for _, want := range []string{errSecret, string(textSecret), "synth-err-dsn-7788", "synth-masked-err-dsn-8899"} {
+		if scrubbed := sanitize.ScrubSecrets("leak "+want, secrets); strings.Contains(scrubbed, want) {
+			t.Fatalf("secret %q was not harvested: %q", want, scrubbed)
+		}
+	}
+}
+
+func TestSanitizeTagsCap(t *testing.T) {
+	t.Parallel()
+
+	raw := make([]string, sanitize.MaxTagsPerEvent+20)
+	for i := range raw {
+		raw[i] = fmt.Sprintf("tag-%03d", i)
+	}
+	got := sanitize.SanitizeTags(raw, sanitize.NewPathScrubber(sanitize.PathConfig{}), 64, nil)
+	if len(got) != sanitize.MaxTagsPerEvent {
+		t.Fatalf("len(SanitizeTags) = %d, want %d", len(got), sanitize.MaxTagsPerEvent)
+	}
+	if got[0] != "tag-000" || got[len(got)-1] != fmt.Sprintf("tag-%03d", sanitize.MaxTagsPerEvent-1) {
+		t.Fatalf("unexpected tag slice bounds: first=%q last=%q", got[0], got[len(got)-1])
+	}
 }

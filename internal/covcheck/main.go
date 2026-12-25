@@ -24,7 +24,6 @@ import (
 const (
 	defaultMinTotal   = 80.0
 	defaultMinPackage = 70.0
-	modulePrefix      = "github.com/fmind/go-claims/"
 	maxGoOutputBytes  = 8 << 20
 	maxGoStderrBytes  = 64 << 10
 )
@@ -40,10 +39,10 @@ type packageCoverage struct {
 }
 
 func shortPackageName(pkg string) string {
-	if pkg == strings.TrimSuffix(modulePrefix, "/") {
+	if pkg == runner.ModulePath {
 		return "."
 	}
-	return strings.TrimPrefix(pkg, modulePrefix)
+	return strings.TrimPrefix(pkg, runner.ModulePath+"/")
 }
 
 func hasCovData(dir string) (bool, error) {
@@ -216,7 +215,7 @@ func run(ctx context.Context, root string, stdout, stderr io.Writer) error {
 
 	testArgs := []string{
 		"test", "-race", "-count=1", "-shuffle=on",
-		"-cover", "-covermode=atomic", "-coverpkg=github.com/fmind/go-claims/...",
+		"-cover", "-covermode=atomic", "-coverpkg=" + runner.ModulePath + "/...",
 		"./...", "-args", "-test.gocoverdir=" + unitDir,
 	}
 	cmd := exec.CommandContext(ctx, "go", testArgs...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices

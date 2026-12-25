@@ -142,13 +142,13 @@ func buildOutputFiles(repoRoot, claimsRelDir string, mods []model.ModuleReport, 
 		}
 	}
 	if slices.Contains(fmts, model.FormatJSON) {
-		idxJSON, err := render.RenderIndexJSON(idx)
+		idxJSON, err := render.RenderJSON(idx)
 		if err != nil {
 			return nil, err
 		}
 		files[storage.IndexJSONRel] = idxJSON
 		for _, m := range mods {
-			modJSON, err := render.RenderModuleJSON(m)
+			modJSON, err := render.RenderJSON(m)
 			if err != nil {
 				return nil, err
 			}
@@ -205,8 +205,10 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	if err := runner.ValidateFullRunArgs(opts.TestArgs); err != nil {
 		return "", "", nil, Result{}, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
 	}
+	var runCfg runner.FullRunConfig
 	if opts.Stdin == nil {
-		if err := runner.ValidateGOFLAGS(ctx, opts.Root); err != nil {
+		runCfg, err = runner.ResolveFullRunConfig(ctx, opts.Root, opts.TestArgs, true)
+		if err != nil {
 			return "", "", nil, Result{}, err
 		}
 	}
@@ -225,7 +227,7 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	if stream.HasFailure {
 		return "", "", nil, Result{}, formatFailureError(testFailMsg, stream)
 	}
-	if partial := runner.CheckPartialRun(ctx, opts.Root, opts.Patterns, opts.TestArgs, stream, opts.Stdin == nil); partial != "" {
+	if partial := runner.CheckPartialRunWithConfig(ctx, opts.Root, opts.Patterns, runCfg, stream, opts.Stdin == nil); partial != "" {
 		return "", "", nil, Result{}, fmt.Errorf(partialFmt, partial)
 	}
 
@@ -328,6 +330,9 @@ func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
 	}
 	res := resultFromCounts(len(mods), idx.Counts)
 	if len(mods) == 0 {
+		if stream.HasFailure {
+			return res, formatFailureError("test suite failed before emitting any claims; skipped preview", stream)
+		}
 		return res, nil
 	}
 

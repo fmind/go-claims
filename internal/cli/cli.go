@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/fmind/go-claims"
-	"github.com/fmind/go-claims/internal/runner"
 )
 
 const (
@@ -31,7 +30,14 @@ Commands:
   preview         Print rendered Markdown to stdout without writing disk
   schema          Print the embedded Draft 2020-12 JSON Schema v1
   version         Print the go-claims version
-  help            Show this help message
+  help            Show this help message (supports help <command>)
+
+Exit codes:
+  0    success
+  1    runtime failure or report drift
+  2    invalid usage or arguments
+  130  interrupted by SIGINT
+  143  terminated by SIGTERM
 `
 
 type errorEnvelope struct {
@@ -99,7 +105,7 @@ func prescanJSONFlag(fs *flag.FlagSet, args []string) bool {
 			return false
 		}
 		if !strings.HasPrefix(a, "-") || a == "-" {
-			continue
+			break
 		}
 		trimmed := strings.TrimLeft(a, "-")
 		name, val, hasEq := strings.Cut(trimmed, "=")
@@ -134,11 +140,17 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	rest := args[1:]
 
 	switch cmd {
-	case "help", "-h", "--help":
+	case "-h", "--help":
+		if len(rest) > 0 {
+			_, _ = fmt.Fprintf(stderr, "go-claims: unexpected argument(s): %s\n", strings.Join(rest, " "))
+			return exitUsage
+		}
 		if _, err := io.WriteString(stdout, usageText); err != nil && !isBrokenPipe(err) {
 			return exitFail
 		}
 		return exitOK
+	case "help":
+		return runHelpCmd(ctx, rest, stdin, stdout, stderr)
 	case "version", "-v", "--version":
 		return runVersionCmd(rest, stdout, stderr)
 	case "schema":
@@ -163,6 +175,23 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		_, _ = fmt.Fprintf(stderr, "go-claims: unknown command %q\n\n%s", cmd, usageText)
 		return exitUsage
 	}
+}
+
+func runHelpCmd(ctx context.Context, rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(rest) == 0 {
+		if _, err := io.WriteString(stdout, usageText); err != nil && !isBrokenPipe(err) {
+			return exitFail
+		}
+		return exitOK
+	}
+	if len(rest) == 1 {
+		switch rest[0] {
+		case "generate", "gen", "check", "preview", "schema", "version":
+			return Run(ctx, []string{rest[0], "-h"}, stdin, stdout, stderr)
+		}
+	}
+	_, _ = fmt.Fprintf(stderr, "go-claims help: unknown help topic %q\n\n%s", strings.Join(rest, " "), usageText)
+	return exitUsage
 }
 
 func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
@@ -250,7 +279,7 @@ func failUsage(stderr io.Writer, mode, msg string, asJSON bool) int {
 	return exitUsage
 }
 
-func validateReportInputs(stderr io.Writer, mode string, patterns []string, formatsRaw string, jsonOut, testJSON, asJSON bool) ([]claims.Format, bool) {
+func validateReportInputs(fs *flag.FlagSet, stderr io.Writer, mode string, patterns []string, formatsRaw string, jsonOut, testJSON, asJSON bool) ([]claims.Format, bool) {
 	var fmts []claims.Format
 	if mode != "preview" {
 		if jsonOut && testJSON {
@@ -264,21 +293,40 @@ func validateReportInputs(stderr io.Writer, mode string, patterns []string, form
 		}
 		fmts = make([]claims.Format, len(rawFmts))
 		for i, f := range rawFmts {
-			lower := strings.ToLower(f)
-			if lower != string(claims.FormatJSON) && lower != string(claims.FormatMarkdown) {
-				_ = failUsage(stderr, mode, fmt.Sprintf("invalid format %q; expected \"markdown\" or \"json\"", f), asJSON)
-				return nil, false
-			}
-			fmts[i] = claims.Format(lower)
+			fmts[i] = claims.Format(f)
 		}
 	}
-	if len(patterns) > 0 {
-		if err := runner.ValidatePatterns(patterns); err != nil {
-			_ = failUsage(stderr, mode, err.Error(), asJSON)
+	for _, p := range patterns {
+		if !strings.HasPrefix(p, "-") || p == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimLeft(p, "-"), "=")
+		if fs.Lookup(name) != nil {
+			_ = failUsage(stderr, mode, fmt.Sprintf("flag %q must appear before package patterns", p), asJSON)
 			return nil, false
 		}
 	}
 	return fmts, true
+}
+
+func setReportUsage(fs *flag.FlagSet, buf *bytes.Buffer, mode string) {
+	fs.Usage = func() {
+		var desc, example string
+		switch mode {
+		case "generate":
+			desc = "Run go test and write deterministic claims/ reports (modifies disk)."
+			example = "  go-claims generate ./...\n  go-claims generate -draft ./...\n  go-claims generate ./... -- -tags=acceptance"
+		case "check":
+			desc = "Verify committed claims/ reports match test execution (read-only)."
+			example = "  go-claims check ./...\n  go-claims check -json ./...\n  go-claims check -test-json -race ./... -- -shuffle=on"
+		case "preview":
+			desc = "Print rendered Markdown to stdout without writing disk (read-only, allows -run)."
+			example = "  go-claims preview -run TestAdminAssignsRole ./..."
+		}
+		_, _ = fmt.Fprintf(buf, "Usage: go-claims %s [flags] [packages...] [-- <go test flags>]\n\n%s\n\nFlags:\n", mode, desc)
+		fs.PrintDefaults()
+		_, _ = fmt.Fprintf(buf, "\nExamples:\n%s\n", example)
+	}
 }
 
 func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -287,6 +335,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	fs := flag.NewFlagSet("go-claims "+mode, flag.ContinueOnError)
 	var parseBuf bytes.Buffer
 	fs.SetOutput(&parseBuf)
+	setReportUsage(fs, &parseBuf, mode)
 
 	var (
 		dir         = fs.String("dir", "claims", "output directory relative to repository root")
@@ -294,6 +343,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		sourceLines = fs.Bool("source-lines", false, "include #L line numbers in source links and JSON")
 		useStdin    = fs.Bool("stdin", false, "read go test -json stream from stdin instead of invoking go test")
 		race        = fs.Bool("race", false, "pass -race to go test")
+		timeout     = fs.Duration("timeout", 0, "abort after duration (e.g. 5m)")
 		formatsRaw  string
 		draft       bool
 		jsonOut     bool
@@ -316,9 +366,17 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	asJSON = jsonOut || asJSON
 	patterns := fs.Args()
 
-	fmts, ok := validateReportInputs(stderr, mode, patterns, formatsRaw, jsonOut, testJSON, asJSON)
+	fmts, ok := validateReportInputs(fs, stderr, mode, patterns, formatsRaw, jsonOut, testJSON, asJSON)
 	if !ok {
 		return exitUsage
+	}
+	if *timeout < 0 {
+		return failUsage(stderr, mode, "-timeout must be non-negative", asJSON)
+	}
+	if *timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		defer cancel()
 	}
 
 	testArgs := make([]string, 0, len(extraTestArgs)+3)
@@ -329,11 +387,6 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		testArgs = append(testArgs, "-run", runPat)
 	}
 	testArgs = append(testArgs, extraTestArgs...)
-	if mode != "preview" {
-		if err := runner.ValidateFullRunArgs(testArgs); err != nil {
-			return failUsage(stderr, mode, err.Error(), asJSON)
-		}
-	}
 
 	opts := claims.Options{
 		Root:        *root,

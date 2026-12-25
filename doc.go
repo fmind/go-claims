@@ -1,6 +1,6 @@
 // Package claims turns ordinary Go black-box acceptance tests into
 // deterministic, redacted Markdown and JSON living specifications with zero
-// external runtime dependencies.
+// external dependencies.
 //
 // Author behavioral specs in claim_<domain>_test.go using [Test] or
 // [Module.Test], record structured evidence with [C], and scrub sensitive
