@@ -431,7 +431,7 @@ func recordSecretNode(raw any, sink map[string]struct{}, depth int, budget *int,
 		return recordURLSecret(v, sink)
 	case url.URL:
 		return recordURLSecret(&v, sink)
-	case map[string]any:
+	case map[string]any: //allow:dynamic-map recursively extracts secrets from arbitrary Params values
 		return recordSecretMapAny(v, sink, depth+1, budget, unwrap)
 	case []any:
 		return recordSecretSliceAny(v, sink, depth+1, budget, unwrap)
@@ -440,7 +440,7 @@ func recordSecretNode(raw any, sink map[string]struct{}, depth int, budget *int,
 	}
 }
 
-func recordSecretMapAny(m map[string]any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
+func recordSecretMapAny(m map[string]any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool { //allow:dynamic-map recursively extracts secrets from arbitrary Params values
 	truncated := false
 	for _, child := range m {
 		if *budget <= 0 {

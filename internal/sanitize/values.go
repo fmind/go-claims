@@ -103,7 +103,7 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 		return nil, errNonStringMapKey(rv.Type().Key())
 	}
 	if rv.IsNil() {
-		return map[string]any{}, nil
+		return map[string]any{}, nil //allow:dynamic-map scrubs arbitrary JSON object values
 	}
 	type kv struct {
 		k string
@@ -117,7 +117,7 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 	slices.SortFunc(pairs, func(a, b kv) int {
 		return cmp.Compare(a.k, b.k)
 	})
-	res := make(map[string]any, min(len(pairs), MaxCollectionItems+1))
+	res := make(map[string]any, min(len(pairs), MaxCollectionItems+1)) //allow:dynamic-map scrubs arbitrary JSON object values
 	budget := MaxSecretHarvestNodes
 	for i, pair := range pairs {
 		if i >= MaxCollectionItems {
@@ -144,14 +144,14 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 
 // ScrubJSONMap returns a new map with sorted, sanitized keys (max 128 bytes) and scrubbed values,
 // enforcing MaxCollectionItems and MaxRecordDepth bounds.
-func ScrubJSONMap(in map[string]any, secrets map[string]struct{}, scrubber *PathScrubber, maxValLen int) map[string]any {
+func ScrubJSONMap(in map[string]any, secrets map[string]struct{}, scrubber *PathScrubber, maxValLen int) map[string]any { //allow:dynamic-map scrubs arbitrary JSON object values
 	ordered := prepareOrderedSecrets(secrets, scrubber)
 	return scrubJSONMapDepth(in, ordered, scrubber, maxValLen, 0)
 }
 
-func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubber, maxValLen, depth int) map[string]any {
+func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubber, maxValLen, depth int) map[string]any { //allow:dynamic-map scrubs arbitrary JSON object values
 	keys := slices.Sorted(maps.Keys(in))
-	out := make(map[string]any, min(len(keys), MaxCollectionItems+1))
+	out := make(map[string]any, min(len(keys), MaxCollectionItems+1)) //allow:dynamic-map scrubs arbitrary JSON object values
 	nonTrunc := 0
 	truncated := false
 	for _, k := range keys {
@@ -210,7 +210,7 @@ func scrubJSONValueDepth(value any, ordered []string, scrubber *PathScrubber, ma
 			out[i] = scrubJSONValueDepth(item, ordered, scrubber, maxLen, depth+1)
 		}
 		return out
-	case map[string]any:
+	case map[string]any: //allow:dynamic-map scrubs arbitrary JSON object values
 		if depth >= MaxRecordDepth {
 			return TruncationMarker
 		}

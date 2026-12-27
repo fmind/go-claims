@@ -48,7 +48,7 @@ const (
 )
 
 // Params holds deterministic key-value parameters for a parameterized claim case.
-type Params map[string]any
+type Params map[string]any //allow:dynamic-map public API for arbitrary parameterized claim inputs
 
 // MaskedValue wraps a sensitive value so it always renders as "***" and scrubs matching text.
 type MaskedValue struct {
@@ -270,7 +270,7 @@ func runTest(t *testing.T, spec Spec, fn func(c *C), callerSkip int) {
 		t:              t,
 		col:            col,
 		meta:           meta,
-		params:         map[string]any{},
+		params:         map[string]any{}, //allow:dynamic-map public Params storage for arbitrary claim inputs
 		declaredStatus: declared,
 		baseStatus:     declared,
 		reason:         spec.Reason,
@@ -536,8 +536,8 @@ func normalizeEntry(key string, value any, scrubber *sanitize.PathScrubber, secr
 	return cleanKey, normVal, true, nil
 }
 
-func normalizeParams(params Params, scrubber *sanitize.PathScrubber) (map[string]any, map[string]struct{}, error) {
-	out := make(map[string]any, len(params))
+func normalizeParams(params Params, scrubber *sanitize.PathScrubber) (map[string]any, map[string]struct{}, error) { //allow:dynamic-map normalizes arbitrary public Params
+	out := make(map[string]any, len(params)) //allow:dynamic-map normalizes arbitrary public Params
 	secrets := make(map[string]struct{})
 	var firstErr error
 	for _, k := range slices.Sorted(maps.Keys(params)) {
@@ -568,7 +568,7 @@ func mergeTags(base, extra []string) []string {
 	return merged
 }
 
-func formatParamName(params map[string]any) string {
+func formatParamName(params map[string]any) string { //allow:dynamic-map formats arbitrary public Params keys
 	if len(params) == 0 {
 		return "case"
 	}

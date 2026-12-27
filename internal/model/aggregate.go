@@ -53,7 +53,7 @@ func compactDeterministicJSON(v any) string {
 func makeCaseSortKey(c CaseRecord) caseSortKey {
 	params := c.Params
 	if params == nil {
-		params = map[string]any{}
+		params = map[string]any{} //allow:dynamic-map arbitrary claim Params map
 	}
 	steps := c.Steps
 	if steps == nil {
@@ -219,7 +219,7 @@ func buildSortedCases(events []WireEvent) []keyedCase {
 	for _, ev := range events {
 		params := ev.Params
 		if params == nil {
-			params = map[string]any{}
+			params = map[string]any{} //allow:dynamic-map arbitrary claim Params map
 		}
 		records := ev.Records
 		if records == nil {

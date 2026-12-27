@@ -24,7 +24,7 @@ type C struct {
 	t              *testing.T
 	col            *collector
 	meta           claimMeta
-	params         map[string]any
+	params         map[string]any //allow:dynamic-map public Params storage for arbitrary claim inputs
 	declaredStatus model.DeclaredStatus
 	baseStatus     model.DeclaredStatus
 	reason         string

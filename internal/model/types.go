@@ -242,11 +242,11 @@ func decodeExactJSONArray(dec *jsontext.Decoder, depth int) ([]any, error) {
 	return out, nil
 }
 
-func decodeExactJSONObject(dec *jsontext.Decoder, depth int) (map[string]any, error) {
+func decodeExactJSONObject(dec *jsontext.Decoder, depth int) (map[string]any, error) { //allow:dynamic-map decodes arbitrary claim Params JSON object
 	if _, err := dec.ReadToken(); err != nil {
 		return nil, err
 	}
-	out := map[string]any{}
+	out := map[string]any{} //allow:dynamic-map decodes arbitrary claim Params JSON object
 	for dec.PeekKind() != '}' {
 		keyTok, err := dec.ReadToken()
 		if err != nil {
@@ -302,7 +302,7 @@ func (r *RecordEntry) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 // CaseRecord captures one executed case under a claim.
 type CaseRecord struct {
 	Name    string         `json:"name,omitzero"`
-	Params  map[string]any `json:"params"`
+	Params  map[string]any `json:"params"` //allow:dynamic-map arbitrary claim Params schema field
 	Reason  *string        `json:"reason"`
 	Records []RecordEntry  `json:"records"`
 	Status  ClaimStatus    `json:"status"`
@@ -386,7 +386,7 @@ type WireEvent struct {
 	ModuleDescription  string          `json:"module_description"`
 	ModuleSlug         string          `json:"module_slug"`
 	ModuleTitle        string          `json:"module_title"`
-	Params             map[string]any  `json:"params"`
+	Params             map[string]any  `json:"params"` //allow:dynamic-map arbitrary claim Params schema field
 	Qualname           string          `json:"qualname"`
 	Reason             *string         `json:"reason"`
 	Records            []RecordEntry   `json:"records"`
