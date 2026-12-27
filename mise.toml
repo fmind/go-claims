@@ -20,6 +20,7 @@ locked = true
 dir = "{{config_root}}"
 
 [vars]
+capslock_version = "v0.3.4"
 govulncheck_version = "v1.11.0"
 
 [env]
@@ -46,6 +47,10 @@ run = [{ task = "check" }, { task = "test" }, { task = "coverage" }, { task = "b
 description = "Compile all Go packages"
 env = { CGO_ENABLED = "0" }
 run = "go build -trimpath ./..."
+
+[tasks.caps]
+description = "Audit Go dependency capabilities with Google Capslock (requires network on first run)"
+run = "go run github.com/google/capslock/cmd/capslock@{{vars.capslock_version}} -packages=./..."
 
 [tasks.check]
 description = "Run all offline static checks"
@@ -91,6 +96,15 @@ run = [
 description = "Download Go modules and install Git hooks"
 run = ["go mod download", "lefthook install"]
 
+[tasks.secure]
+description = "Run online security audits (weekly in security.yml)"
+output = "summary"
+run = [
+  { task = "vuln" },
+  { task = "caps" },
+  "arbitre --online=strict --strict-exit",
+]
+
 [tasks.test]
 description = "Run offline tests and verify claims/ drift in one pass"
 env.TZ = "UTC"
@@ -98,9 +112,8 @@ run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go ru
 
 [tasks.upgrade]
 description = "Upgrade mise pins, GitHub Actions SHAs, and dprint plugins"
-shell = "sh -c"
 run = [
-  "out=$(mise outdated --bump --no-global --no-header) && specs=$(printf '%s\\n' \"${out}\" | awk '$1 != \"\" && $1 !~ /^skill:/ && $4 != \"\" && $4 != \"-\" && $4 != \"null\" { print $1 \"@\" $4 }') && { [ -z \"${specs}\" ] || { printf '%s\\n' \"${specs}\" | xargs mise lock --yes && mise install; }; }",
+  "dot tool mise upgrade",
   "arbitre update --apply",
   "dprint config update --minimum-dependency-age P2D --yes",
 ]
