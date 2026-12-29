@@ -9,6 +9,8 @@ import (
 	"strconv"
 )
 
+const maxJSONValueNodes = 512
+
 // NormalizeValue converts deterministic Go values into JSON-safe normalized values.
 // Defined scalar types are accepted; raw byte slices, arbitrary structs, pointers, funcs, and chans are rejected.
 func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[string]struct{}, maxLen int, unwrap MaskedUnwrapper) (any, error) {
@@ -129,7 +131,7 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 		}
 		cleanKey := SanitizeSingleLine(pair.k, scrubber, maxLen, nil)
 		if ShouldMaskEntry(pair.k, pair.v, unwrap) {
-			recordSecretNode(pair.v, sink, 0, &budget, unwrap)
+			recordSecretNode(pair.v, sink, 0, nil, unwrap)
 			res[cleanKey] = RedactedPlaceholder
 			continue
 		}
@@ -143,13 +145,14 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 }
 
 // ScrubJSONMap returns a new map with sorted, sanitized keys (max 128 bytes) and scrubbed values,
-// enforcing MaxCollectionItems and MaxRecordDepth bounds.
+// enforcing MaxCollectionItems, MaxRecordDepth, and composite node bounds.
 func ScrubJSONMap(in map[string]any, secrets map[string]struct{}, scrubber *PathScrubber, maxValLen int) map[string]any { //allow:dynamic-map scrubs arbitrary JSON object values
 	ordered := prepareOrderedSecrets(secrets, scrubber)
-	return scrubJSONMapDepth(in, ordered, scrubber, maxValLen, 0)
+	budget := maxJSONValueNodes
+	return scrubJSONMapDepth(in, ordered, scrubber, maxValLen, 0, &budget)
 }
 
-func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubber, maxValLen, depth int) map[string]any { //allow:dynamic-map scrubs arbitrary JSON object values
+func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubber, maxValLen, depth int, budget *int) map[string]any { //allow:dynamic-map scrubs arbitrary JSON object values
 	keys := slices.Sorted(maps.Keys(in))
 	out := make(map[string]any, min(len(keys), MaxCollectionItems+1)) //allow:dynamic-map scrubs arbitrary JSON object values
 	nonTrunc := 0
@@ -159,7 +162,7 @@ func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubb
 			out["_truncated"] = TruncationMarker
 			continue
 		}
-		if nonTrunc >= MaxCollectionItems {
+		if nonTrunc >= MaxCollectionItems || *budget <= 0 {
 			truncated = true
 			break
 		}
@@ -167,7 +170,8 @@ func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubb
 		if ck == "" {
 			continue
 		}
-		out[ck] = scrubJSONValueDepth(in[k], ordered, scrubber, maxValLen, depth+1)
+		*budget--
+		out[ck] = scrubJSONValueDepth(in[k], ordered, scrubber, maxValLen, depth+1, budget)
 		nonTrunc++
 	}
 	if truncated {
@@ -176,46 +180,47 @@ func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubb
 	return out
 }
 
-// ScrubJSONValue recursively scrubs transient secrets and applies final length, collection, and depth bounds to JSON values.
+// ScrubJSONValue recursively scrubs transient secrets and applies final length, collection, depth, and node bounds to JSON values.
 func ScrubJSONValue(value any, secrets map[string]struct{}, scrubber *PathScrubber, maxLen int) any {
 	ordered := prepareOrderedSecrets(secrets, scrubber)
-	return scrubJSONValueDepth(value, ordered, scrubber, maxLen, 0)
+	budget := maxJSONValueNodes
+	return scrubJSONValueDepth(value, ordered, scrubber, maxLen, 0, &budget)
 }
 
-func scrubJSONValueDepth(value any, ordered []string, scrubber *PathScrubber, maxLen, depth int) any {
+func scrubJSONValueDepth(value any, ordered []string, scrubber *PathScrubber, maxLen, depth int, budget *int) any {
 	switch v := value.(type) {
 	case string:
 		return sanitizeSingleLineOrdered(v, scrubber, maxLen, ordered)
 	case []any:
-		if depth >= MaxRecordDepth {
+		if depth >= MaxRecordDepth || *budget <= 0 {
 			return TruncationMarker
-		}
-		if len(v) == MaxCollectionItems+1 && v[MaxCollectionItems] == TruncationMarker {
-			out := make([]any, len(v))
-			for i, item := range v {
-				out[i] = scrubJSONValueDepth(item, ordered, scrubber, maxLen, depth+1)
-			}
-			return out
 		}
 		if len(v) > MaxCollectionItems {
-			out := make([]any, MaxCollectionItems+1)
-			for i := range MaxCollectionItems {
-				out[i] = scrubJSONValueDepth(v[i], ordered, scrubber, maxLen, depth+1)
-			}
-			out[MaxCollectionItems] = TruncationMarker
-			return out
+			return scrubJSONSlice(v[:MaxCollectionItems], true, ordered, scrubber, maxLen, depth, budget)
 		}
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = scrubJSONValueDepth(item, ordered, scrubber, maxLen, depth+1)
-		}
-		return out
+		return scrubJSONSlice(v, false, ordered, scrubber, maxLen, depth, budget)
 	case map[string]any: //allow:dynamic-map scrubs arbitrary JSON object values
-		if depth >= MaxRecordDepth {
+		if depth >= MaxRecordDepth || *budget <= 0 {
 			return TruncationMarker
 		}
-		return scrubJSONMapDepth(v, ordered, scrubber, maxLen, depth)
+		return scrubJSONMapDepth(v, ordered, scrubber, maxLen, depth, budget)
 	default:
 		return value
 	}
+}
+
+func scrubJSONSlice(items []any, truncated bool, ordered []string, scrubber *PathScrubber, maxLen, depth int, budget *int) []any {
+	out := make([]any, 0, len(items)+1)
+	for _, item := range items {
+		if *budget <= 0 {
+			truncated = true
+			break
+		}
+		*budget--
+		out = append(out, scrubJSONValueDepth(item, ordered, scrubber, maxLen, depth+1, budget))
+	}
+	if truncated {
+		out = append(out, TruncationMarker)
+	}
+	return out
 }

@@ -19,6 +19,13 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/fmind/go-claims/internal/model"
+)
+
+const (
+	maxOverlayBytes    = 4 << 20
+	maxTestSourceBytes = 8 << 20
 )
 
 func isValidGoImportPath(pkg string) bool {
@@ -41,53 +48,31 @@ func isValidGoImportPath(pkg string) bool {
 	return true
 }
 
-// CheckPartialRun verifies res represents a complete full-suite run, forwarding build flags from extraArgs.
-// When checkModuleScope is false (stdin mode), no go subprocesses are spawned.
-func CheckPartialRun(ctx context.Context, repoRoot string, patterns, extraArgs []string, res StreamResult, checkModuleScope bool) string {
-	if res.HasBuildFailure {
-		return "build failed during go test"
-	}
-	if len(res.IncompletePackages) > 0 {
-		return "incomplete or crashed package(s): " + strings.Join(res.IncompletePackages, ", ")
-	}
-	if len(res.PackagesStarted) == 0 && len(res.PackagesFailed) == 0 && len(res.PackagesPassed) == 0 && len(res.PackagesSkipped) == 0 {
-		return "no test packages executed"
-	}
-	if !checkModuleScope {
-		return ""
-	}
-	cfg, err := ResolveFullRunConfig(ctx, repoRoot, extraArgs, true)
-	if err != nil {
-		return err.Error()
-	}
-	return CheckPartialRunWithConfig(ctx, repoRoot, patterns, cfg, res, true)
-}
-
 // CheckPartialRunWithConfig verifies res represents a complete full-suite run using a pre-resolved FullRunConfig.
 // When checkModuleScope is false (stdin mode), no go subprocesses are spawned.
-func CheckPartialRunWithConfig(ctx context.Context, repoRoot string, patterns []string, cfg FullRunConfig, res StreamResult, checkModuleScope bool) string {
+func CheckPartialRunWithConfig(ctx context.Context, repoRoot string, patterns []string, cfg FullRunConfig, res StreamResult, checkModuleScope bool) error {
 	if res.HasBuildFailure {
-		return "build failed during go test"
+		return errors.New("build failed during go test")
 	}
 	if len(res.IncompletePackages) > 0 {
-		return "incomplete or crashed package(s): " + strings.Join(res.IncompletePackages, ", ")
+		return fmt.Errorf("incomplete or crashed package(s): %s", strings.Join(res.IncompletePackages, ", "))
 	}
 	if len(res.PackagesStarted) == 0 && len(res.PackagesFailed) == 0 && len(res.PackagesPassed) == 0 && len(res.PackagesSkipped) == 0 {
-		return "no test packages executed"
+		return errors.New("no test packages executed")
 	}
 	if !checkModuleScope {
-		return ""
+		return nil
 	}
-	allClaimPkgs, basePkgs, reason := verifyTargetCoversClaimPackages(ctx, repoRoot, patterns, cfg.BuildFlags, res)
-	if reason != "" {
-		return reason
+	allClaimPkgs, basePkgs, err := verifyTargetCoversClaimPackages(ctx, repoRoot, patterns, cfg.BuildFlags, res)
+	if err != nil {
+		return err
 	}
 	if len(allClaimPkgs) > 0 {
-		if reason := verifyAllTopTestsExecuted(repoRoot, basePkgs, cfg.OverlayPath, allClaimPkgs, res); reason != "" {
-			return reason
+		if err := verifyAllTopTestsExecuted(repoRoot, basePkgs, cfg.OverlayPath, allClaimPkgs, res); err != nil {
+			return err
 		}
 	}
-	return ""
+	return nil
 }
 
 type goListPackage struct {
@@ -100,16 +85,16 @@ type goListPackage struct {
 	XTestGoFiles []string `json:"XTestGoFiles"`
 }
 
-func verifyTargetCoversClaimPackages(ctx context.Context, repoRoot string, patterns, buildFlags []string, res StreamResult) ([]string, map[string]goListPackage, string) {
+func verifyTargetCoversClaimPackages(ctx context.Context, repoRoot string, patterns, buildFlags []string, res StreamResult) ([]string, map[string]goListPackage, error) {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
 	if err := ValidatePatterns(patterns); err != nil {
-		return nil, nil, err.Error()
+		return nil, nil, err
 	}
 	allClaimPkgs, basePkgs, err := listModuleTestMetadata(ctx, repoRoot, buildFlags)
 	if err != nil {
-		return nil, nil, fmt.Sprintf("failed to discover claim packages: %v", err)
+		return nil, nil, fmt.Errorf("failed to discover claim packages: %w", err)
 	}
 	var targetSet map[string]struct{}
 	if len(patterns) == 1 && patterns[0] == "./..." {
@@ -120,7 +105,7 @@ func verifyTargetCoversClaimPackages(ctx context.Context, repoRoot string, patte
 	} else {
 		targetPkgs, err := listPackages(ctx, repoRoot, patterns, buildFlags)
 		if err != nil {
-			return nil, nil, fmt.Sprintf("failed to list target packages: %v", err)
+			return nil, nil, fmt.Errorf("failed to list target packages: %w", err)
 		}
 		targetSet = make(map[string]struct{}, len(targetPkgs))
 		for _, p := range targetPkgs {
@@ -144,9 +129,9 @@ func verifyTargetCoversClaimPackages(ctx context.Context, repoRoot string, patte
 		}
 	}
 	if len(missing) > 0 {
-		return nil, nil, fmt.Sprintf("target patterns omit package(s) importing %s: %s", ModulePath, strings.Join(missing, ", "))
+		return nil, nil, fmt.Errorf("target patterns omit package(s) importing %s: %s", model.ModulePath, strings.Join(missing, ", "))
 	}
-	return allClaimPkgs, basePkgs, ""
+	return allClaimPkgs, basePkgs, nil
 }
 
 func isGoTestFuncName(s string) bool {
@@ -176,28 +161,38 @@ func resolveOverlayKeyVariants(cleanedKey string) []string {
 	return keys
 }
 
-func readBoundedOverlayFile(overlayPath string) ([]byte, error) {
-	info, err := os.Stat(overlayPath)
+func readBoundedRegularFile(filePath, label string, maxBytes int64) ([]byte, error) {
+	info, err := os.Stat(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("stat -overlay %q: %w", overlayPath, err)
+		return nil, fmt.Errorf("stat %s %q: %w", label, filePath, err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("-overlay %q must be a regular file", overlayPath)
+		return nil, fmt.Errorf("%s %q must be a regular file", label, filePath)
 	}
-	const maxOverlayBytes = 4 << 20
-	f, err := os.Open(overlayPath) //nolint:gosec // reads explicit -overlay JSON supplied by caller
+	f, err := os.Open(filePath) //nolint:gosec // reads explicit overlay or go-list test source file
 	if err != nil {
-		return nil, fmt.Errorf("open -overlay %q: %w", overlayPath, err)
+		return nil, fmt.Errorf("open %s %q: %w", label, filePath, err)
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxOverlayBytes+1))
+	postInfo, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("read -overlay %q: %w", overlayPath, err)
+		return nil, fmt.Errorf("fstat %s %q: %w", label, filePath, err)
 	}
-	if len(data) > maxOverlayBytes {
-		return nil, fmt.Errorf("-overlay %q exceeded %d bytes", overlayPath, maxOverlayBytes)
+	if !postInfo.Mode().IsRegular() || !os.SameFile(info, postInfo) {
+		return nil, fmt.Errorf("%s %q changed or is not a regular file", label, filePath)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s %q: %w", label, filePath, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%s %q exceeded %d bytes", label, filePath, maxBytes)
 	}
 	return data, nil
+}
+
+func readBoundedOverlayFile(overlayPath string) ([]byte, error) {
+	return readBoundedRegularFile(overlayPath, "-overlay", maxOverlayBytes)
 }
 
 func loadOverlayMap(repoRoot, overlayPath string) (map[string]string, error) {
@@ -254,7 +249,11 @@ func isTestingTParam(params *ast.FieldList, testingAliases map[string]bool, dotT
 }
 
 func parseTestFuncNames(fset *token.FileSet, srcPath string) ([]string, error) {
-	f, err := parser.ParseFile(fset, srcPath, nil, 0)
+	src, err := readBoundedRegularFile(srcPath, "test file", maxTestSourceBytes)
+	if err != nil {
+		return nil, err
+	}
+	f, err := parser.ParseFile(fset, srcPath, src, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +293,7 @@ func parseTestFuncNames(fset *token.FileSet, srcPath string) ([]string, error) {
 	return names, nil
 }
 
-func verifyPackageTopTests(fset *token.FileSet, pkg string, info goListPackage, overlay map[string]string, executed map[string]struct{}) string {
+func verifyPackageTopTests(fset *token.FileSet, pkg string, info goListPackage, overlay map[string]string, executed map[string]struct{}) error {
 	files := make([]string, 0, len(info.TestGoFiles)+len(info.XTestGoFiles))
 	files = append(files, info.TestGoFiles...)
 	files = append(files, info.XTestGoFiles...)
@@ -305,46 +304,48 @@ func verifyPackageTopTests(fset *token.FileSet, pkg string, info goListPackage, 
 		}
 		testNames, err := parseTestFuncNames(fset, srcPath)
 		if err != nil {
-			return fmt.Sprintf("failed to parse test file %s in %s: %v", name, pkg, err)
+			return fmt.Errorf("failed to parse test file %s in %s: %w", name, pkg, err)
 		}
 		for _, tname := range testNames {
 			if _, ran := executed[tname]; !ran {
-				return fmt.Sprintf("top-level test %s in %s did not execute", tname, pkg)
+				return fmt.Errorf("top-level test %s in %s did not execute", tname, pkg)
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 func resolveOverlayPath(srcPath string, overlay map[string]string) string {
 	if len(overlay) == 0 {
 		return srcPath
 	}
-	if repl, replaced := overlay[srcPath]; replaced {
-		return repl
+	for _, variant := range resolveOverlayKeyVariants(srcPath) {
+		if repl, replaced := overlay[variant]; replaced {
+			return repl
+		}
 	}
 	return srcPath
 }
 
-func verifyAllTopTestsExecuted(repoRoot string, basePkgs map[string]goListPackage, overlayPath string, claimPackages []string, res StreamResult) string {
+func verifyAllTopTestsExecuted(repoRoot string, basePkgs map[string]goListPackage, overlayPath string, claimPackages []string, res StreamResult) error {
 	overlay, err := loadOverlayMap(repoRoot, overlayPath)
 	if err != nil {
-		return fmt.Sprintf("failed to load overlay metadata: %v", err)
+		return fmt.Errorf("failed to load overlay metadata: %w", err)
 	}
 	fset := token.NewFileSet()
 	for _, pkg := range claimPackages {
 		if !isValidGoImportPath(pkg) {
-			return fmt.Sprintf("invalid claim package path %q in test stream", pkg)
+			return fmt.Errorf("invalid claim package path %q in test stream", pkg)
 		}
 		info, ok := basePkgs[pkg]
 		if !ok {
-			return "missing go list metadata for claim package " + pkg
+			return fmt.Errorf("missing go list metadata for claim package %s", pkg)
 		}
-		if reason := verifyPackageTopTests(fset, pkg, info, overlay, res.ExecutedTopTests[pkg]); reason != "" {
-			return reason
+		if err := verifyPackageTopTests(fset, pkg, info, overlay, res.ExecutedTopTests[pkg]); err != nil {
+			return err
 		}
 	}
-	return ""
+	return nil
 }
 
 func listModuleTestMetadata(ctx context.Context, repoRoot string, buildFlags []string) ([]string, map[string]goListPackage, error) {
@@ -369,7 +370,7 @@ func listModuleTestMetadata(ctx context.Context, repoRoot string, buildFlags []s
 			return nil, nil, fmt.Errorf("decode go list -test -json: %w", err)
 		}
 		if pkg.ForTest != "" {
-			if pkg.ForTest == ModulePath || slices.Contains(pkg.Deps, ModulePath) {
+			if pkg.ForTest == model.ModulePath || slices.Contains(pkg.Deps, model.ModulePath) {
 				claimSet[pkg.ForTest] = struct{}{}
 			}
 			continue

@@ -129,7 +129,7 @@ func (s *ScrubbingWriter) flushChunkLocked(chunk string) error {
 
 func isDSNUserinfoTerminator(r rune) bool {
 	switch r {
-	case '@', ' ', '\t', '\r', '\n', '/', '?', '#', '"', '\'', '<', '>', '\\', '`':
+	case '@', ' ', '\t', '\r', '\n', '/', '?', '#', '"', '<', '>', '\\', '`':
 		return true
 	default:
 		return false

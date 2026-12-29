@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/runner"
 )
 
@@ -39,10 +40,10 @@ type packageCoverage struct {
 }
 
 func shortPackageName(pkg string) string {
-	if pkg == runner.ModulePath {
+	if pkg == model.ModulePath {
 		return "."
 	}
-	return strings.TrimPrefix(pkg, runner.ModulePath+"/")
+	return strings.TrimPrefix(pkg, model.ModulePath+"/")
 }
 
 func hasCovData(dir string) (bool, error) {
@@ -215,7 +216,7 @@ func run(ctx context.Context, root string, stdout, stderr io.Writer) error {
 
 	testArgs := []string{
 		"test", "-race", "-count=1", "-shuffle=on",
-		"-cover", "-covermode=atomic", "-coverpkg=" + runner.ModulePath + "/...",
+		"-cover", "-covermode=atomic", "-coverpkg=" + model.ModulePath + "/...",
 		"./...", "-args", "-test.gocoverdir=" + unitDir,
 	}
 	cmd := exec.CommandContext(ctx, "go", testArgs...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices

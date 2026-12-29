@@ -380,6 +380,9 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	if *timeout < 0 {
 		return failUsage(stderr, mode, "-timeout must be non-negative", asJSON)
 	}
+	if *useStdin && (*race || runPat != "" || len(patterns) > 0 || len(extraTestArgs) > 0) {
+		return failUsage(stderr, mode, "-stdin cannot be combined with -race, -run, package patterns, or extra go test flags", asJSON)
+	}
 	if *timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, *timeout)

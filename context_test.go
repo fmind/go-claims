@@ -382,6 +382,8 @@ func TestTodoConcurrentReadOnExit(t *testing.T) {
 	var wg sync.WaitGroup
 	var captured *claims.C
 	done := make(chan struct{})
+	started := make(chan struct{})
+	var markStarted sync.Once
 	claims.Test(t, claims.Spec{
 		Module: mod,
 		ID:     "TR-1",
@@ -390,9 +392,7 @@ func TestTodoConcurrentReadOnExit(t *testing.T) {
 		Reason: "pending implementation",
 	}, func(c *claims.C) {
 		captured = c
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				select {
 				case <-done:
@@ -401,11 +401,12 @@ func TestTodoConcurrentReadOnExit(t *testing.T) {
 					_ = captured.Failed()
 					captured.Log("bg tick")
 					captured.Error("bg error")
+					markStarted.Do(func() { close(started) })
 					time.Sleep(time.Millisecond)
 				}
 			}
-		}()
-		time.Sleep(5 * time.Millisecond)
+		})
+		<-started
 		c.Fatal("expected todo failure")
 	})
 	close(done)
@@ -1888,5 +1889,79 @@ func TestRedLim(t *testing.T) {
 				t.Fatalf("missing fail-closed Redact limit diagnostic for %s:\n%s", tc.name, out)
 			}
 		})
+	}
+}
+
+func TestPanicAndCleanupPanicScrubSecrets(t *testing.T) {
+	t.Parallel()
+
+	bodySec := "synth-body-panic-secret-71928"
+	cleanupSec := "synth-cleanup-panic-secret-63819"
+	repo := writeTempModule(t, map[string]string{
+		"claim_panicscrub_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "panicscrub", Title: "PanicScrub", Description: "Panic redaction."}
+
+func TestBodyPanicScrubsSecret(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "PS-BODY",
+		Title:  "Body panic scrubs registered secrets",
+	}, func(c *claims.C) {
+		sec := "` + bodySec + `"
+		c.Redact(sec)
+		panic("boom " + sec)
+	})
+}
+
+func TestCleanupPanicScrubsSecret(t *testing.T) {
+	claims.Test(t, claims.Spec{
+		Module: mod,
+		ID:     "PS-CLEANUP",
+		Title:  "Cleanup panic scrubs registered secrets",
+	}, func(c *claims.C) {
+		sec := "` + cleanupSec + `"
+		c.Redact(sec)
+		c.Cleanup(func() {
+			panic("cleanup boom " + sec)
+		})
+	})
+}
+`,
+	})
+
+	for _, tc := range []struct {
+		testName string
+		secret   string
+	}{
+		{testName: "TestBodyPanicScrubsSecret", secret: bodySec},
+		{testName: "TestCleanupPanicScrubsSecret", secret: cleanupSec},
+	} {
+		out, code := runGoTestCmd(t, repo, "-json", "-run", "^"+tc.testName+"$", "./...")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit for %s, got 0", tc.testName)
+		}
+		if strings.Contains(out, tc.secret) {
+			t.Fatalf("%s leaked raw secret in go test -json:\n%s", tc.testName, out)
+		}
+		if !strings.Contains(out, "***") {
+			t.Fatalf("%s missing redacted placeholder in output:\n%s", tc.testName, out)
+		}
+
+		prevOut, prevErr, prevCode := runCLICmd(t, repo, "preview", "-run", "^"+tc.testName+"$", "./...")
+		if prevCode != 0 {
+			t.Fatalf("preview(%s) failed (code %d): %s", tc.testName, prevCode, prevErr)
+		}
+		if strings.Contains(prevOut, tc.secret) || strings.Contains(prevErr, tc.secret) {
+			t.Fatalf("preview(%s) leaked secret:\nout=%s\nerr=%s", tc.testName, prevOut, prevErr)
+		}
+		if !strings.Contains(prevOut, `Error:`) {
+			t.Fatalf("preview(%s) missing Error line:\n%s", tc.testName, prevOut)
+		}
 	}
 }

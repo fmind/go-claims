@@ -2,12 +2,14 @@ package claims_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fmind/go-claims"
 )
@@ -672,4 +674,70 @@ func TestNarrowingFlagSentinelIsCLIAgnostic(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStdinContextCancellationIncompatibleOptionsAndSubdirRoot(t *testing.T) {
+	t.Parallel()
+
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestOne"}`,
+		makeClaimStreamLine("example.com/demo", "TestOne", `{"base_declared_status":"implemented","claim_id":"DEMO-1","declared_status":"implemented","id_explicit":true,"module_slug":"demo","module_title":"Demo","params":{},"qualname":"TestOne","reason":null,"records":[],"section":null,"source":{"path":"claim_demo_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Works"}`),
+		`{"Action":"pass","Package":"example.com/demo","Test":"TestOne"}`,
+		`{"Action":"pass","Package":"example.com/demo"}`,
+	}, "\n")
+
+	t.Run("expired context with Stdin fails closed without writing claims", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		if _, err := claims.Generate(ctx, claims.Options{Root: repo, Stdin: strings.NewReader(stream)}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Generate(expired ctx, Stdin) err = %v, want DeadlineExceeded", err)
+		}
+		if _, err := os.Stat(filepath.Join(repo, "claims")); !os.IsNotExist(err) {
+			t.Fatalf("Generate(expired ctx, Stdin) created claims/: %v", err)
+		}
+		if _, err := claims.Check(ctx, claims.Options{Root: repo, Stdin: strings.NewReader(stream)}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Check(expired ctx, Stdin) err = %v, want DeadlineExceeded", err)
+		}
+		var buf bytes.Buffer
+		if _, err := claims.Preview(ctx, claims.Options{Root: repo, Stdin: strings.NewReader(stream)}, &buf); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Preview(expired ctx, Stdin) err = %v, want DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("Stdin rejects Patterns and TestArgs, Preview rejects nil writer", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(stream), Patterns: []string{"./..."}}); !errors.Is(err, claims.ErrInvalidOptions) {
+			t.Fatalf("Generate(Stdin + Patterns) err = %v, want ErrInvalidOptions", err)
+		}
+		if _, err := claims.Check(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(stream), TestArgs: []string{"-race"}}); !errors.Is(err, claims.ErrInvalidOptions) {
+			t.Fatalf("Check(Stdin + TestArgs) err = %v, want ErrInvalidOptions", err)
+		}
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: repo, Stdin: strings.NewReader(stream)}, nil); !errors.Is(err, claims.ErrInvalidOptions) {
+			t.Fatalf("Preview(nil writer) err = %v, want ErrInvalidOptions", err)
+		}
+	})
+
+	t.Run("rejects Root inside a Go module subdirectory", func(t *testing.T) {
+		t.Parallel()
+		modRoot := t.TempDir()
+		if err := os.WriteFile(filepath.Join(modRoot, "go.mod"), []byte("module example.com/sub\n\ngo 1.27\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		subDir := filepath.Join(modRoot, "pkg", "sub")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := claims.Generate(t.Context(), claims.Options{Root: subDir, Stdin: strings.NewReader(stream)}); !errors.Is(err, claims.ErrInvalidOptions) || !strings.Contains(err.Error(), "inside Go module") {
+			t.Fatalf("Generate(subdir Root) err = %v, want ErrInvalidOptions inside Go module", err)
+		}
+		var buf bytes.Buffer
+		if _, err := claims.Preview(t.Context(), claims.Options{Root: subDir, Stdin: strings.NewReader(stream)}, &buf); !errors.Is(err, claims.ErrInvalidOptions) || !strings.Contains(err.Error(), "inside Go module") {
+			t.Fatalf("Preview(subdir Root) err = %v, want ErrInvalidOptions inside Go module", err)
+		}
+	})
 }

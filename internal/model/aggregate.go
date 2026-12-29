@@ -128,12 +128,16 @@ func BuildReports(events []WireEvent, formats []OutputFormat, opts BuildOptions)
 
 	byModule := make(map[string][]ClaimRecord)
 	moduleMeta := make(map[string][2]string)
+	sectionMeta := make(map[[2]string]string)
 	for _, ok := range keys {
 		slug, modTitle, modDesc, rec, err := buildClaimRecord(ok, grouped[ok], opts)
 		if err != nil {
 			return nil, IndexReport{}, err
 		}
 		if err := mergeModuleMeta(moduleMeta, slug, modTitle, modDesc); err != nil {
+			return nil, IndexReport{}, err
+		}
+		if err := mergeSectionMeta(sectionMeta, slug, rec.Section, rec.SectionDescription); err != nil {
 			return nil, IndexReport{}, err
 		}
 		byModule[slug] = append(byModule[slug], rec)
@@ -293,6 +297,18 @@ func mergeModuleMeta(moduleMeta map[string][2]string, slug, modTitle, modDesc st
 	return nil
 }
 
+func mergeSectionMeta(sectionMeta map[[2]string]string, slug string, section *string, desc string) error {
+	if section == nil || *section == "" || desc == "" {
+		return nil
+	}
+	key := [2]string{slug, *section}
+	if prev, exists := sectionMeta[key]; exists && prev != desc {
+		return fmt.Errorf("conflicting section description for %q in module %q", *section, slug)
+	}
+	sectionMeta[key] = desc
+	return nil
+}
+
 func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (slug, modTitle, modDesc string, rec ClaimRecord, err error) {
 	items := buildSortedCases(events)
 	first := items[0].ev
@@ -312,7 +328,10 @@ func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (slug,
 		if p.ev.IsParametrized {
 			isParam = true
 		}
-		if secDesc == "" && p.ev.SectionDescription != "" {
+		if p.ev.SectionDescription != "" {
+			if secDesc != "" && secDesc != p.ev.SectionDescription {
+				return "", "", "", ClaimRecord{}, fmt.Errorf("conflicting per-case section description for %s.%s", ok.sourcePath, ok.qualname)
+			}
 			secDesc = p.ev.SectionDescription
 		}
 		for _, tag := range p.ev.Tags {

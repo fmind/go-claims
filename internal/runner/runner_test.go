@@ -50,6 +50,7 @@ func TestValidateTestArgsRejectsNarrowingFlags(t *testing.T) {
 		{"-test.c"},
 		{"-o=out.test"},
 		{"-o", "out.test"},
+		{"-n"},
 		{"-json"},
 		{"-cpu=1,2"},
 		{"-cpu", "1,2"},
@@ -105,7 +106,7 @@ func TestParseStreamExtractsClaimsAndFailures(t *testing.T) {
 		`{"Action":"fail","Package":"example.com/app","Elapsed":0.02}`,
 	}, "\n")
 
-	res, err := runner.ParseStream(strings.NewReader(stream), "")
+	res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
 	if err != nil {
 		t.Fatalf("ParseStream() unexpected error: %v", err)
 	}
@@ -134,7 +135,7 @@ func TestParseStreamDetectsBuildFailureAndIncompletePackage(t *testing.T) {
 			`{"ImportPath":"example.com/bad [example.com/bad.test]","Action":"build-fail"}`,
 			`{"Action":"fail","Package":"example.com/bad","FailedBuild":"example.com/bad"}`,
 		}, "\n") + "\n"
-		res, err := runner.ParseStream(strings.NewReader(stream), "")
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
 		if err != nil {
 			t.Fatalf("ParseStream() error: %v", err)
 		}
@@ -149,7 +150,7 @@ func TestParseStreamDetectsBuildFailureAndIncompletePackage(t *testing.T) {
 	t.Run("incomplete package without terminal event", func(t *testing.T) {
 		t.Parallel()
 		stream := `{"Action":"start","Package":"example.com/crash"}` + "\n"
-		res, err := runner.ParseStream(strings.NewReader(stream), "")
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
 		if err != nil {
 			t.Fatalf("ParseStream() error: %v", err)
 		}
@@ -171,7 +172,7 @@ func TestParseStreamOverridesStatusWhenTestFailedOutsideClaimWrapper(t *testing.
 		`{"Action":"fail","Package":"example.com/app","Elapsed":0.02}`,
 	}, "\n")
 
-	res, err := runner.ParseStream(strings.NewReader(stream), "")
+	res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
 	if err != nil {
 		t.Fatalf("ParseStream() error: %v", err)
 	}
@@ -183,6 +184,17 @@ func TestParseStreamOverridesStatusWhenTestFailedOutsideClaimWrapper(t *testing.
 	}
 }
 
+func checkPartialRun(ctx context.Context, repoRoot string, patterns, extraArgs []string, res runner.StreamResult, checkModuleScope bool) error {
+	if !checkModuleScope {
+		return runner.CheckPartialRunWithConfig(ctx, repoRoot, patterns, runner.FullRunConfig{}, res, false)
+	}
+	cfg, err := runner.ResolveFullRunConfig(ctx, repoRoot, extraArgs, true)
+	if err != nil {
+		return err
+	}
+	return runner.CheckPartialRunWithConfig(ctx, repoRoot, patterns, cfg, res, true)
+}
+
 func TestCheckPartialRunStdinNeverInvokesGo(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
@@ -190,8 +202,8 @@ func TestCheckPartialRunStdinNeverInvokesGo(t *testing.T) {
 		PackagesStarted: []string{"-toolexec=echo"},
 		PackagesPassed:  []string{"-toolexec=echo"},
 	}
-	if reason := runner.CheckPartialRun(t.Context(), t.TempDir(), []string{"./..."}, nil, res, false); reason != "" {
-		t.Fatalf("CheckPartialRun(checkModuleScope=false) returned %q, want empty", reason)
+	if err := checkPartialRun(t.Context(), t.TempDir(), []string{"./..."}, nil, res, false); err != nil {
+		t.Fatalf("CheckPartialRun(checkModuleScope=false) returned %v, want nil", err)
 	}
 }
 
@@ -218,7 +230,7 @@ func TestCheckPartialRunFailsClosedOnSiblingError(t *testing.T) {
 		PackagesStarted: []string{"example.com/partial/pkg/a"},
 		PackagesPassed:  []string{"example.com/partial/pkg/a"},
 	}
-	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./pkg/a"}, nil, res, true); reason == "" {
+	if err := checkPartialRun(t.Context(), repo, []string{"./pkg/a"}, nil, res, true); err == nil {
 		t.Fatal("CheckPartialRun failed open when sibling package had a syntax error")
 	}
 }
@@ -254,15 +266,15 @@ func TestCheckPartialRunBuildTagsAndTransitiveHelper(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunGoTest(./pkg/a) error: %v", err)
 		}
-		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./pkg/a"}, []string{"-tags=acceptance"}, res, true); !strings.Contains(reason, "example.com/tagged/pkg/b") {
-			t.Fatalf("expected CheckPartialRun to report missing pkg/b, got %q", reason)
+		if err := checkPartialRun(t.Context(), repo, []string{"./pkg/a"}, []string{"-tags=acceptance"}, res, true); err == nil || !strings.Contains(err.Error(), "example.com/tagged/pkg/b") {
+			t.Fatalf("expected CheckPartialRun to report missing pkg/b, got %v", err)
 		}
 		allRes, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, []string{"-tags=acceptance"}, nil)
 		if err != nil {
 			t.Fatalf("RunGoTest(./...) error: %v", err)
 		}
-		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, []string{"-tags=acceptance"}, allRes, true); reason != "" {
-			t.Fatalf("expected CheckPartialRun(./...) with -tags=acceptance to pass, got %q", reason)
+		if err := checkPartialRun(t.Context(), repo, []string{"./..."}, []string{"-tags=acceptance"}, allRes, true); err != nil {
+			t.Fatalf("expected CheckPartialRun(./...) with -tags=acceptance to pass, got %v", err)
 		}
 	})
 
@@ -294,7 +306,7 @@ func TestCheckPartialRunBuildTagsAndTransitiveHelper(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunGoTest(./pkg/a) error: %v", err)
 		}
-		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./pkg/a"}, nil, res, true); reason == "" {
+		if err := checkPartialRun(t.Context(), repo, []string{"./pkg/a"}, nil, res, true); err == nil {
 			t.Fatal("expected CheckPartialRun to reject ./pkg/a omitting transitive-helper package ./pkg/b")
 		}
 	})
@@ -405,8 +417,8 @@ func TestΩ(t *testing.T) {}
 	if err != nil {
 		t.Fatalf("RunGoTest error: %v", err)
 	}
-	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); reason != "" {
-		t.Fatalf("CheckPartialRun falsely rejected TestMain prose: %q", reason)
+	if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err != nil {
+		t.Fatalf("CheckPartialRun falsely rejected TestMain prose: %v", err)
 	}
 }
 
@@ -485,7 +497,7 @@ func TestParseStreamAndRunGoTestCaptureGo127Panic(t *testing.T) {
 			`{"Action":"fail","Package":"example.com/panicprobe","Elapsed":0.007}`,
 		}, "\n") + "\n"
 
-		res, err := runner.ParseStream(strings.NewReader(stream), "")
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
 		if err != nil {
 			t.Fatalf("ParseStream() error: %v", err)
 		}
@@ -544,7 +556,7 @@ func TestParseStreamPreserves64BitIntegers(t *testing.T) {
 		`{"Action":"pass","Package":"example.com/intprobe","Elapsed":0.001}`,
 	}, "\n") + "\n"
 
-	res, err := runner.ParseStream(strings.NewReader(stream), "")
+	res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
 	if err != nil {
 		t.Fatalf("ParseStream() error: %v", err)
 	}
@@ -642,8 +654,8 @@ func TestRaceOnlyClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunGoTest(-race -shuffle=on) error: %v", err)
 	}
-	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, extra, res, true); reason != "" {
-		t.Fatalf("CheckPartialRun(-race -shuffle=on) falsely rejected full run: %q", reason)
+	if err := checkPartialRun(t.Context(), repo, []string{"./..."}, extra, res, true); err != nil {
+		t.Fatalf("CheckPartialRun(-race -shuffle=on) falsely rejected full run: %v", err)
 	}
 
 	// Running only root package under -race must detect missing //go:build race claim package.
@@ -651,8 +663,8 @@ func TestRaceOnlyClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunGoTest(. -race) error: %v", err)
 	}
-	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"."}, []string{"-race"}, partialRes, true); !strings.Contains(reason, "example.com/raceflags/pkg/raceonly") {
-		t.Fatalf("CheckPartialRun(. -race) reason = %q, want missing pkg/raceonly", reason)
+	if err := checkPartialRun(t.Context(), repo, []string{"."}, []string{"-race"}, partialRes, true); err == nil || !strings.Contains(err.Error(), "example.com/raceflags/pkg/raceonly") {
+		t.Fatalf("CheckPartialRun(. -race) err = %v, want missing pkg/raceonly", err)
 	}
 
 	// Running root package WITHOUT -race must succeed (pkg/raceonly excluded by build tag).
@@ -660,8 +672,8 @@ func TestRaceOnlyClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunGoTest(.) error: %v", err)
 	}
-	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"."}, nil, noRaceRes, true); reason != "" {
-		t.Fatalf("CheckPartialRun(.) without -race unexpected reason: %q", reason)
+	if err := checkPartialRun(t.Context(), repo, []string{"."}, nil, noRaceRes, true); err != nil {
+		t.Fatalf("CheckPartialRun(.) without -race unexpected err: %v", err)
 	}
 }
 
@@ -711,16 +723,16 @@ func TestCheckPartialRunForwardsModfileBuildFlag(t *testing.T) {
 			if err != nil {
 				t.Fatalf("RunGoTest(./..., %v) error: %v", tc.extra, err)
 			}
-			if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, tc.extra, allRes, true); reason != "" {
-				t.Fatalf("CheckPartialRun(./..., %v) unexpected reason: %q", tc.extra, reason)
+			if err := checkPartialRun(t.Context(), repo, []string{"./..."}, tc.extra, allRes, true); err != nil {
+				t.Fatalf("CheckPartialRun(./..., %v) unexpected err: %v", tc.extra, err)
 			}
 
 			partialRes, err := runner.RunGoTest(t.Context(), repo, []string{"./pkg/a"}, tc.extra, nil)
 			if err != nil {
 				t.Fatalf("RunGoTest(./pkg/a, %v) error: %v", tc.extra, err)
 			}
-			if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./pkg/a"}, tc.extra, partialRes, true); !strings.Contains(reason, "example.com/modfile/pkg/b") {
-				t.Fatalf("CheckPartialRun(./pkg/a, %v) reason = %q, want missing pkg/b", tc.extra, reason)
+			if err := checkPartialRun(t.Context(), repo, []string{"./pkg/a"}, tc.extra, partialRes, true); err == nil || !strings.Contains(err.Error(), "example.com/modfile/pkg/b") {
+				t.Fatalf("CheckPartialRun(./pkg/a, %v) err = %v, want missing pkg/b", tc.extra, err)
 			}
 		})
 	}
@@ -760,8 +772,8 @@ func TestValidateFullRunArgsRejectsFlagArityDesync(t *testing.T) {
 		PackagesStarted: []string{"example.com/arity"},
 		PackagesPassed:  []string{"example.com/arity"},
 	}
-	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, []string{"-cpuprofile", "-modfile=missing.mod"}, res, true); reason != "" {
-		t.Fatalf("CheckPartialRun treated -cpuprofile value as -modfile: %q", reason)
+	if err := checkPartialRun(t.Context(), repo, []string{"./..."}, []string{"-cpuprofile", "-modfile=missing.mod"}, res, true); err != nil {
+		t.Fatalf("CheckPartialRun treated -cpuprofile value as -modfile: %v", err)
 	}
 }
 
@@ -774,7 +786,7 @@ func TestParseStreamCapturesPackageLevelPanicSummary(t *testing.T) {
 		`{"Action":"fail","Package":"example.com/initpanic","Elapsed":0.001}`,
 	}, "\n") + "\n"
 
-	res, err := runner.ParseStream(strings.NewReader(stream), "")
+	res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
 	if err != nil {
 		t.Fatalf("ParseStream() error: %v", err)
 	}
@@ -837,7 +849,7 @@ func TestParseStreamChunkedAttrParts(t *testing.T) {
 			`{"Action":"pass","Package":"example.com/part","Test":"TestPart"}`,
 			`{"Action":"pass","Package":"example.com/part"}`,
 		}, "\n") + "\n"
-		res, err := runner.ParseStream(strings.NewReader(stream), "")
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
 		if err != nil {
 			t.Fatalf("ParseStream(chunked) error: %v", err)
 		}
@@ -871,7 +883,7 @@ func TestParseStreamChunkedAttrParts(t *testing.T) {
 				`{"Action":"pass","Package":"example.com/part","Test":"TestPart"}`,
 				`{"Action":"pass","Package":"example.com/part"}`,
 			)
-			_, err := runner.ParseStream(strings.NewReader(strings.Join(lines, "\n")), "")
+			_, err := runner.ParseStream(t.Context(), strings.NewReader(strings.Join(lines, "\n")), "")
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("ParseStream(%s) err = %v, want %q", tc.name, err, tc.want)
 			}
@@ -891,7 +903,7 @@ func TestParseStreamEventAndAttrBounds(t *testing.T) {
 			b.WriteString(strconv.Itoa(i))
 			b.WriteString(`","Key":"` + model.AttrPartName + `","Value":"1/2:x"}` + "\n")
 		}
-		if _, err := runner.ParseStream(strings.NewReader(b.String()), ""); err == nil || !strings.Contains(err.Error(), "too many concurrent") {
+		if _, err := runner.ParseStream(t.Context(), strings.NewReader(b.String()), ""); err == nil || !strings.Contains(err.Error(), "too many concurrent") {
 			t.Fatalf("expected concurrent attrPart limit error, got %v", err)
 		}
 	})
@@ -900,7 +912,7 @@ func TestParseStreamEventAndAttrBounds(t *testing.T) {
 		t.Parallel()
 		line := []byte(`{"Action":"output","Package":"example.com/flood","Output":"x\n"}` + "\n")
 		r := &repeatLineReader{line: line, remaining: 500_005}
-		if _, err := runner.ParseStream(r, ""); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		if _, err := runner.ParseStream(t.Context(), r, ""); err == nil || !strings.Contains(err.Error(), "exceeded") {
 			t.Fatalf("expected stream event cap error, got %v", err)
 		}
 	})
@@ -1018,8 +1030,8 @@ func TestClaim(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunGoTest error: %v", err)
 		}
-		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); reason != "" {
-			t.Fatalf("CheckPartialRun unexpected reason: %q", reason)
+		if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err != nil {
+			t.Fatalf("CheckPartialRun unexpected err: %v", err)
 		}
 		data, err := os.ReadFile(counter)
 		if err != nil {
@@ -1060,8 +1072,8 @@ func TestSkippedClaim(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunGoTest error: %v", err)
 		}
-		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); !strings.Contains(reason, "TestSkippedClaim") {
-			t.Fatalf("expected CheckPartialRun to catch skipped TestSkippedClaim, got %q", reason)
+		if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err == nil || !strings.Contains(err.Error(), "TestSkippedClaim") {
+			t.Fatalf("expected CheckPartialRun to catch skipped TestSkippedClaim, got %v", err)
 		}
 	})
 
@@ -1099,8 +1111,8 @@ func TestBase(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunGoTest error: %v", err)
 		}
-		if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, []string{"-overlay=overlay.json"}, res, true); !strings.Contains(reason, "TestOverlayAdded") {
-			t.Fatalf("expected CheckPartialRun with relative -overlay value to detect missing TestOverlayAdded, got %q", reason)
+		if err := checkPartialRun(t.Context(), repo, []string{"./..."}, []string{"-overlay=overlay.json"}, res, true); err == nil || !strings.Contains(err.Error(), "TestOverlayAdded") {
+			t.Fatalf("expected CheckPartialRun with relative -overlay value to detect missing TestOverlayAdded, got %v", err)
 		}
 	})
 }
@@ -1141,8 +1153,8 @@ func TestBase(t *testing.T) {
 		t.Fatalf("RunGoTest error: %v", err)
 	}
 	t.Setenv("GOFLAGS", "-overlay=overlay.json")
-	if reason := runner.CheckPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); !strings.Contains(reason, "TestGFAdded") {
-		t.Fatalf("expected CheckPartialRun with GOFLAGS=-overlay to detect missing TestGFAdded, got %q", reason)
+	if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err == nil || !strings.Contains(err.Error(), "TestGFAdded") {
+		t.Fatalf("expected CheckPartialRun with GOFLAGS=-overlay to detect missing TestGFAdded, got %v", err)
 	}
 }
 
@@ -1154,5 +1166,25 @@ func TestValidateGOFLAGSPreservesDeadlineExceeded(t *testing.T) {
 	err := runner.ValidateGOFLAGS(ctx, t.TempDir())
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("ValidateGOFLAGS(expired ctx) err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestCheckPartialRunAndParseStreamPreserveContextErrors(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	stream := `{"Action":"start","Package":"example.com/ctx"}` + "\n" + `{"Action":"pass","Package":"example.com/ctx"}` + "\n"
+	if _, err := runner.ParseStream(ctx, strings.NewReader(stream), ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ParseStream(expired ctx) err = %v, want context.DeadlineExceeded", err)
+	}
+
+	res := runner.StreamResult{
+		PackagesStarted: []string{"example.com/ctx"},
+		PackagesPassed:  []string{"example.com/ctx"},
+	}
+	if err := runner.CheckPartialRunWithConfig(ctx, t.TempDir(), []string{"./..."}, runner.FullRunConfig{}, res, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CheckPartialRunWithConfig(expired ctx) err = %v, want context.DeadlineExceeded", err)
 	}
 }

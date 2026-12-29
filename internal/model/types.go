@@ -11,6 +11,9 @@ import (
 )
 
 const (
+	// ModulePath identifies the library import path for build info and scope checks.
+	ModulePath = "github.com/fmind/go-claims"
+
 	// SchemaVersion identifies the emitted JSON report schema version.
 	SchemaVersion = 1
 

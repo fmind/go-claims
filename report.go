@@ -21,25 +21,12 @@ var (
 	// ErrInvalidOptions reports invalid options, patterns, formats, full-run flags, or output directory confinement.
 	ErrInvalidOptions = errors.New("invalid options")
 	// ErrNarrowingFlag reports a go test flag that narrows, filters, or skips full claim execution.
-	ErrNarrowingFlag = errors.New("narrowing flag")
+	ErrNarrowingFlag = runner.ErrNarrowingFlag
 	// ErrDraftRequired reports that a suite had zero claims or zero implemented claims without Draft mode.
 	ErrDraftRequired = errors.New("draft mode required")
 	// ErrDrift reports that committed claim reports differ from test execution.
 	ErrDrift = errors.New("claims reports are out of date")
 )
-
-type narrowingFlagError struct {
-	err     error
-	targets []error
-}
-
-func (e narrowingFlagError) Error() string {
-	return e.err.Error()
-}
-
-func (e narrowingFlagError) Unwrap() []error {
-	return e.targets
-}
 
 // Format identifies a supported living-specification output format.
 type Format string
@@ -101,6 +88,9 @@ func resolveOptions(opts Options) (Options, []model.OutputFormat, error) {
 	if opts.Dir == "" {
 		opts.Dir = "claims"
 	}
+	if opts.Stdin != nil && (len(opts.Patterns) > 0 || len(opts.TestArgs) > 0) {
+		return opts, nil, fmt.Errorf("%w: Stdin cannot be combined with Patterns or TestArgs", ErrInvalidOptions)
+	}
 	if len(opts.Patterns) == 0 {
 		opts.Patterns = []string{"./..."}
 	}
@@ -115,12 +105,15 @@ func resolveOptions(opts Options) (Options, []model.OutputFormat, error) {
 }
 
 func collectStream(ctx context.Context, opts Options) (runner.StreamResult, error) {
+	if err := ctx.Err(); err != nil {
+		return runner.StreamResult{}, err
+	}
 	if opts.Stdin != nil {
 		r := opts.Stdin
 		if opts.TestJSON != nil {
 			r = io.TeeReader(r, opts.TestJSON)
 		}
-		return runner.ParseStream(r, opts.Root)
+		return runner.ParseStream(ctx, r, opts.Root)
 	}
 	return runner.RunGoTest(ctx, opts.Root, opts.Patterns, opts.TestArgs, opts.TestJSON)
 }
@@ -219,26 +212,22 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	if err != nil {
 		return "", "", nil, Result{}, err
 	}
-	if err := runner.ValidateFullRunArgs(opts.TestArgs); err != nil {
-		base := fmt.Errorf("%w: %w", ErrInvalidOptions, err)
-		if errors.Is(err, runner.ErrNarrowingFlag) {
-			return "", "", nil, Result{}, narrowingFlagError{err: base, targets: []error{ErrNarrowingFlag, base}}
-		}
-		return "", "", nil, Result{}, base
-	}
-	var runCfg runner.FullRunConfig
-	if opts.Stdin == nil {
-		runCfg, err = runner.ResolveFullRunConfig(ctx, opts.Root, opts.TestArgs, true)
-		if err != nil {
-			if errors.Is(err, runner.ErrNarrowingFlag) {
-				return "", "", nil, Result{}, narrowingFlagError{err: err, targets: []error{ErrNarrowingFlag, err}}
-			}
-			return "", "", nil, Result{}, err
-		}
+	runCfg, err := runner.ParseFullRunArgs(opts.TestArgs)
+	if err != nil {
+		return "", "", nil, Result{}, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
 	}
 	relDir, err = storage.ConfineSubdir(opts.Root, opts.Dir)
 	if err != nil {
 		return "", "", nil, Result{}, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
+	}
+	if ancestor := findAncestorGoMod(opts.Root); ancestor != "" {
+		return "", "", nil, Result{}, fmt.Errorf("%w: root directory %q is inside Go module %q; run from the module root or set Root", ErrInvalidOptions, opts.Root, ancestor)
+	}
+	if opts.Stdin == nil {
+		runCfg, err = runner.ApplyGOFLAGS(ctx, opts.Root, runCfg)
+		if err != nil {
+			return "", "", nil, Result{}, err
+		}
 	}
 
 	stream, err := collectStream(ctx, opts)
@@ -251,8 +240,11 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	if stream.HasFailure {
 		return "", "", nil, Result{}, formatFailureError(testFailMsg, stream)
 	}
-	if partial := runner.CheckPartialRunWithConfig(ctx, opts.Root, opts.Patterns, runCfg, stream, opts.Stdin == nil); partial != "" {
-		return "", "", nil, Result{}, fmt.Errorf(partialFmt, partial)
+	if err := runner.CheckPartialRunWithConfig(ctx, opts.Root, opts.Patterns, runCfg, stream, opts.Stdin == nil); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return "", "", nil, Result{}, err
+		}
+		return "", "", nil, Result{}, fmt.Errorf(partialFmt, err)
 	}
 
 	mods, idx, err := model.BuildReports(stream.Events, fmts, model.BuildOptions{
@@ -293,6 +285,9 @@ func Generate(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
 	if err := storage.WriteClaimsDir(root, relDir, files); err != nil {
 		return res, err
 	}
@@ -312,6 +307,9 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
 	diffs, unified, err := storage.CheckClaimsDir(root, relDir, files)
 	if err != nil {
 		return res, err
@@ -326,6 +324,9 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 
 // Preview renders Markdown reports to w without touching disk. Filtered runs are allowed.
 func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
+	if w == nil {
+		return Result{}, fmt.Errorf("%w: preview writer is required", ErrInvalidOptions)
+	}
 	explicitFormats := len(opts.Formats) > 0
 	opts, fmts, err := resolveOptions(opts)
 	if err != nil {
@@ -339,6 +340,9 @@ func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
 	relDir, err := storage.ConfineSubdir(opts.Root, opts.Dir)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
+	}
+	if ancestor := findAncestorGoMod(opts.Root); ancestor != "" {
+		return Result{}, fmt.Errorf("%w: root directory %q is inside Go module %q; run from the module root or set Root", ErrInvalidOptions, opts.Root, ancestor)
 	}
 	stream, err := collectStream(ctx, opts)
 	if err != nil {
@@ -374,6 +378,9 @@ func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
 	}
 	for _, m := range mods {
 		previewFiles[m.Slug+".md"] = render.RenderModuleMarkdown(m, opts.Root, absClaimsDir)
+	}
+	if err := ctx.Err(); err != nil {
+		return res, err
 	}
 	for _, name := range render.SortedPreviewFiles(previewFiles) {
 		if _, err := fmt.Fprintf(w, "--- preview: %s ---\n%s", name, previewFiles[name]); err != nil {

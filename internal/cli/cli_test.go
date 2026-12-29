@@ -2,12 +2,14 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/fmind/go-claims"
 	"github.com/fmind/go-claims/internal/cli"
@@ -592,4 +594,34 @@ func TestCLIDriftAndDraftHints(t *testing.T) {
 	if code := cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "; regenerate with go-claims generate") {
 		t.Fatalf("check drift plain got code=%d err=%q, want regenerate hint", code, errBuf.String())
 	}
+}
+
+func TestCLIStdinIncompatibleFlagsAndTimeout(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"check", "-root", repo, "-stdin", "-race"},
+		{"check", "-root", repo, "-stdin", "./..."},
+		{"check", "-root", repo, "-stdin", "--", "-shuffle=on"},
+		{"preview", "-root", repo, "-stdin", "-run", "TestOne"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			if code := cli.Run(t.Context(), args, strings.NewReader(""), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "-stdin cannot be combined") {
+				t.Fatalf("cli.Run(%v) code=%d err=%q, want exit 2", args, code, errBuf.String())
+			}
+		})
+	}
+
+	t.Run("expired context emits timeout envelope", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		var out, errBuf bytes.Buffer
+		if code := cli.Run(ctx, []string{"check", "-json", "-root", repo, "-stdin"}, strings.NewReader(""), &out, &errBuf); code != 1 || out.Len() != 0 || !strings.Contains(errBuf.String(), `"error_code":"timeout"`) {
+			t.Fatalf("check -json -stdin (expired ctx) code=%d out=%q err=%q, want timeout envelope", code, out.String(), errBuf.String())
+		}
+	})
 }

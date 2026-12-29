@@ -1100,3 +1100,52 @@ func TestRenderOverviewColumnsAndCompactFooter(t *testing.T) {
 		}
 	})
 }
+
+func TestRenderTableBoundsWideAndLargeParamCells(t *testing.T) {
+	t.Parallel()
+
+	// 100 cases with 16 disjoint keys each -> 1600 columns; compact fallback keeps output small.
+	cases := make([]model.CaseRecord, 100)
+	for i := range cases {
+		params := make(map[string]any, 16)
+		for j := range 16 {
+			params[strings.Repeat("k", 20)+string(rune('a'+i%26))+string(rune('a'+j))] = i*16 + j
+		}
+		cases[i] = model.CaseRecord{
+			Name:   "case",
+			Params: params,
+			Status: model.StatusImplemented,
+		}
+	}
+	// Also test composite param truncation.
+	largeList := make([]any, 32)
+	for i := range largeList {
+		largeList[i] = strings.Repeat("v", 30)
+	}
+	cases[0].Params["big"] = largeList
+
+	mod := model.ModuleReport{
+		SchemaVersion: model.SchemaVersion,
+		Slug:          "wide",
+		Title:         "Wide",
+		Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+		Claims: []model.ClaimRecord{
+			{
+				ID:             "WIDE-1",
+				IDExplicit:     true,
+				IsParametrized: true,
+				Title:          "Wide matrix",
+				DeclaredStatus: model.DeclaredImplemented,
+				Status:         model.StatusImplemented,
+				Cases:          cases,
+			},
+		},
+	}
+	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+	if !strings.Contains(md, sanitize.TruncationMarker) {
+		t.Fatal("expected large composite param cell to truncate with TruncationMarker")
+	}
+	if len(md) > 2<<20 {
+		t.Fatalf("wide matrix Markdown grew unexpectedly large: %d bytes", len(md))
+	}
+}

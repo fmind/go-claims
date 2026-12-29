@@ -1,17 +1,11 @@
 package claims
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
-	"sync"
-)
-
-var (
-	repoRootCache sync.Map // map[string]string
-	modPathCache  sync.Map // map[string]string
 )
 
 func resolveCallerFrame(callerSkip int) (file string, line int, ok bool) {
@@ -67,7 +61,7 @@ func resolveSourceLocation(callerFile string) (repoRoot, relSource string) {
 	if repoRoot == "" {
 		return "", relSource
 	}
-	if modPath := readModulePath(repoRoot); modPath != "" {
+	if modPath := buildMainModulePath(); modPath != "" {
 		if trimmed, ok := strings.CutPrefix(slashCaller, modPath+"/"); ok && trimmed != "" {
 			return repoRoot, trimmed
 		}
@@ -78,67 +72,46 @@ func resolveSourceLocation(callerFile string) (repoRoot, relSource string) {
 	return repoRoot, relSource
 }
 
-func readModulePath(repoRoot string) string {
-	if cached, ok := modPathCache.Load(repoRoot); ok {
-		s, _ := cached.(string)
-		return s
+func buildMainModulePath() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Path != "" {
+		return info.Main.Path
 	}
-	root, err := os.OpenRoot(repoRoot)
-	if err != nil {
-		modPathCache.Store(repoRoot, "")
-		return ""
-	}
-	defer func() { _ = root.Close() }()
-	info, err := root.Lstat("go.mod")
-	if err != nil || !info.Mode().IsRegular() {
-		modPathCache.Store(repoRoot, "")
-		return ""
-	}
-	f, err := root.Open("go.mod")
-	if err != nil {
-		modPathCache.Store(repoRoot, "")
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	const maxGoModBytes = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(f, maxGoModBytes))
-	if err != nil {
-		modPathCache.Store(repoRoot, "")
-		return ""
-	}
-	modPath := ""
-	for line := range strings.SplitSeq(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		fields := strings.Fields(trimmed)
-		if len(fields) >= 2 && fields[0] == "module" {
-			modPath = strings.Trim(fields[1], `"`)
-			break
-		}
-	}
-	modPathCache.Store(repoRoot, modPath)
-	return modPath
+	return ""
 }
 
 func findRepoRoot(startDir string) string {
-	if cached, ok := repoRootCache.Load(startDir); ok {
-		s, _ := cached.(string)
-		return s
-	}
 	cur := startDir
-	found := ""
 	for {
 		if exists(filepath.Join(cur, "go.mod")) || exists(filepath.Join(cur, ".git")) {
-			found = cur
-			break
+			return cur
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			break
+			return ""
 		}
 		cur = parent
 	}
-	repoRootCache.Store(startDir, found)
-	return found
+}
+
+func findAncestorGoMod(absRoot string) string {
+	if exists(filepath.Join(absRoot, "go.mod")) || exists(filepath.Join(absRoot, ".git")) {
+		return ""
+	}
+	cur := filepath.Dir(absRoot)
+	for cur != absRoot {
+		if exists(filepath.Join(cur, "go.mod")) {
+			return cur
+		}
+		if exists(filepath.Join(cur, ".git")) {
+			return ""
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+	return ""
 }
 
 func exists(p string) bool {

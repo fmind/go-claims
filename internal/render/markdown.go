@@ -15,17 +15,41 @@ import (
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
+const maxPaddedTableBytes = 256 << 10
+
 func formatStatus(status model.ClaimStatus) string {
 	return "[" + string(status) + "]"
 }
 
+func renderCompactTable(headers []string, rows [][]string, rightAlign map[int]bool) []string {
+	seps := make([]string, len(headers))
+	for i := range headers {
+		if rightAlign[i] {
+			seps[i] = "--:"
+		} else {
+			seps[i] = "---"
+		}
+	}
+	lines := make([]string, 0, len(rows)+2)
+	lines = append(lines, "| "+strings.Join(headers, " | ")+" |", "| "+strings.Join(seps, " | ")+" |")
+	for _, r := range rows {
+		lines = append(lines, "| "+strings.Join(r, " | ")+" |")
+	}
+	return lines
+}
+
 func renderTable(headers []string, rows [][]string, rightAlign map[int]bool) []string {
 	widths := make([]int, len(headers))
+	rowWidth := len(headers)*3 + 1
 	for i, h := range headers {
 		widths[i] = max(3, utf8.RuneCountInString(h))
 		for _, r := range rows {
 			widths[i] = max(widths[i], utf8.RuneCountInString(r[i]))
 		}
+		rowWidth += widths[i]
+	}
+	if (len(rows)+2)*rowWidth > maxPaddedTableBytes {
+		return renderCompactTable(headers, rows, rightAlign)
 	}
 	formatRow := func(cells []string, padRight bool) string {
 		parts := make([]string, len(cells))
@@ -287,7 +311,7 @@ func parametrizedCaseRow(cs model.CaseRecord, keys []string, hasNames, hasReason
 	}
 	for _, k := range keys {
 		if v, ok := cs.Params[k]; ok {
-			row = append(row, FormatCodeSpan(sanitize.FormatValueDisplay(v), true))
+			row = append(row, FormatCodeSpan(sanitize.TruncateText(sanitize.FormatValueDisplay(v), sanitize.MaxStringLen), true))
 		} else {
 			row = append(row, "")
 		}

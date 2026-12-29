@@ -30,7 +30,7 @@ const (
 
 var (
 	trailingDigitRe = regexp.MustCompile(`\d+$`)
-	dsnUserinfoRe   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s/?#"'<>\\` + "`" + `]+)@`)
+	dsnUserinfoRe   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s/?#"<>\\` + "`" + `]+)@`)
 
 	strictSensitiveWords = map[string]struct{}{
 		"apikey":        {},
@@ -349,6 +349,17 @@ func ScrubDSNCredentials(text string) string {
 	return dsnUserinfoRe.ReplaceAllString(text, "${1}"+RedactedPlaceholder+"@")
 }
 
+func recordEscapedSecret(raw string, sink map[string]struct{}) bool {
+	if raw == "" || raw == RedactedPlaceholder {
+		return false
+	}
+	truncated := recordSecretText(raw, sink)
+	if unescaped, err := url.PathUnescape(raw); err == nil && unescaped != raw {
+		truncated = recordSecretText(unescaped, sink) || truncated
+	}
+	return truncated
+}
+
 func extractDSNSecrets(raw string, sink map[string]struct{}) bool {
 	if sink == nil || !strings.Contains(raw, "://") || !strings.Contains(raw, "@") {
 		return false
@@ -359,18 +370,11 @@ func extractDSNSecrets(raw string, sink map[string]struct{}) bool {
 		if userinfo == "" || userinfo == RedactedPlaceholder {
 			continue
 		}
-		if recordSecretText(userinfo, sink) {
-			truncated = true
-		}
-		if _, pw, ok := strings.Cut(userinfo, ":"); ok && pw != "" && pw != RedactedPlaceholder {
-			if recordSecretText(pw, sink) {
-				truncated = true
-			}
-			if unescaped, err := url.PathUnescape(pw); err == nil && unescaped != pw {
-				if recordSecretText(unescaped, sink) {
-					truncated = true
-				}
-			}
+		truncated = recordSecretText(userinfo, sink) || truncated
+		if user, pw, ok := strings.Cut(userinfo, ":"); ok && pw != "" {
+			truncated = recordEscapedSecret(pw, sink) || truncated
+		} else {
+			truncated = recordEscapedSecret(user, sink) || truncated
 		}
 	}
 	return truncated
@@ -386,16 +390,16 @@ func recordURLSecret(u *url.URL, sink map[string]struct{}) bool {
 	if u == nil {
 		return false
 	}
-	truncated := recordSecretText(u.String(), sink)
-	if u.User != nil {
-		if recordSecretText(u.User.String(), sink) {
-			truncated = true
-		}
-		if pw, ok := u.User.Password(); ok {
-			if recordSecretText(pw, sink) {
-				truncated = true
-			}
-		}
+	truncated := recordSecretString(u.String(), sink)
+	if u.User == nil {
+		return truncated
+	}
+	truncated = recordSecretText(u.User.String(), sink) || truncated
+	if pw, ok := u.User.Password(); ok && pw != "" {
+		return recordSecretText(pw, sink) || truncated
+	}
+	if user := u.User.Username(); user != "" {
+		return recordSecretText(user, sink) || truncated
 	}
 	return truncated
 }
@@ -431,39 +435,9 @@ func recordSecretNode(raw any, sink map[string]struct{}, depth int, budget *int,
 		return recordURLSecret(v, sink)
 	case url.URL:
 		return recordURLSecret(&v, sink)
-	case map[string]any: //allow:dynamic-map recursively extracts secrets from arbitrary Params values
-		return recordSecretMapAny(v, sink, depth+1, budget, unwrap)
-	case []any:
-		return recordSecretSliceAny(v, sink, depth+1, budget, unwrap)
 	default:
 		return recordSecretReflect(raw, sink, depth, budget, unwrap)
 	}
-}
-
-func recordSecretMapAny(m map[string]any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool { //allow:dynamic-map recursively extracts secrets from arbitrary Params values
-	truncated := false
-	for _, child := range m {
-		if *budget <= 0 {
-			return true
-		}
-		if recordSecretNode(child, sink, depth, budget, unwrap) {
-			truncated = true
-		}
-	}
-	return truncated
-}
-
-func recordSecretSliceAny(s []any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
-	truncated := false
-	for _, child := range s {
-		if *budget <= 0 {
-			return true
-		}
-		if recordSecretNode(child, sink, depth, budget, unwrap) {
-			truncated = true
-		}
-	}
-	return truncated
 }
 
 func recordSecretInterfaces(raw any, sink map[string]struct{}) bool {

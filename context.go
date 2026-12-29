@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,7 +180,16 @@ func (c *C) Cleanup(f func()) {
 		c.todoMu.Unlock()
 		return
 	}
-	c.TB.Cleanup(f)
+	c.TB.Cleanup(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				msg := fmt.Sprint(r)
+				c.col.recordError("panic: " + msg)
+				c.TB.Fatalf("panic: %s\n%s", c.scrubTestMessage(msg), c.scrubTestMessage(string(debug.Stack())))
+			}
+		}()
+		f()
+	})
 }
 
 // Context returns a context canceled before cleanups run, including in Todo mode.

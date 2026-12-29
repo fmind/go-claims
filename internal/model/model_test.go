@@ -564,7 +564,6 @@ func TestRecordEntryJSONRoundTrip(t *testing.T) {
 func TestBuildReportsCaseSortTieBreakers(t *testing.T) {
 	t.Parallel()
 
-	strPtr := func(s string) *string { return &s }
 	makeEv := func(status model.ClaimStatus, reason *string, stepTitle string, recVal int) model.WireEvent {
 		return model.WireEvent{
 			BaseDeclaredStatus: model.DeclaredImplemented,
@@ -585,10 +584,10 @@ func TestBuildReportsCaseSortTieBreakers(t *testing.T) {
 	}
 
 	c1 := makeEv(model.StatusBroken, nil, "z", 9)
-	c2 := makeEv(model.StatusImplemented, strPtr("alpha"), "a", 1)
-	c3 := makeEv(model.StatusImplemented, strPtr("alpha"), "a", 2)
-	c4 := makeEv(model.StatusImplemented, strPtr("alpha"), "b", 1)
-	c5 := makeEv(model.StatusImplemented, strPtr("beta"), "a", 1)
+	c2 := makeEv(model.StatusImplemented, new("alpha"), "a", 1)
+	c3 := makeEv(model.StatusImplemented, new("alpha"), "a", 2)
+	c4 := makeEv(model.StatusImplemented, new("alpha"), "b", 1)
+	c5 := makeEv(model.StatusImplemented, new("beta"), "a", 1)
 
 	mods, _, err := model.BuildReports([]model.WireEvent{c5, c4, c3, c2, c1}, model.DefaultFormats(), model.BuildOptions{})
 	if err != nil {
@@ -814,5 +813,44 @@ func TestCaseRecordNameRoundTripSanitizeAndSort(t *testing.T) {
 	}
 	if roundTrip.Name != "alpha" {
 		t.Fatalf("round-trip Name = %q, want %q", roundTrip.Name, "alpha")
+	}
+}
+
+func TestBuildReportsRejectsConflictingSectionDescription(t *testing.T) {
+	t.Parallel()
+
+	sec := "Auth"
+	events := []model.WireEvent{
+		{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            "SEC-1",
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			ModuleSlug:         "sec",
+			ModuleTitle:        "Sec",
+			Qualname:           "TestOne",
+			Section:            &sec,
+			SectionDescription: "First description.",
+			Source:             &model.SourceLocation{Path: "claim_sec_test.go"},
+			Status:             model.StatusImplemented,
+			Title:              "First",
+		},
+		{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            "SEC-2",
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			ModuleSlug:         "sec",
+			ModuleTitle:        "Sec",
+			Qualname:           "TestTwo",
+			Section:            &sec,
+			SectionDescription: "Different description.",
+			Source:             &model.SourceLocation{Path: "claim_sec_test.go"},
+			Status:             model.StatusImplemented,
+			Title:              "Second",
+		},
+	}
+	if _, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{}); err == nil || !strings.Contains(err.Error(), "conflicting section description") {
+		t.Fatalf("BuildReports(conflicting section desc) err = %v, want conflicting section description", err)
 	}
 }

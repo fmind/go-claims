@@ -20,8 +20,6 @@ import (
 )
 
 const (
-	// ModulePath identifies the library import path for full-module coverage checks.
-	ModulePath            = "github.com/fmind/go-claims"
 	maxLineBytes          = 4 << 20 // 4 MiB per NDJSON event line
 	maxAttrParts          = 2048
 	maxStderrBytes        = 64 << 10
@@ -373,22 +371,27 @@ func (p *streamParser) applyFailureReason(ev *model.WireEvent, tk testKey) {
 		return
 	}
 	if msg, ok := p.firstErr[tk]; ok {
-		clean := sanitize.SanitizeSingleLine(msg, p.scrubber, sanitize.MaxStringLen, nil)
-		ev.Reason = &clean
+		ev.Reason = &msg
 		return
 	}
 	fallback := "test failed"
 	ev.Reason = &fallback
 }
 
-// ParseStream reads a go test -json NDJSON stream and scrubs fallback errors against repoRoot.
-func ParseStream(r io.Reader, repoRoot string) (StreamResult, error) {
+// ParseStream reads a go test -json NDJSON stream, honoring ctx cancellation and scrubbing fallback errors against repoRoot.
+func ParseStream(ctx context.Context, r io.Reader, repoRoot string) (StreamResult, error) {
+	if err := ctx.Err(); err != nil {
+		return StreamResult{}, err
+	}
 	p := newStreamParser(repoRoot)
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64<<10), maxLineBytes)
 
 	var readBytes int
 	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return p.result(), err
+		}
 		readBytes += len(scanner.Bytes()) + 1
 		if readBytes > maxStreamBytes {
 			return StreamResult{}, fmt.Errorf("go test JSON stream exceeded %d bytes", maxStreamBytes)
@@ -458,7 +461,8 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 	if tee != nil {
 		r = io.TeeReader(stdout, tee)
 	}
-	res, parseErr := ParseStream(r, repoRoot)
+	// cmdCtx terminates the child process on cancellation; drain buffered events so res reflects prior failures.
+	res, parseErr := ParseStream(context.WithoutCancel(cmdCtx), r, repoRoot)
 	if parseErr != nil {
 		cancelCmd()
 	}

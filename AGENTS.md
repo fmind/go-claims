@@ -33,6 +33,7 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 - **Coverage gate**: `mise run coverage` (merged unit and `GOCOVERDIR` binary coverage)
 - **Vulnerability scan (online)**: `mise run vuln`
 - **Full gate**: `mise run all` (list all via `mise tasks`)
+- **Release**: follow [.agents/skills/release/SKILL.md](.agents/skills/release/SKILL.md)
 
 ## Gotchas
 
@@ -44,7 +45,7 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 - **Root package & `cmd/go-claims/`**: Public library API and thin CLI frontend.
 - **`internal/`**: Cohesive internals for schema modeling, sanitization, rendering, confined storage, test running, coverage gating (`covcheck`), and CLI wiring.
 - **`schemas/`**: Embedded Draft 2020-12 JSON Schema v1.
-- **`skills/go-claims/SKILL.md`**: Bundled agent skill published for external users.
+- **`skills/go-claims/SKILL.md` & `.agents/skills/`**: Bundled user skill and repo release procedure.
 - **`claim_*_test.go` & `claims/`**: Dogfood black-box specs and committed living specifications (`claims/CONTEXT.md` is hand-written).
 - **`testdata/`**: Fixture modules exercised offline by the acceptance suite.
 - **Config & docs**: `go.mod`, `.golangci.yml`, `.vale.ini`, and `mise.toml` own pins and tasks. [README.md](README.md) owns usage, and community defaults inherit from `fmind/.github`.

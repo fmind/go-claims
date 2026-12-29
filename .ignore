@@ -2,3 +2,5 @@
 
 # Low-value tracked search targets (ripgrep/fd). .gitignore entries are already excluded.
 *.lock
+*.min.*
+go.sum

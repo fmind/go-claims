@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/fmind/go-claims/internal/model"
-	"github.com/fmind/go-claims/internal/runner"
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
@@ -22,11 +21,11 @@ var defaultVersion = "0.0.0-dev"
 // Version returns the normalized module version without a leading "v" prefix.
 func Version() string {
 	if info, ok := debug.ReadBuildInfo(); ok {
-		if info.Main.Path == runner.ModulePath && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		if info.Main.Path == model.ModulePath && info.Main.Version != "" && info.Main.Version != "(devel)" {
 			return strings.TrimPrefix(info.Main.Version, "v")
 		}
 		for _, dep := range info.Deps {
-			if dep.Path == runner.ModulePath && dep.Version != "" && dep.Version != "(devel)" {
+			if dep.Path == model.ModulePath && dep.Version != "" && dep.Version != "(devel)" {
 				return strings.TrimPrefix(dep.Version, "v")
 			}
 		}
@@ -332,8 +331,9 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 	finished := false
 	defer func() {
 		if r := recover(); r != nil {
-			c.col.recordError("panic: " + fmt.Sprint(r))
-			panic(r)
+			msg := fmt.Sprint(r)
+			c.col.recordError("panic: " + msg)
+			t.Fatalf("panic: %s\n%s", c.scrubTestMessage(msg), c.scrubTestMessage(string(debug.Stack())))
 		}
 		c.col.mu.Lock()
 		colSkipped := c.col.skipped

@@ -31,6 +31,7 @@ var narrowingFlags = map[string]struct{}{
 	"fuzz":     {},
 	"json":     {},
 	"list":     {},
+	"n":        {},
 	"o":        {},
 	"run":      {},
 	"short":    {},
@@ -92,7 +93,6 @@ var knownBoolFlags = map[string]struct{}{
 	"fullpath":   {},
 	"linkshared": {},
 	"modcacherw": {},
-	"n":          {},
 	"trimpath":   {},
 	"v":          {},
 	"work":       {},
@@ -156,20 +156,20 @@ func ValidateGOFLAGS(ctx context.Context, repoRoot string) error {
 	return err
 }
 
-// ResolveFullRunConfig validates testArgs and optionally reads and validates GOFLAGS once,
-// capturing forwarded build flags and the effective -overlay path.
-func ResolveFullRunConfig(ctx context.Context, repoRoot string, testArgs []string, readEnvGOFLAGS bool) (FullRunConfig, error) {
+// ParseFullRunArgs validates testArgs once and extracts forwarded build flags and -overlay path.
+func ParseFullRunArgs(testArgs []string) (FullRunConfig, error) {
 	buildFlags, err := scanFullRunArgs(testArgs)
 	if err != nil {
 		return FullRunConfig{}, err
 	}
-	cfg := FullRunConfig{
+	return FullRunConfig{
 		BuildFlags:  buildFlags,
 		OverlayPath: findOverlayFlag(buildFlags),
-	}
-	if !readEnvGOFLAGS {
-		return cfg, nil
-	}
+	}, nil
+}
+
+// ApplyGOFLAGS validates effective GOFLAGS and merges any fallback -overlay path into cfg.
+func ApplyGOFLAGS(ctx context.Context, repoRoot string, cfg FullRunConfig) (FullRunConfig, error) {
 	goFlagsBuild, err := validateGOFLAGSFlags(ctx, repoRoot)
 	if err != nil {
 		return FullRunConfig{}, err
@@ -178,6 +178,19 @@ func ResolveFullRunConfig(ctx context.Context, repoRoot string, testArgs []strin
 		cfg.OverlayPath = findOverlayFlag(goFlagsBuild)
 	}
 	return cfg, nil
+}
+
+// ResolveFullRunConfig validates testArgs and optionally reads and validates GOFLAGS once,
+// capturing forwarded build flags and the effective -overlay path.
+func ResolveFullRunConfig(ctx context.Context, repoRoot string, testArgs []string, readEnvGOFLAGS bool) (FullRunConfig, error) {
+	cfg, err := ParseFullRunArgs(testArgs)
+	if err != nil {
+		return FullRunConfig{}, err
+	}
+	if !readEnvGOFLAGS {
+		return cfg, nil
+	}
+	return ApplyGOFLAGS(ctx, repoRoot, cfg)
 }
 
 // splitGOFLAGS matches Go's cmd/go/internal/quoted.Split rules (whitespace-separated,
@@ -242,7 +255,7 @@ func readQuotedToken(s string, start int) (string, int, error) {
 
 // ValidateFullRunArgs rejects go test flags that narrow, skip, redirect, or repeat claim execution.
 func ValidateFullRunArgs(args []string) error {
-	_, err := scanFullRunArgs(args)
+	_, err := ParseFullRunArgs(args)
 	return err
 }
 

@@ -1280,3 +1280,96 @@ func TestSanitizeTagsCap(t *testing.T) {
 		t.Fatalf("unexpected tag slice bounds: first=%q last=%q", got[0], got[len(got)-1])
 	}
 }
+
+func TestDSNSingleQuoteAndTokenOnlyURLRedaction(t *testing.T) {
+	t.Parallel()
+
+	dsnQuote := "postgres://app:s3cr'et-42@db.example.invalid:5432/prod"
+	if got := sanitize.ScrubDSNCredentials(dsnQuote); got != "postgres://***@db.example.invalid:5432/prod" {
+		t.Fatalf("ScrubDSNCredentials(single-quote) = %q", got)
+	}
+
+	var out bytes.Buffer
+	w := sanitize.NewScrubbingWriter(&out, sanitize.NewPathScrubber(sanitize.PathConfig{}), nil)
+	if _, err := io.WriteString(w, "conn postgres://app:"+strings.Repeat("a", 8500)+"'tail@db.example.invalid/prod\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Flush()
+	if strings.Contains(out.String(), "'tail") || !strings.Contains(out.String(), "postgres://***@db.example.invalid/prod") {
+		t.Fatalf("ScrubbingWriter leaked single-quote long DSN: %q", out.String())
+	}
+
+	secrets := make(map[string]struct{})
+	sanitize.HarvestSecrets("https://tok%2Fsecret-99@api.example.invalid/v1", secrets, "", unwrapTestMasked)
+	if got := sanitize.ScrubSecrets("raw tok/secret-99 leaked", secrets); strings.Contains(got, "tok/secret-99") {
+		t.Fatalf("token-only percent-encoded DSN secret not harvested: %q", got)
+	}
+
+	u, err := url.Parse("https://tok%2Furl-88@api.example.invalid/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlSecrets := make(map[string]struct{})
+	sanitize.RecordSecret(u, urlSecrets, unwrapTestMasked)
+	if got := sanitize.ScrubSecrets("raw tok/url-88 leaked", urlSecrets); strings.Contains(got, "tok/url-88") {
+		t.Fatalf("*url.URL token-only username not harvested: %q", got)
+	}
+
+	emptyPwSecrets := make(map[string]struct{})
+	sanitize.HarvestSecrets("https://tok%2Fempty-77:@api.example.invalid/v1", emptyPwSecrets, "", unwrapTestMasked)
+	if got := sanitize.ScrubSecrets("raw tok/empty-77 leaked", emptyPwSecrets); strings.Contains(got, "tok/empty-77") {
+		t.Fatalf("empty-password Basic Auth DSN username not harvested: %q", got)
+	}
+	uEmptyPw, err := url.Parse("https://tok%2Furlempty-66:@api.example.invalid/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlEmptyPwSecrets := make(map[string]struct{})
+	sanitize.RecordSecret(uEmptyPw, urlEmptyPwSecrets, unwrapTestMasked)
+	if got := sanitize.ScrubSecrets("raw tok/urlempty-66 leaked", urlEmptyPwSecrets); strings.Contains(got, "tok/urlempty-66") {
+		t.Fatalf("*url.URL empty-password Basic Auth username not harvested: %q", got)
+	}
+}
+
+func TestNormalizeMapSecretBudgetIsolationAndCompositeCap(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{})
+	big := make([]string, 300)
+	for i := range big {
+		big[i] = fmt.Sprintf("item-%03d", i)
+	}
+	lateSec := "synth-late-map-secret-88412"
+	secrets := make(map[string]struct{})
+	_, err := sanitize.NormalizeValue(map[string]any{
+		"a_secret": big,
+		"z_token":  testMasked{raw: lateSec},
+	}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked)
+	if err != nil {
+		t.Fatalf("NormalizeValue error: %v", err)
+	}
+	if got := sanitize.ScrubSecrets("leak "+lateSec, secrets); strings.Contains(got, lateSec) {
+		t.Fatalf("later sensitive map entry starved by earlier large entry: %q", got)
+	}
+
+	// Deep composite slice stays bounded by total node budget in ScrubJSONValue.
+	leaf := make([]any, 32)
+	for i := range leaf {
+		leaf[i] = strings.Repeat("x", 100)
+	}
+	mid := make([]any, 32)
+	for i := range mid {
+		mid[i] = leaf
+	}
+	scrubbed := sanitize.ScrubJSONValue(mid, nil, scrubber, sanitize.MaxStringLen)
+	b, err := json.Marshal(scrubbed)
+	if err != nil {
+		t.Fatalf("json.Marshal(scrubbed) error: %v", err)
+	}
+	if !strings.Contains(string(b), sanitize.TruncationMarker) {
+		t.Fatalf("expected composite node cap truncation marker in scrubbed output")
+	}
+	if len(b) > 100_000 {
+		t.Fatalf("scrubbed composite value too large: %d bytes", len(b))
+	}
+}
