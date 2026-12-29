@@ -60,8 +60,7 @@ run = [
   "go mod tidy -diff",
   "go mod verify",
   "go -C tools/covcheck mod tidy -diff",
-  "sh -c 'cd tools/covcheck && golangci-lint fmt --config ../../.golangci.yml --diff ./...'",
-  "sh -c 'cd tools/covcheck && golangci-lint run --config ../../.golangci.yml ./...'",
+  { task = "check:covcheck" },
   "mise lock --check",
   "mise tasks validate",
   "lefthook validate",
@@ -72,6 +71,15 @@ run = [
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
   "vale --no-global --config .vale.ini test --coverage .vale/styles/Fmind",
   "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md skills .agents",
+]
+
+[tasks."check:covcheck"]
+description = "Run golangci-lint checks on tools/covcheck"
+dir = "tools/covcheck"
+hide = true
+run = [
+  "golangci-lint fmt --config ../../.golangci.yml --diff ./...",
+  "golangci-lint run --config ../../.golangci.yml ./...",
 ]
 
 [tasks.claims]
@@ -94,9 +102,15 @@ run = [
 description = "Format Go sources, docs, and config files"
 run = [
   "golangci-lint fmt",
-  "sh -c 'cd tools/covcheck && golangci-lint fmt --config ../../.golangci.yml ./...'",
+  { task = "format:covcheck" },
   "dprint fmt --allow-no-files",
 ]
+
+[tasks."format:covcheck"]
+description = "Format Go sources in tools/covcheck"
+dir = "tools/covcheck"
+hide = true
+run = "golangci-lint fmt --config ../../.golangci.yml ./..."
 
 [tasks.install]
 description = "Download Go modules and install Git hooks"
