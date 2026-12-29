@@ -256,7 +256,7 @@ func TestCheckPartialRunBuildTagsAndTransitiveHelper(t *testing.T) {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			src := "//go:build acceptance\n\npackage " + pkg + "_test\n\nimport (\n\t\"testing\"\n\t\"github.com/fmind/go-claims\"\n)\n\nfunc Test" + strings.ToUpper(pkg) + "(t *testing.T) {\n\tclaims.Test(t, claims.Spec{Module: claims.Module{Slug: \"" + pkg + "\", Title: \"" + pkg + "\"}, ID: \"" + strings.ToUpper(pkg) + "-1\", Title: \"ok\"}, func(c *claims.C) {})\n}\n"
+			src := "//go:build acceptance\n\npackage " + pkg + "_test\n\nimport (\n\t\"testing\"\n\t\"github.com/fmind/go-claims\"\n)\n\nfunc Test" + strings.ToUpper(pkg) + "(t *testing.T) {\n\t(claims.Module{Slug: \"" + pkg + "\", Title: \"" + pkg + "\"}).Test(t, claims.Spec{ID: \"" + strings.ToUpper(pkg) + "-1\", Title: \"ok\"}, func(c *claims.C) {})\n}\n"
 			if err := os.WriteFile(filepath.Join(dir, pkg+"_test.go"), []byte(src), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +290,7 @@ func TestCheckPartialRunBuildTagsAndTransitiveHelper(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		helper := "package testutil\nimport (\n\t\"testing\"\n\t\"github.com/fmind/go-claims\"\n)\nfunc Run(t *testing.T, id string) {\n\tt.Helper()\n\tclaims.Test(t, claims.Spec{Module: claims.Module{Slug: \"h\", Title: \"H\"}, ID: id, Title: \"ok\"}, func(c *claims.C) {})\n}\n"
+		helper := "package testutil\nimport (\n\t\"testing\"\n\t\"github.com/fmind/go-claims\"\n)\nfunc Run(t *testing.T, id string) {\n\tt.Helper()\n\t(claims.Module{Slug: \"h\", Title: \"H\"}).Test(t, claims.Spec{ID: id, Title: \"ok\"}, func(c *claims.C) {})\n}\n"
 		if err := os.WriteFile(filepath.Join(repo, "internal/testutil/helper.go"), []byte(helper), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -401,10 +401,9 @@ func TestMain(m *testing.M) {
 }
 
 func TestRealClaim(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: claims.Module{Slug: "tm", Title: "TM"},
-		ID:     "TM-1",
-		Title:  "Works with TestMain prose",
+	(claims.Module{Slug: "tm", Title: "TM"}).Test(t, claims.Spec{
+		ID:    "TM-1",
+		Title: "Works with TestMain prose",
 	}, func(c *claims.C) {})
 }
 
@@ -602,10 +601,9 @@ import (
 )
 
 func TestClaimBase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: claims.Module{Slug: "base", Title: "Base"},
-		ID:     "BASE-1",
-		Title:  "Base claim",
+	(claims.Module{Slug: "base", Title: "Base"}).Test(t, claims.Spec{
+		ID:    "BASE-1",
+		Title: "Base claim",
 	}, func(c *claims.C) {})
 }
 `
@@ -631,10 +629,9 @@ import (
 )
 
 func TestRaceOnlyClaim(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: claims.Module{Slug: "raceonly", Title: "RaceOnly"},
-		ID:     "RACE-1",
-		Title:  "Race-only claim",
+	(claims.Module{Slug: "raceonly", Title: "RaceOnly"}).Test(t, claims.Spec{
+		ID:    "RACE-1",
+		Title: "Race-only claim",
 	}, func(c *claims.C) {})
 }
 `
@@ -703,7 +700,7 @@ func TestCheckPartialRunForwardsModfileBuildFlag(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		src := "package " + pkg + "_test\n\nimport (\n\t\"testing\"\n\t\"github.com/fmind/go-claims\"\n)\n\nfunc Test" + strings.ToUpper(pkg) + "(t *testing.T) {\n\tclaims.Test(t, claims.Spec{Module: claims.Module{Slug: \"" + pkg + "\", Title: \"" + pkg + "\"}, ID: \"" + strings.ToUpper(pkg) + "-1\", Title: \"ok\"}, func(c *claims.C) {})\n}\n"
+		src := "package " + pkg + "_test\n\nimport (\n\t\"testing\"\n\t\"github.com/fmind/go-claims\"\n)\n\nfunc Test" + strings.ToUpper(pkg) + "(t *testing.T) {\n\t(claims.Module{Slug: \"" + pkg + "\", Title: \"" + pkg + "\"}).Test(t, claims.Spec{ID: \"" + strings.ToUpper(pkg) + "-1\", Title: \"ok\"}, func(c *claims.C) {})\n}\n"
 		if err := os.WriteFile(filepath.Join(dir, "claim_"+pkg+"_test.go"), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -1020,7 +1017,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestClaim(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: claims.Module{Slug: "tmc", Title: "TMC"}, ID: "TMC-1", Title: "Runs once"}, func(c *claims.C) {})
+	(claims.Module{Slug: "tmc", Title: "TMC"}).Test(t, claims.Spec{ID: "TMC-1", Title: "Runs once"}, func(c *claims.C) {})
 }
 `
 		if err := os.WriteFile(filepath.Join(repo, "claim_tmc_test.go"), []byte(src), 0o644); err != nil {
@@ -1062,7 +1059,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestSkippedClaim(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: claims.Module{Slug: "tms", Title: "TMS"}, ID: "TMS-1", Title: "Skipped"}, func(c *claims.C) {})
+	(claims.Module{Slug: "tms", Title: "TMS"}).Test(t, claims.Spec{ID: "TMS-1", Title: "Skipped"}, func(c *claims.C) {})
 }
 `
 		if err := os.WriteFile(filepath.Join(repo, "claim_tms_test.go"), []byte(src), 0o644); err != nil {
@@ -1092,7 +1089,7 @@ import (
 )
 
 func TestBase(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: claims.Module{Slug: "ovl", Title: "Ovl"}, ID: "OVL-1", Title: "Base"}, func(c *claims.C) {})
+	(claims.Module{Slug: "ovl", Title: "Ovl"}).Test(t, claims.Spec{ID: "OVL-1", Title: "Base"}, func(c *claims.C) {})
 }
 `
 		alt := orig + "\nfunc TestOverlayAdded(t *testing.T) {}\n"
@@ -1136,7 +1133,7 @@ import (
 )
 
 func TestBase(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: claims.Module{Slug: "ovlgf", Title: "OvlGF"}, ID: "OVLGF-1", Title: "Base"}, func(c *claims.C) {})
+	(claims.Module{Slug: "ovlgf", Title: "OvlGF"}).Test(t, claims.Spec{ID: "OVLGF-1", Title: "Base"}, func(c *claims.C) {})
 }
 `
 	if err := os.WriteFile(filepath.Join(repo, "claim_ovlgf_test.go"), []byte(orig), 0o644); err != nil {

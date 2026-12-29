@@ -258,8 +258,8 @@ func renderParametrizedCaseDetails(cases []model.CaseRecord, omitted int) []stri
 }
 
 func formatCaseLabel(cs model.CaseRecord) string {
-	if cs.Name != "" {
-		return cs.Name
+	if cs.CaseID != "" {
+		return cs.CaseID
 	}
 	if len(cs.Params) == 0 {
 		return string(cs.Status)
@@ -287,7 +287,7 @@ func appendCaseBlocks(lines, steps, recs []string) []string {
 func collectParamCaseMeta(cases []model.CaseRecord) (keys []string, hasNames, hasReasons bool) {
 	keySet := make(map[string]struct{})
 	for _, cs := range cases {
-		if cs.Name != "" {
+		if cs.CaseID != "" {
 			hasNames = true
 		}
 		for k := range cs.Params {
@@ -304,8 +304,8 @@ func parametrizedCaseRow(cs model.CaseRecord, keys []string, hasNames, hasReason
 	row := make([]string, 0, colCount)
 	if hasNames {
 		nameCell := ""
-		if cs.Name != "" {
-			nameCell = EscapeMDHeading(cs.Name, true)
+		if cs.CaseID != "" {
+			nameCell = EscapeMDHeading(cs.CaseID, true)
 		}
 		row = append(row, nameCell)
 	}
@@ -422,7 +422,7 @@ func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string)
 			lines = append(lines, "", mdSummary)
 		}
 	}
-	if cl.IsParametrized || len(cl.Cases) > 1 || (len(cl.Cases) == 1 && (len(cl.Cases[0].Params) > 0 || cl.Cases[0].Name != "")) {
+	if cl.IsParametrized || len(cl.Cases) > 1 || (len(cl.Cases) == 1 && (len(cl.Cases[0].Params) > 0 || cl.Cases[0].CaseID != "")) {
 		lines = append(lines, renderParametrizedCases(cl.Cases, cl.OmittedCases)...)
 	} else if len(cl.Cases) == 1 {
 		lines = append(lines, renderSingleCase(cl.Cases[0])...)
@@ -431,10 +431,9 @@ func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string)
 }
 
 // RenderModuleMarkdown renders deterministic GFM for a single module report.
-func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string) string {
+// When anchors is nil, heading anchors are computed from report.
+func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string, anchors map[string]string) string {
 	lines := []string{
-		strings.TrimSuffix(model.GeneratedMarkdownMarker, "\n"),
-		"",
 		"# " + EscapeMDHeading(report.Title, false),
 	}
 	if report.Description != "" {
@@ -445,7 +444,9 @@ func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string)
 	lines = append(lines, "")
 	lines = append(lines, renderCountsTable(report.Counts)...)
 
-	anchors := ComputeModuleClaimAnchors(report)
+	if anchors == nil {
+		anchors = ComputeModuleClaimAnchors(report)
+	}
 	if len(report.Claims) > 0 {
 		lines = append(lines, "")
 		lines = append(lines, renderOverviewTable(report.Claims, anchors, rootPath, claimsDir)...)
@@ -470,10 +471,8 @@ func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string)
 }
 
 // RenderIndexMarkdown renders deterministic GFM for claims/README.md.
-func RenderIndexMarkdown(report model.IndexReport, hasContext bool) string {
+func RenderIndexMarkdown(report model.IndexReport, anchorsByModule map[string]map[string]string, hasContext bool) string {
 	lines := []string{
-		strings.TrimSuffix(model.GeneratedMarkdownMarker, "\n"),
-		"",
 		"# Claims",
 	}
 	if hasContext {
@@ -482,7 +481,7 @@ func RenderIndexMarkdown(report model.IndexReport, hasContext bool) string {
 	lines = append(lines, "")
 	lines = append(lines, renderCountsTable(report.Counts)...)
 	lines = append(lines, renderIndexModulesTable(report.Modules)...)
-	lines = append(lines, renderIndexOpenItemsTable(report.OpenItems)...)
+	lines = append(lines, renderIndexOpenItemsTable(report.OpenItems, anchorsByModule)...)
 	lines = append(lines, renderIndexTagsTable(report.Tags)...)
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -517,7 +516,7 @@ func renderIndexModulesTable(modules []model.ModuleSummary) []string {
 	return append([]string{"", "## Modules", ""}, renderTable(headers, rows, rightAlign)...)
 }
 
-func renderIndexOpenItemsTable(items []model.OpenItem) []string {
+func renderIndexOpenItemsTable(items []model.OpenItem, anchorsByModule map[string]map[string]string) []string {
 	if len(items) == 0 {
 		return nil
 	}
@@ -532,8 +531,8 @@ func renderIndexOpenItemsTable(items []model.OpenItem) []string {
 		modLink := "[" + EscapeMDHeading(item.ModuleTitle, true) + "](" + modFile + ")"
 		label := formatClaimHeadingLabel(item.IDExplicit, item.ID, item.Title, true)
 		target := modFile
-		if item.Anchor != "" {
-			target = modFile + "#" + item.Anchor
+		if anchor := anchorsByModule[item.ModuleSlug][item.ID]; anchor != "" {
+			target = modFile + "#" + anchor
 		}
 		row := []string{formatStatus(item.Status), modLink, "[" + label + "](" + target + ")"}
 		if hasDetails {
@@ -571,14 +570,16 @@ func renderIndexTagsTable(tags []model.TagSummary) []string {
 	return append([]string{"", "## Tags", ""}, table...)
 }
 
-// SortedPreviewFiles orders preview entries deterministically (README.md first, then slugs).
+// SortedPreviewFiles orders preview entries deterministically (README.md or json/index.json first, then module files).
 func SortedPreviewFiles(files map[string]string) []string {
 	keys := slices.Collect(maps.Keys(files))
 	slices.SortFunc(keys, func(a, b string) int {
-		if a == "README.md" {
-			return -1
-		}
-		if b == "README.md" {
+		aIdx := a == "README.md" || a == "json/index.json"
+		bIdx := b == "README.md" || b == "json/index.json"
+		if aIdx != bIdx {
+			if aIdx {
+				return -1
+			}
 			return 1
 		}
 		return cmp.Compare(a, b)

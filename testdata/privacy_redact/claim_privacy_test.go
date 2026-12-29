@@ -10,7 +10,7 @@ import (
 var mod = claims.Module{Slug: "priv", Title: "Priv", Description: "Privacy <!-- hidden --> check."}
 
 func TestRedact(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "P-1", Title: "Redact inputs"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "P-1", Title: "Redact inputs"}, func(c *claims.C) {
 		wd, _ := os.Getwd()
 		secret := "__SECRET__"
 		c.Note("leaked " + secret + " from " + wd + "/secret.txt \x1b[31mred\x1b[0m\u202e")

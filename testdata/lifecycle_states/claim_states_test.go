@@ -9,18 +9,16 @@ import (
 var mod = claims.Module{Slug: "states", Title: "States", Description: "Mixed states."}
 
 func TestImplemented(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "ST-OK",
-		Title:  "Active behavior",
+	mod.Test(t, claims.Spec{
+		ID:    "ST-OK",
+		Title: "Active behavior",
 	}, func(c *claims.C) {
 		c.Note("active claim passes")
 	})
 }
 
 func TestSkipped(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "ST-SKIP",
 		Title:  "Deferred behavior",
 		Status: claims.Skipped,
@@ -31,10 +29,9 @@ func TestSkipped(t *testing.T) {
 }
 
 func TestModes(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "ST-MODE",
-		Title:  "Modes support direct now and delegated later",
+	mod.Test(t, claims.Spec{
+		ID:    "ST-MODE",
+		Title: "Modes support direct now and delegated later",
 	}, func(c *claims.C) {
 		c.Case(claims.Case{Name: "direct", Params: claims.Params{"mode": "direct"}}, func(sub *claims.C) {
 			sub.Note("direct mode works")

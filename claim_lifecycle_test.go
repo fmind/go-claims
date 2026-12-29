@@ -11,7 +11,6 @@ import (
 )
 
 var modLifecycle = claims.Module{
-	Slug:        "lifecycle",
 	Title:       "Lifecycle",
 	Description: "Spec-first lifecycle transitions, strict todo execution, nested steps, and parallel safety.",
 }

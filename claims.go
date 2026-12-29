@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -16,34 +17,22 @@ import (
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
-var defaultVersion = "0.0.0-dev"
-
 // Version returns the normalized module version without a leading "v" prefix.
 func Version() string {
-	if info, ok := debug.ReadBuildInfo(); ok {
-		if info.Main.Path == model.ModulePath && info.Main.Version != "" && info.Main.Version != "(devel)" {
-			return strings.TrimPrefix(info.Main.Version, "v")
-		}
-		for _, dep := range info.Deps {
-			if dep.Path == model.ModulePath && dep.Version != "" && dep.Version != "(devel)" {
-				return strings.TrimPrefix(dep.Version, "v")
-			}
-		}
-	}
-	return strings.TrimPrefix(defaultVersion, "v")
+	return model.Version()
 }
 
 // Status represents a claim's declared lifecycle status.
-// Both the zero value ("") and Implemented denote an active claim.
+// Both the zero value ("") and [Implemented] denote an active claim, [Todo]
+// marks a planned claim that runs as a strict expected failure, and [Skipped]
+// marks deferred behavior without executing the test body.
 type Status string
 
+// Declared claim lifecycle statuses.
 const (
-	// Implemented is the default active claim status (the zero value "" is also accepted).
 	Implemented Status = "implemented"
-	// Todo marks a planned claim that runs as a strict expected failure.
-	Todo Status = "todo"
-	// Skipped marks deferred behavior without executing the test body.
-	Skipped Status = "skipped"
+	Todo        Status = "todo"
+	Skipped     Status = "skipped"
 )
 
 // Params holds deterministic key-value parameters for a parameterized claim case.
@@ -89,22 +78,32 @@ func (m MaskedValue) MarshalText() ([]byte, error) {
 }
 
 // Module defines report-level metadata shared across claims in a test file.
+// When Slug is empty, it derives automatically from claim_<domain>_test.go.
 type Module struct {
 	Slug        string
 	Title       string
 	Description string
 }
 
-// Section optionally groups related claims inside a module report.
+// Section groups related claims inside a Module report.
+// Construct sections with [Module.Section].
 type Section struct {
-	Title       string
-	Description string
+	module      Module
+	title       string
+	description string
+}
+
+// Section returns a Section bound to m for organizing related claims.
+func (m Module) Section(title, description string) Section {
+	return Section{
+		module:      m,
+		title:       title,
+		description: description,
+	}
 }
 
 // Spec declares metadata for a single behavioral claim test.
 type Spec struct {
-	Module      Module
-	Section     Section
 	ID          string
 	Title       string
 	Description string
@@ -152,107 +151,82 @@ func normalizeDeclaredStatus(s Status) (model.DeclaredStatus, error) {
 	}
 }
 
-// Test executes a black-box behavioral claim test under m, filling empty Spec.Module fields from m.
+// Test executes a black-box behavioral claim test under m and emits a redacted testing.TB.Attr event.
 func (m Module) Test(t *testing.T, spec Spec, fn func(c *C)) {
 	t.Helper()
-	if spec.Module.Slug == "" {
-		spec.Module.Slug = m.Slug
-	}
-	if spec.Module.Title == "" {
-		spec.Module.Title = m.Title
-	}
-	if spec.Module.Description == "" {
-		spec.Module.Description = m.Description
-	}
-	runTest(t, spec, fn, 2)
+	runTest(t, "claims.Module.Test", m, nil, spec, fn, 2)
 }
 
-// Test executes a black-box behavioral claim test and emits a redacted testing.TB.Attr event.
-func Test(t *testing.T, spec Spec, fn func(c *C)) {
+// Test executes a black-box behavioral claim test under s and emits a redacted testing.TB.Attr event.
+func (s Section) Test(t *testing.T, spec Spec, fn func(c *C)) {
 	t.Helper()
-	runTest(t, spec, fn, 2)
+	if strings.TrimSpace(s.module.Title) == "" {
+		t.Fatal("claims.Section.Test: Section must be created with Module.Section (Module.Title is required)")
+	}
+	if strings.TrimSpace(s.title) == "" {
+		t.Fatal("claims.Section.Test: section title is required")
+	}
+	runTest(t, "claims.Section.Test", s.module, &s, spec, fn, 2)
 }
 
-func runTest(t *testing.T, spec Spec, fn func(c *C), callerSkip int) {
-	t.Helper()
-
-	if strings.TrimSpace(spec.Title) == "" {
-		t.Fatal("claims.Test: Spec.Title is required")
-	}
-	if strings.TrimSpace(spec.Module.Title) == "" {
-		t.Fatal("claims.Test: Spec.Module.Title is required")
-	}
-	declared, err := normalizeDeclaredStatus(spec.Status)
-	if err != nil {
-		t.Fatalf("claims.Test: %v", err)
-	}
-	if fn == nil && declared != model.DeclaredSkipped {
-		t.Fatal("claims.Test: callback fn is required")
-	}
-
-	callerFile, callerLine, ok := resolveCallerFrame(callerSkip)
-	if !ok {
-		t.Fatal("claims.Test: failed to determine caller source location")
-	}
-	repoRoot, relSource := resolveSourceLocation(callerFile)
-	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{
-		RepoRoot: repoRoot,
-	})
-
+func buildClaimMeta(tName string, mod Module, sec *Section, spec Spec, callerFile string, callerLine int, relSource string, scrubber *sanitize.PathScrubber) (claimMeta, error) {
 	if sanitize.HasUnsafeUnicode(relSource) {
-		t.Fatalf("claims.Test: source path %q contains unsafe Unicode", relSource)
+		return claimMeta{}, fmt.Errorf("source path %q contains unsafe Unicode", relSource)
 	}
 
-	modSlug := spec.Module.Slug
+	modSlug := mod.Slug
+	var err error
 	if modSlug == "" {
 		modSlug, err = sanitize.DeriveModuleSlug(filepath.Base(callerFile))
 		if err != nil {
-			t.Fatalf("claims.Test: %v", err)
+			return claimMeta{}, err
 		}
 	} else {
 		modSlug = strings.ToLower(strings.TrimSpace(modSlug))
 		if !sanitize.ValidSlugRe.MatchString(modSlug) || sanitize.IsReservedSlug(modSlug) {
-			t.Fatalf("claims.Test: invalid or reserved module slug %q", modSlug)
+			return claimMeta{}, fmt.Errorf("invalid or reserved module slug %q", modSlug)
 		}
+	}
+
+	var secPtr *string
+	secTitle := ""
+	secDesc := ""
+	if sec != nil && strings.TrimSpace(sec.title) != "" {
+		s := sanitize.SanitizeHeadingText(sec.title, scrubber, sanitize.MaxStringLen)
+		if s == "" {
+			return claimMeta{}, errors.New("section title is empty after sanitization")
+		}
+		secPtr = &s
+		secTitle = s
+		secDesc = sanitize.SanitizeDocstring(sec.description, scrubber)
 	}
 
 	claimID := spec.ID
 	idExplicit := claimID != ""
 	if idExplicit {
 		if !sanitize.ValidIDRe.MatchString(claimID) {
-			t.Fatalf("claims.Test: invalid claim ID %q", claimID)
+			return claimMeta{}, fmt.Errorf("invalid claim ID %q", claimID)
 		}
 	} else {
-		claimID, err = sanitize.DeriveClaimID(modSlug, spec.Section.Title, t.Name())
+		claimID, err = sanitize.DeriveClaimID(modSlug, secTitle, tName)
 		if err != nil {
-			t.Fatalf("claims.Test: %v", err)
+			return claimMeta{}, err
 		}
 	}
 
-	var secPtr *string
-	secDesc := ""
-	if strings.TrimSpace(spec.Section.Title) != "" {
-		s := sanitize.SanitizeHeadingText(spec.Section.Title, scrubber, sanitize.MaxStringLen)
-		if s == "" {
-			t.Fatal("claims.Test: Spec.Section.Title is empty after sanitization")
-		}
-		secPtr = &s
-		secDesc = sanitize.SanitizeDocstring(spec.Section.Description, scrubber)
-	}
-
-	modTitle := sanitize.SanitizeHeadingText(spec.Module.Title, scrubber, sanitize.MaxStringLen)
+	modTitle := sanitize.SanitizeHeadingText(mod.Title, scrubber, sanitize.MaxStringLen)
 	if modTitle == "" {
-		t.Fatal("claims.Test: Spec.Module.Title is empty after sanitization")
+		return claimMeta{}, errors.New("Module.Title is empty after sanitization")
 	}
 	title := sanitize.SanitizeHeadingText(spec.Title, scrubber, sanitize.MaxStringLen)
 	if title == "" {
-		t.Fatal("claims.Test: Spec.Title is empty after sanitization")
+		return claimMeta{}, errors.New("Spec.Title is empty after sanitization")
 	}
 
-	meta := claimMeta{
+	return claimMeta{
 		moduleSlug:  modSlug,
 		moduleTitle: modTitle,
-		moduleDesc:  sanitize.SanitizeDocstring(spec.Module.Description, scrubber),
+		moduleDesc:  sanitize.SanitizeDocstring(mod.Description, scrubber),
 		section:     secPtr,
 		sectionDesc: secDesc,
 		claimID:     claimID,
@@ -260,7 +234,39 @@ func runTest(t *testing.T, spec Spec, fn func(c *C), callerSkip int) {
 		title:       title,
 		summary:     sanitize.SanitizeDocstring(spec.Description, scrubber),
 		source:      &model.SourceLocation{Path: relSource, Line: callerLine},
-		qualname:    t.Name(),
+		qualname:    tName,
+	}, nil
+}
+
+func runTest(t *testing.T, caller string, mod Module, sec *Section, spec Spec, fn func(c *C), callerSkip int) {
+	t.Helper()
+
+	if strings.TrimSpace(spec.Title) == "" {
+		t.Fatalf("%s: Spec.Title is required", caller)
+	}
+	if strings.TrimSpace(mod.Title) == "" {
+		t.Fatalf("%s: Module.Title is required", caller)
+	}
+	declared, err := normalizeDeclaredStatus(spec.Status)
+	if err != nil {
+		t.Fatalf("%s: %v", caller, err)
+	}
+	if fn == nil && declared != model.DeclaredSkipped {
+		t.Fatalf("%s: callback fn is required", caller)
+	}
+
+	callerFile, callerLine, ok := resolveCallerFrame(callerSkip)
+	if !ok {
+		t.Fatalf("%s: failed to determine caller source location", caller)
+	}
+	repoRoot, relSource := resolveSourceLocation(callerFile)
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{
+		RepoRoot: repoRoot,
+	})
+
+	meta, err := buildClaimMeta(t.Name(), mod, sec, spec, callerFile, callerLine, relSource, scrubber)
+	if err != nil {
+		t.Fatalf("%s: %v", caller, err)
 	}
 
 	col := newCollector(scrubber, nil)
@@ -463,14 +469,14 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 		}
 	}
 
-	caseName := ""
+	caseID := ""
 	if c.isCase && c.caseName != "" {
-		caseName = sanitize.SanitizeSingleLine(c.caseName, scrubber, sanitize.MaxStringLen, secrets)
+		caseID = sanitize.SanitizeSingleLine(c.caseName, scrubber, sanitize.MaxStringLen, secrets)
 	}
 
 	ev := model.WireEvent{
 		BaseDeclaredStatus: c.baseStatus,
-		CaseName:           caseName,
+		CaseID:             caseID,
 		ClaimID:            c.meta.claimID,
 		DeclaredStatus:     c.declaredStatus,
 		IDExplicit:         c.meta.idExplicit,

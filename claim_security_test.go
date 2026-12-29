@@ -12,7 +12,6 @@ import (
 )
 
 var modSecurity = claims.Module{
-	Slug:        "security",
 	Title:       "Security",
 	Description: "Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and partial-run guards.",
 }
@@ -54,7 +53,7 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(tamperedPath), 0o755); err != nil {
 				c.Fatal(err)
 			}
-			tampered := `{"schema_version":1,"formats":["json","markdown"],"modules":[{"slug":"../bad","json":"json/../bad.json"}]}`
+			tampered := `{"schema_version":2,"markdown":true,"modules":[{"slug":"../bad","json":"json/../bad.json"}]}`
 			if err := os.WriteFile(tamperedPath, []byte(tampered), 0o644); err != nil {
 				c.Fatal(err)
 			}

@@ -44,7 +44,7 @@
           "records": [
             {
               "key": "schema_version",
-              "value": 1
+              "value": 2
             }
           ],
           "status": "implemented",
@@ -83,9 +83,10 @@
               "value": 0
             },
             {
-              "key": "formats",
+              "key": "preview_formats",
               "value": [
-                "markdown"
+                "markdown",
+                "json"
               ]
             }
           ],
@@ -93,7 +94,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "Verify filtered preview writes zero files and markdown-only omits `json/`"
+              "title": "Verify filtered Markdown and JSON preview write zero files and `-no-markdown` emits JSON only"
             }
           ]
         }
@@ -107,12 +108,12 @@
         "path": "claim_reporting_test.go"
       },
       "status": "implemented",
-      "summary": "Previewing a subset of tests prints rendered Markdown to stdout without touching `claims/`, and Markdown-only mode skips `claims/json/`.",
+      "summary": "Previewing a subset of tests prints rendered Markdown or JSON to stdout without touching `claims/`, and `-no-markdown` writes only `claims/json/` while keeping `json/index.json` ownership intact.",
       "tags": [
         "cli",
         "reporting"
       ],
-      "title": "`preview -run` renders filtered Markdown without disk writes and `-formats markdown` omits JSON"
+      "title": "`preview -run` renders Markdown or JSON without disk writes and `-no-markdown` emits JSON only"
     },
     {
       "cases": [
@@ -203,7 +204,7 @@
     "total": 5
   },
   "description": "Deterministic Markdown and JSON claim generation across packages, formats, and shuffled runs.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "reporting",
   "title": "Reporting"
 }

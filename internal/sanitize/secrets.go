@@ -386,251 +386,248 @@ func recordSecretString(raw string, sink map[string]struct{}) bool {
 	return t1 || t2
 }
 
+func recordURLUserinfo(user *url.Userinfo, sink map[string]struct{}) bool {
+	if user == nil {
+		return false
+	}
+	truncated := recordSecretText(user.String(), sink)
+	if pw, ok := user.Password(); ok && pw != "" {
+		return recordSecretText(pw, sink) || truncated
+	}
+	if name := user.Username(); name != "" {
+		return recordSecretText(name, sink) || truncated
+	}
+	return truncated
+}
+
 func recordURLSecret(u *url.URL, sink map[string]struct{}) bool {
 	if u == nil {
 		return false
 	}
 	truncated := recordSecretString(u.String(), sink)
-	if u.User == nil {
-		return truncated
-	}
-	truncated = recordSecretText(u.User.String(), sink) || truncated
-	if pw, ok := u.User.Password(); ok && pw != "" {
-		return recordSecretText(pw, sink) || truncated
-	}
-	if user := u.User.Username(); user != "" {
-		return recordSecretText(user, sink) || truncated
-	}
-	return truncated
+	return recordURLUserinfo(u.User, sink) || truncated
 }
 
-func recordSecretNode(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
-	if sink == nil || raw == nil {
+type secretWalker struct {
+	sink   map[string]struct{}
+	budget *int
+	unwrap MaskedUnwrapper
+}
+
+func newSecretWalker(sink map[string]struct{}, unwrap MaskedUnwrapper) secretWalker {
+	b := MaxSecretHarvestNodes
+	return secretWalker{sink: sink, budget: &b, unwrap: unwrap}
+}
+
+func (w secretWalker) walk(value any, key string, depth int, forceAll bool) bool {
+	if w.sink == nil || value == nil {
 		return false
 	}
-	if depth > MaxRecordDepth {
+	if depth > MaxRecordDepth || *w.budget <= 0 {
 		return true
 	}
-	if budget == nil {
-		b := MaxSecretHarvestNodes
-		budget = &b
+	*w.budget--
+
+	if inner, isMasked := unwrapMasked(value, w.unwrap); isMasked {
+		nextDepth := depth
+		if forceAll {
+			nextDepth = depth + 1
+		}
+		return w.walk(inner, "", nextDepth, true)
 	}
-	if *budget <= 0 {
-		return true
+	if !forceAll && key != "" && ShouldMaskEntry(key, value, w.unwrap) {
+		return w.walk(value, "", depth, true)
 	}
-	*budget--
-	if inner, ok := unwrapMasked(raw, unwrap); ok {
-		return recordSecretNode(inner, sink, depth+1, budget, unwrap)
+	if forceAll {
+		if done, trunc := w.recordDirect(value); done {
+			return trunc
+		}
 	}
+	return w.walkReflect(value, key, depth, forceAll)
+}
+
+func (w secretWalker) recordDirect(raw any) (handled, truncated bool) {
 	switch v := raw.(type) {
 	case string:
-		return recordSecretString(v, sink)
+		return true, recordSecretString(v, w.sink)
 	case []byte:
 		if len(v) > maxHarvestBytes {
-			recordSecretString(string(v[:maxHarvestBytes]), sink)
-			return true
+			recordSecretString(string(v[:maxHarvestBytes]), w.sink)
+			return true, true
 		}
-		return recordSecretString(string(v), sink)
+		return true, recordSecretString(string(v), w.sink)
 	case *url.URL:
-		return recordURLSecret(v, sink)
+		return true, recordURLSecret(v, w.sink)
 	case url.URL:
-		return recordURLSecret(&v, sink)
+		return true, recordURLSecret(&v, w.sink)
 	default:
-		return recordSecretReflect(raw, sink, depth, budget, unwrap)
+		return false, false
+	}
+}
+
+func (w secretWalker) walkReflect(raw any, key string, depth int, forceAll bool) bool {
+	rv := reflect.ValueOf(raw)
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return false
+	}
+	truncated := false
+	if forceAll {
+		truncated = recordSecretInterfaces(raw, w.sink)
+		if w.walkUnwrap(raw, depth) {
+			truncated = true
+		}
+	} else {
+		switch v := raw.(type) {
+		case *url.URL:
+			extractDSNSecrets(v.String(), w.sink)
+			recordURLUserinfo(v.User, w.sink)
+			return truncated
+		case url.URL:
+			extractDSNSecrets(v.String(), w.sink)
+			recordURLUserinfo(v.User, w.sink)
+			return truncated
+		case error:
+			extractDSNSecrets(v.Error(), w.sink)
+		}
+	}
+
+	switch rv.Kind() {
+	case reflect.Pointer:
+		return w.walk(rv.Elem().Interface(), key, depth+1, forceAll) || truncated
+	case reflect.String:
+		if forceAll {
+			return recordSecretString(rv.String(), w.sink) || truncated
+		}
+		extractDSNSecrets(rv.String(), w.sink)
+		return truncated
+	case reflect.Slice, reflect.Array:
+		return w.walkSeq(rv, depth+1, forceAll) || truncated
+	case reflect.Map:
+		return w.walkMap(rv, depth+1, forceAll) || truncated
+	case reflect.Struct:
+		return w.walkStruct(rv, depth+1, forceAll) || truncated
+	default:
+		return truncated
 	}
 }
 
 func recordSecretInterfaces(raw any, sink map[string]struct{}) bool {
 	truncated := false
 	if s, ok := raw.(fmt.Stringer); ok {
-		if recordSecretString(s.String(), sink) {
-			truncated = true
-		}
+		truncated = recordSecretString(s.String(), sink) || truncated
 	}
 	if e, ok := raw.(error); ok {
-		if recordSecretString(e.Error(), sink) {
-			truncated = true
-		}
+		truncated = recordSecretString(e.Error(), sink) || truncated
 	}
 	if tm, ok := raw.(encoding.TextMarshaler); ok {
 		if b, err := tm.MarshalText(); err == nil {
 			if len(b) > maxHarvestBytes {
 				recordSecretString(string(b[:maxHarvestBytes]), sink)
 				truncated = true
-			} else if recordSecretString(string(b), sink) {
-				truncated = true
+			} else {
+				truncated = recordSecretString(string(b), sink) || truncated
 			}
 		}
 	}
 	return truncated
 }
 
-func recordSecretUnwrap(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
+func (w secretWalker) walkUnwrap(raw any, depth int) bool {
 	truncated := false
 	switch u := raw.(type) {
 	case interface{ Unwrap() error }:
 		if inner := u.Unwrap(); inner != nil {
-			if recordSecretNode(inner, sink, depth+1, budget, unwrap) {
-				truncated = true
-			}
+			truncated = w.walk(inner, "", depth+1, true) || truncated
 		}
 	case interface{ Unwrap() []error }:
 		for _, inner := range u.Unwrap() {
-			if *budget <= 0 {
+			if *w.budget <= 0 {
 				return true
 			}
-			if inner != nil && recordSecretNode(inner, sink, depth+1, budget, unwrap) {
-				truncated = true
+			if inner != nil {
+				truncated = w.walk(inner, "", depth+1, true) || truncated
 			}
 		}
 	}
 	return truncated
 }
 
-func recordSecretMap(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
-	truncated := false
-	iter := rv.MapRange()
-	for iter.Next() {
-		if *budget <= 0 {
-			return true
-		}
-		if recordSecretNode(iter.Value().Interface(), sink, depth, budget, unwrap) {
-			truncated = true
+func readBoundedBytes(rv reflect.Value) (text string, overCap bool) {
+	n := min(rv.Len(), maxHarvestBytes)
+	overCap = rv.Len() > maxHarvestBytes
+	if rv.Kind() == reflect.Slice && rv.Type().Elem().PkgPath() == "" {
+		return string(rv.Bytes()[:n]), overCap
+	}
+	buf := make([]byte, n)
+	for i := range n {
+		if v := rv.Index(i).Uint(); v <= math.MaxUint8 {
+			buf[i] = byte(v)
 		}
 	}
-	return truncated
+	return string(buf), overCap
 }
 
-func recordSecretStruct(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
-	truncated := false
-	for _, f := range rv.Fields() {
-		if !f.CanInterface() {
-			continue
+func (w secretWalker) walkSeq(rv reflect.Value, depth int, forceAll bool) bool {
+	elem := rv.Type().Elem()
+	if elem.Kind() == reflect.Uint8 {
+		text, overCap := readBoundedBytes(rv)
+		if forceAll {
+			return recordSecretString(text, w.sink) || overCap
 		}
-		if *budget <= 0 {
-			return true
-		}
-		if recordSecretNode(f.Interface(), sink, depth, budget, unwrap) {
-			truncated = true
-		}
-	}
-	return truncated
-}
-
-func recordSecretReflect(raw any, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
-	rv := reflect.ValueOf(raw)
-	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		extractDSNSecrets(text, w.sink)
 		return false
 	}
-	truncated := recordSecretInterfaces(raw, sink)
-	if recordSecretUnwrap(raw, sink, depth, budget, unwrap) {
-		truncated = true
-	}
-	if rv.Kind() == reflect.Pointer {
-		return recordSecretNode(rv.Elem().Interface(), sink, depth+1, budget, unwrap) || truncated
-	}
-	switch rv.Kind() {
-	case reflect.String:
-		return recordSecretString(rv.String(), sink) || truncated
-	case reflect.Slice, reflect.Array:
-		return recordSecretSeq(rv, sink, depth+1, budget, unwrap) || truncated
-	case reflect.Map:
-		return recordSecretMap(rv, sink, depth+1, budget, unwrap) || truncated
-	case reflect.Struct:
-		return recordSecretStruct(rv, sink, depth+1, budget, unwrap) || truncated
-	}
-	return truncated
-}
-
-func recordSecretSeq(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) bool {
-	if rv.Type().Elem().Kind() == reflect.Uint8 {
-		n := min(rv.Len(), maxHarvestBytes)
-		buf := make([]byte, n)
-		for i := range n {
-			if v := rv.Index(i).Uint(); v <= math.MaxUint8 {
-				buf[i] = byte(v)
-			}
-		}
-		strTrunc := recordSecretString(string(buf), sink)
-		return rv.Len() > maxHarvestBytes || strTrunc
+	if !forceAll && elem.PkgPath() == "" && isBuiltinScalarKind(elem.Kind()) {
+		return false
 	}
 	truncated := false
 	for i := range rv.Len() {
-		if *budget <= 0 {
+		if *w.budget <= 0 {
 			return true
 		}
-		if recordSecretNode(rv.Index(i).Interface(), sink, depth, budget, unwrap) {
+		if w.walk(rv.Index(i).Interface(), "", depth, forceAll) {
 			truncated = true
 		}
 	}
 	return truncated
 }
 
-// RecordSecret harvests all candidate secret forms directly from raw up to a bounded node,
-// depth, byte, and line budget. It returns true when traversal hit a bound and callers
-// requiring strict scrubbing should fail closed.
-func RecordSecret(raw any, sink map[string]struct{}, unwrap MaskedUnwrapper) bool {
-	return recordSecretNode(raw, sink, 0, nil, unwrap)
-}
-
-// HarvestSecrets collects secrets from masked values and sensitive map entries up to a bounded node budget.
-func HarvestSecrets(value any, sink map[string]struct{}, key string, unwrap MaskedUnwrapper) {
-	collectSecrets(value, sink, key, 0, nil, unwrap)
-}
-
-func collectSecrets(value any, sink map[string]struct{}, key string, depth int, budget *int, unwrap MaskedUnwrapper) {
-	if sink == nil || depth > MaxRecordDepth || value == nil {
-		return
-	}
-	if budget == nil {
-		b := MaxSecretHarvestNodes
-		budget = &b
-	}
-	if *budget <= 0 {
-		return
-	}
-	*budget--
-
-	if inner, isMasked := unwrapMasked(value, unwrap); isMasked {
-		recordSecretNode(inner, sink, depth, budget, unwrap)
-		return
-	}
-	if key != "" && ShouldMaskEntry(key, value, unwrap) {
-		recordSecretNode(value, sink, depth, budget, unwrap)
-		return
-	}
-
-	rv := reflect.ValueOf(value)
-	if rv.Kind() != reflect.Pointer || !rv.IsNil() {
-		if e, ok := value.(error); ok {
-			extractDSNSecrets(e.Error(), sink)
-		}
-	}
-	switch rv.Kind() {
-	case reflect.String:
-		extractDSNSecrets(rv.String(), sink)
-	case reflect.Pointer:
-		if !rv.IsNil() {
-			collectSecrets(rv.Elem().Interface(), sink, key, depth+1, budget, unwrap)
-		}
-	case reflect.Map:
-		harvestMapSecrets(rv, sink, depth+1, budget, unwrap)
-	case reflect.Slice, reflect.Array:
-		harvestSeqSecrets(rv, sink, depth+1, budget, unwrap)
-	case reflect.Struct:
-		harvestStructSecrets(rv, sink, depth+1, budget, unwrap)
-	}
-}
-
-func harvestMapSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
+func (w secretWalker) walkMap(rv reflect.Value, depth int, forceAll bool) bool {
+	truncated := false
 	iter := rv.MapRange()
-	for iter.Next() && *budget > 0 {
+	for iter.Next() {
+		if *w.budget <= 0 {
+			return true
+		}
 		childKey := ""
-		if iter.Key().Kind() == reflect.String {
+		if !forceAll && iter.Key().Kind() == reflect.String {
 			childKey = iter.Key().String()
 		}
-		collectSecrets(iter.Value().Interface(), sink, childKey, depth, budget, unwrap)
+		if w.walk(iter.Value().Interface(), childKey, depth, forceAll) {
+			truncated = true
+		}
 	}
+	return truncated
+}
+
+func (w secretWalker) walkStruct(rv reflect.Value, depth int, forceAll bool) bool {
+	truncated := false
+	for sf, f := range rv.Fields() {
+		if !f.CanInterface() {
+			continue
+		}
+		if *w.budget <= 0 {
+			return true
+		}
+		childKey := ""
+		if !forceAll {
+			childKey = sf.Name
+		}
+		if w.walk(f.Interface(), childKey, depth, forceAll) {
+			truncated = true
+		}
+	}
+	return truncated
 }
 
 func isBuiltinScalarKind(k reflect.Kind) bool {
@@ -646,41 +643,14 @@ func isBuiltinScalarKind(k reflect.Kind) bool {
 	}
 }
 
-func harvestSeqSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
-	elem := rv.Type().Elem()
-	if elem.Kind() == reflect.Uint8 {
-		n := min(rv.Len(), maxHarvestBytes)
-		if rv.Kind() == reflect.Slice && elem.PkgPath() == "" {
-			extractDSNSecrets(string(rv.Bytes()[:n]), sink)
-			return
-		}
-		buf := make([]byte, n)
-		for i := range n {
-			if v := rv.Index(i).Uint(); v <= math.MaxUint8 {
-				buf[i] = byte(v)
-			}
-		}
-		extractDSNSecrets(string(buf), sink)
-		return
-	}
-	if elem.PkgPath() == "" && isBuiltinScalarKind(elem.Kind()) {
-		return
-	}
-	for i := range rv.Len() {
-		if *budget <= 0 {
-			return
-		}
-		collectSecrets(rv.Index(i).Interface(), sink, "", depth, budget, unwrap)
-	}
+// RecordSecret harvests all candidate secret forms directly from raw up to a bounded node,
+// depth, byte, and line budget. It returns true when traversal hit a bound and callers
+// requiring strict scrubbing should fail closed.
+func RecordSecret(raw any, sink map[string]struct{}, unwrap MaskedUnwrapper) bool {
+	return newSecretWalker(sink, unwrap).walk(raw, "", 0, true)
 }
 
-func harvestStructSecrets(rv reflect.Value, sink map[string]struct{}, depth int, budget *int, unwrap MaskedUnwrapper) {
-	for sf, f := range rv.Fields() {
-		if *budget <= 0 {
-			return
-		}
-		if f.CanInterface() {
-			collectSecrets(f.Interface(), sink, sf.Name, depth, budget, unwrap)
-		}
-	}
+// HarvestSecrets collects secrets from masked values and sensitive map entries up to a bounded node budget.
+func HarvestSecrets(value any, sink map[string]struct{}, key string, unwrap MaskedUnwrapper) {
+	newSecretWalker(sink, unwrap).walk(value, key, 0, false)
 }

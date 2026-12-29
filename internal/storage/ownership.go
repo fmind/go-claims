@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -21,7 +20,7 @@ import (
 )
 
 // ErrSchemaVersionMismatch indicates an existing json/index.json uses an unsupported schema_version.
-var ErrSchemaVersionMismatch = errors.New("unsupported schema_version in claims/json/index.json; remove or migrate claims/ manually")
+var ErrSchemaVersionMismatch = errors.New("unsupported schema_version in json/index.json")
 
 type indexModEntry struct {
 	Counts   jsontext.Value `json:"counts"`
@@ -37,26 +36,6 @@ func targetRootAndBase(claimsRoot, jsonRoot *os.Root, name string) (*os.Root, st
 		return jsonRoot, path.Base(name)
 	}
 	return claimsRoot, name
-}
-
-func parseIndexFormats(formats []string) (bool, error) {
-	if formats == nil {
-		return false, fmt.Errorf("missing formats list in %s", IndexJSONRel)
-	}
-	if len(formats) == 0 {
-		return false, fmt.Errorf("empty formats list in %s", IndexJSONRel)
-	}
-	includeMD := false
-	for _, f := range formats {
-		switch f {
-		case string(model.FormatMarkdown):
-			includeMD = true
-		case string(model.FormatJSON):
-		default:
-			return false, fmt.Errorf("invalid format entry %q in %s", f, IndexJSONRel)
-		}
-	}
-	return includeMD, nil
 }
 
 func collectIndexOwnedModules(modules []indexModEntry, includeMD bool, seenFolded, owned map[string]struct{}) error {
@@ -101,9 +80,22 @@ func readOwnedFilesFromJSONRoot(jsonRoot *os.Root) (map[string]struct{}, error) 
 		return nil, fmt.Errorf("refusing to read oversized %s (> %d bytes)", IndexJSONRel, MaxIndexJSONBytes)
 	}
 
+	var versionProbe struct {
+		SchemaVersion *int `json:"schema_version"`
+	}
+	if err := json.Unmarshal(raw, &versionProbe); err != nil {
+		return nil, fmt.Errorf("corrupt or invalid %s: %w", IndexJSONRel, err)
+	}
+	if versionProbe.SchemaVersion == nil {
+		return nil, fmt.Errorf("missing schema_version in %s", IndexJSONRel)
+	}
+	if *versionProbe.SchemaVersion != model.SchemaVersion {
+		return nil, fmt.Errorf("%w: got %d, want %d (remove generated *.md files and json/, keep CONTEXT.md, then regenerate)", ErrSchemaVersionMismatch, *versionProbe.SchemaVersion, model.SchemaVersion)
+	}
+
 	var parsed struct {
 		Counts        jsontext.Value  `json:"counts"`
-		Formats       []string        `json:"formats"`
+		Markdown      *bool           `json:"markdown"`
 		Modules       []indexModEntry `json:"modules"`
 		OpenItems     jsontext.Value  `json:"open_items"`
 		SchemaVersion *int            `json:"schema_version"`
@@ -112,20 +104,14 @@ func readOwnedFilesFromJSONRoot(jsonRoot *os.Root) (map[string]struct{}, error) 
 	if err := json.Unmarshal(raw, &parsed, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("corrupt or invalid %s: %w", IndexJSONRel, err)
 	}
-	if parsed.SchemaVersion == nil {
-		return nil, fmt.Errorf("missing schema_version in %s", IndexJSONRel)
-	}
-	if *parsed.SchemaVersion != model.SchemaVersion {
-		return nil, fmt.Errorf("%w: got %d, want %d", ErrSchemaVersionMismatch, *parsed.SchemaVersion, model.SchemaVersion)
+	if parsed.Markdown == nil {
+		return nil, fmt.Errorf("missing markdown flag in %s", IndexJSONRel)
 	}
 	if parsed.Modules == nil {
 		return nil, fmt.Errorf("missing modules list in %s", IndexJSONRel)
 	}
 
-	includeMD, err := parseIndexFormats(parsed.Formats)
-	if err != nil {
-		return nil, err
-	}
+	includeMD := *parsed.Markdown
 	seenFolded := make(map[string]struct{})
 	owned := make(map[string]struct{})
 	if err := validateGeneratedFilename(IndexJSONRel, seenFolded); err != nil {
@@ -140,78 +126,6 @@ func readOwnedFilesFromJSONRoot(jsonRoot *os.Root) (map[string]struct{}, error) 
 	}
 	if err := collectIndexOwnedModules(parsed.Modules, includeMD, seenFolded, owned); err != nil {
 		return nil, err
-	}
-	return owned, nil
-}
-
-func hasGeneratedMarkdownMarker(root *os.Root, name string) (bool, error) {
-	info, err := root.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("lstat %q: %w", name, err)
-	}
-	if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return false, nil
-	}
-	f, err := root.Open(name)
-	if err != nil {
-		return false, fmt.Errorf("open %q: %w", name, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	postInfo, err := f.Stat()
-	if err != nil {
-		return false, fmt.Errorf("fstat %q: %w", name, err)
-	}
-	if !postInfo.Mode().IsRegular() || !os.SameFile(info, postInfo) {
-		return false, nil
-	}
-	lfMarker := []byte(model.GeneratedMarkdownMarker)
-	crlfMarker := []byte(strings.TrimSuffix(model.GeneratedMarkdownMarker, "\n") + "\r\n")
-	buf := make([]byte, len(crlfMarker))
-	n, err := io.ReadFull(f, buf)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			return n >= len(lfMarker) && bytes.Equal(buf[:len(lfMarker)], lfMarker), nil
-		}
-		return false, fmt.Errorf("read marker from %q: %w", name, err)
-	}
-	return bytes.Equal(buf, crlfMarker) || bytes.Equal(buf[:len(lfMarker)], lfMarker), nil
-}
-
-func readOwnedFilesFromMarkdownRoot(claimsRoot *os.Root) (map[string]struct{}, error) {
-	dir, err := claimsRoot.Open(".")
-	if err != nil {
-		return nil, fmt.Errorf("open claims directory for listing: %w", err)
-	}
-	defer func() { _ = dir.Close() }()
-
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
-		return nil, fmt.Errorf("list claims directory: %w", err)
-	}
-	seenFolded := make(map[string]struct{})
-	owned := make(map[string]struct{})
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".md") {
-			continue
-		}
-		if err := validateGeneratedFilename(name, seenFolded); err != nil {
-			continue
-		}
-		marked, err := hasGeneratedMarkdownMarker(claimsRoot, name)
-		if err != nil {
-			return nil, err
-		}
-		if marked {
-			owned[name] = struct{}{}
-		}
 	}
 	return owned, nil
 }
@@ -323,40 +237,25 @@ func pruneStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]st
 	return nil
 }
 
-func prepareDesiredFiles(files map[string]string) (encoded map[string][]byte, desired map[string]struct{}, needJSONDir bool, err error) {
+func prepareDesiredFiles(files map[string]string) (encoded map[string][]byte, desired map[string]struct{}, err error) {
 	seenFolded := make(map[string]struct{}, len(files))
 	encoded = make(map[string][]byte, len(files))
 	desired = make(map[string]struct{}, len(files))
 	for name, content := range files {
 		if err := validateGeneratedFilename(name, seenFolded); err != nil {
-			return nil, nil, false, err
+			return nil, nil, err
 		}
 		encoded[name] = []byte(content)
 		desired[name] = struct{}{}
-		if strings.HasPrefix(name, JSONSubdir+"/") {
-			needJSONDir = true
-		}
 	}
-	return encoded, desired, needJSONDir, nil
+	return encoded, desired, nil
 }
 
-func resolveOwnedFiles(claimsRoot, jsonRoot *os.Root, hasJSONDir bool) (map[string]struct{}, error) {
-	owned := map[string]struct{}{}
-	if hasJSONDir {
-		var err error
-		owned, err = readOwnedFilesFromJSONRoot(jsonRoot)
-		if err != nil {
-			return nil, err
-		}
+func resolveOwnedFiles(jsonRoot *os.Root, hasJSONDir bool) (map[string]struct{}, error) {
+	if !hasJSONDir {
+		return map[string]struct{}{}, nil
 	}
-	if len(owned) == 0 {
-		var err error
-		owned, err = readOwnedFilesFromMarkdownRoot(claimsRoot)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return owned, nil
+	return readOwnedFilesFromJSONRoot(jsonRoot)
 }
 
 func writeFilesOrdered(claimsRoot, jsonRoot *os.Root, encoded map[string][]byte) error {
@@ -393,7 +292,7 @@ func WriteClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) erro
 	}
 	defer func() { _ = repoRootHandle.Close() }()
 
-	encoded, desired, needJSONDir, err := prepareDesiredFiles(files)
+	encoded, desired, err := prepareDesiredFiles(files)
 	if err != nil {
 		return err
 	}
@@ -420,7 +319,7 @@ func WriteClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) erro
 		}
 	}()
 
-	owned, err := resolveOwnedFiles(claimsRoot, jsonRoot, hasJSONDir)
+	owned, err := resolveOwnedFiles(jsonRoot, hasJSONDir)
 	if err != nil {
 		return err
 	}
@@ -432,14 +331,7 @@ func WriteClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) erro
 	if err := pruneStaleFiles(claimsRoot, jsonRoot, owned, desired); err != nil {
 		return err
 	}
-	if !needJSONDir && jsonRoot != nil {
-		_ = jsonRoot.Close()
-		jsonRoot = nil
-		if info, statErr := claimsRoot.Lstat(JSONSubdir); statErr == nil && info.Mode()&fs.ModeSymlink == 0 && info.IsDir() {
-			_ = claimsRoot.Remove(JSONSubdir)
-		}
-	}
-	if needJSONDir && jsonRoot == nil {
+	if jsonRoot == nil {
 		jsonRoot, err = ensureJSONRoot(claimsRoot)
 		if err != nil {
 			return err
@@ -511,7 +403,7 @@ func CheckClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) ([]s
 	}
 	defer func() { _ = repoRootHandle.Close() }()
 
-	expected, desired, _, err := prepareDesiredFiles(files)
+	expected, desired, err := prepareDesiredFiles(files)
 	if err != nil {
 		return nil, "", err
 	}
@@ -542,7 +434,7 @@ func CheckClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) ([]s
 		defer func() { _ = jsonRoot.Close() }()
 	}
 
-	owned, err := resolveOwnedFiles(claimsRoot, jsonRoot, hasJSONDir)
+	owned, err := resolveOwnedFiles(jsonRoot, hasJSONDir)
 	if err != nil {
 		return nil, "", err
 	}

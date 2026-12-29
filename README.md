@@ -25,7 +25,7 @@ mindmap
     Outputs
       claims Markdown
       claims JSON
-      Draft 2020-12 schema
+      Draft 2020-12 schema v2
     Safety
       Secret scrubbing
       Path confinement
@@ -75,7 +75,6 @@ import (
 )
 
 var modAuth = claims.Module{
-	Slug:        "auth",
 	Title:       "Auth",
 	Description: "Access control rules for admins and editors.",
 }
@@ -118,7 +117,9 @@ go tool go-claims check ./...
 go tool go-claims preview -run TestAdminAssignsRole ./...
 ```
 
-Running `generate` writes `claims/<slug>.md`, `claims/README.md`, and JSON reports under `claims/json/` matching the embedded [Draft 2020-12 JSON Schema v1](schemas/v1.json).
+Running `generate` derives the module slug from `claim_<domain>_test.go` (set `Module.Slug` to override), writes `claims/<slug>.md`, `claims/README.md`, and JSON reports under `claims/json/` matching the embedded [Draft 2020-12 JSON Schema v2](report/schemas/v2.json). Group related claims inside a module with `sec := modAuth.Section("Roles", "Role management rules.")` and `sec.Test(...)`.
+
+For programmatic report generation or verification in Go, import `github.com/fmind/go-claims/report`.
 
 For real output, browse [claims/lifecycle.md](claims/lifecycle.md) and [claims/README.md](claims/README.md).
 
@@ -147,16 +148,16 @@ Put background decisions, assumptions, and non-goals in hand-written `claims/CON
 
 ### Commands
 
-| Command            | Purpose                                                                 |
-| :----------------- | :---------------------------------------------------------------------- |
-| `generate` (`gen`) | Run `go test -json -count=1`, validate full scope, and write `claims/`  |
-| `check`            | Verify committed `claims/` match test execution without writing to disk |
-| `preview`          | Print rendered Markdown to stdout without writing files (allows `-run`) |
-| `schema`           | Print the embedded [Draft 2020-12 JSON Schema v1](schemas/v1.json)      |
-| `version`          | Print the `go-claims` version from Go build info                        |
-| `help`             | Show usage, flags, and exit codes (supports `help <command>`)           |
+| Command            | Purpose                                                                          |
+| :----------------- | :------------------------------------------------------------------------------- |
+| `generate` (`gen`) | Run `go test -json -count=1`, validate full scope, and write `claims/`           |
+| `check`            | Verify committed `claims/` match test execution without writing to disk          |
+| `preview`          | Print rendered Markdown or JSON to stdout without writing files (`-run` allowed) |
+| `schema`           | Print the embedded [Draft 2020-12 JSON Schema v2](report/schemas/v2.json)        |
+| `version`          | Print the `go-claims` version from Go build info                                 |
+| `help`             | Show usage, flags, and exit codes (supports `help <command>`)                    |
 
-Common flags include `-dir`, `-formats`, `-draft`, `-race`, `-timeout`, `-json`, `-test-json`, `-stdin`, and `-run` (`preview` only).
+Common flags include `-dir`, `-no-markdown`, `-draft`, `-race`, `-timeout`, `-json`, `-test-json`, `-stdin`, plus `-format` (`markdown` or `json`) and `-run` on `preview`.
 
 Run `go tool go-claims help` or `go tool go-claims help <command>` for the full flag and exit-code reference.
 
@@ -186,7 +187,7 @@ go tool go-claims check ./... -- -tags=acceptance
 
 ### Rules
 
-- **Use `c.*` inside `claims.Test`**: Call methods on `*claims.C` instead of outer `t.*` so `claims.Todo` isolation and `<tmp>/` scrubbing work.
+- **Use `c.*` inside `Module.Test` and `Section.Test`**: Call methods on `*claims.C` instead of outer `t.*` so `claims.Todo` isolation and `<tmp>/` scrubbing work.
 - **Record case evidence on `sub`**: In parameterized claims, call `Step`, `Note`, and `Record` on each `c.Case` handle. Parent calls before or after `c.Case` fail the test, so use `c.Redact` for shared secrets.
 - **Separate claim files**: Put specs in `claim_<domain>_test.go` and avoid reserved slugs `context`, `index`, and `readme`.
 - **JSON-safe records**: Pass scalars, slices, and string-keyed maps, converting raw `[]byte` with `string(b)` or `claims.Mask(b)`.

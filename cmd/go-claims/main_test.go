@@ -161,11 +161,12 @@ import (
 	"github.com/fmind/go-claims"
 )
 
+var modSIGPIPE = claims.Module{Slug: "sigpipe", Title: "SIGPIPE"}
+
 func TestSIGPIPENotIgnored(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: claims.Module{Slug: "sigpipe", Title: "SIGPIPE"},
-		ID:     "SIG-1",
-		Title:  "Child test process does not inherit SIG_IGN for SIGPIPE",
+	modSIGPIPE.Test(t, claims.Spec{
+		ID:    "SIG-1",
+		Title: "Child test process does not inherit SIG_IGN for SIGPIPE",
 	}, func(c *claims.C) {
 		if signal.Ignored(syscall.SIGPIPE) {
 			c.Fatal("child test process inherited SIG_IGN for SIGPIPE")

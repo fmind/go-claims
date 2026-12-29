@@ -9,7 +9,6 @@ import (
 )
 
 var modPrivacy = claims.Module{
-	Slug:        "privacy",
 	Title:       "Privacy",
 	Description: "Eager secret redaction, path scrubbing, and hostile Unicode sanitization.",
 }

@@ -9,8 +9,7 @@ import (
 var mod = claims.Module{Slug: "plan", Title: "Plan", Description: "Planned work."}
 
 func TestPlanned(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "PLAN-1",
 		Title:  "Future behavior",
 		Status: claims.Todo,

@@ -24,7 +24,7 @@ dir = "{{config_root}}"
 GOTOOLCHAIN = "local"
 
 [tools]
-arbitre = { version = "3.1.0", os = ["linux", "macos"] }
+arbitre = { version = "3.2.0", os = ["linux", "macos"] }
 betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
 dprint = { version = "0.67.2", os = ["linux", "macos"] }
 go = "1.27.5"
@@ -59,6 +59,9 @@ run = [
   "golangci-lint run ./...",
   "go mod tidy -diff",
   "go mod verify",
+  "go -C tools/covcheck mod tidy -diff",
+  "sh -c 'cd tools/covcheck && golangci-lint fmt --config ../../.golangci.yml --diff ./...'",
+  "sh -c 'cd tools/covcheck && golangci-lint run --config ../../.golangci.yml ./...'",
   "mise lock --check",
   "mise tasks validate",
   "lefthook validate",
@@ -67,6 +70,7 @@ run = [
   "arbitre",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
+  "vale --no-global --config .vale.ini test --coverage .vale/styles/Fmind",
   "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md skills .agents",
 ]
 
@@ -81,12 +85,16 @@ run = "rm -rf bin dist tmp coverage.out"
 
 [tasks.coverage]
 description = "Run unit and black-box GOCOVERDIR tests and enforce coverage floors"
-run = "go run ./internal/covcheck"
+run = [
+  "go -C tools/covcheck test -race -count=1 ./...",
+  "go -C tools/covcheck run . -dir ../..",
+]
 
 [tasks.format]
 description = "Format Go sources, docs, and config files"
 run = [
   "golangci-lint fmt",
+  "sh -c 'cd tools/covcheck && golangci-lint fmt --config ../../.golangci.yml ./...'",
   "dprint fmt --allow-no-files",
 ]
 
@@ -122,7 +130,10 @@ run = [
 
 [tasks.vuln]
 description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
-run = "go tool -modfile=tools/govulncheck.mod govulncheck ./..."
+run = [
+  "go tool -modfile=tools/govulncheck.mod govulncheck ./...",
+  "go tool -modfile=tools/govulncheck.mod govulncheck -C tools/covcheck ./...",
+]
 
 [tasks.watch]
 description = "Re-run the test suite on file changes"

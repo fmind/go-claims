@@ -28,7 +28,7 @@ const (
 
 var (
 	ValidIDRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
-	ValidSlugRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+	ValidSlugRe = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 	reservedSlugs = map[string]struct{}{
 		"context": {},
@@ -286,6 +286,20 @@ func FormatValueDisplay(val any) string {
 func IsReservedSlug(slug string) bool {
 	_, reserved := reservedSlugs[slug]
 	return reserved
+}
+
+// IsClaimTestFilename reports whether sourcePath has a claim_<domain>_test.go basename.
+func IsClaimTestFilename(sourcePath string) bool {
+	base := filepath.Base(filepath.FromSlash(sourcePath))
+	rest, ok := strings.CutPrefix(base, "claim_")
+	if !ok {
+		return false
+	}
+	domain, ok := strings.CutSuffix(rest, "_test.go")
+	if !ok {
+		return false
+	}
+	return strings.Trim(domain, "_") != ""
 }
 
 func stripTestAffixes(name string) string {

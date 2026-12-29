@@ -10,10 +10,10 @@ import (
 	"testing"
 
 	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/report"
 )
 
 var modReporting = claims.Module{
-	Slug:        "reporting",
 	Title:       "Reporting",
 	Description: "Deterministic Markdown and JSON claim generation across packages, formats, and shuffled runs.",
 }
@@ -56,7 +56,7 @@ func TestRptPairedMarkdownAndJSON(t *testing.T) {
 			if string(afterCheck) != "# Drift\n" {
 				c.Fatal("check mutated claims/alpha.md on disk")
 			}
-			c.Record("schema_version", claims.SchemaVersion)
+			c.Record("schema_version", report.SchemaVersion)
 		})
 	})
 }
@@ -93,11 +93,11 @@ func TestRptPreviewAndFormats(t *testing.T) {
 
 	modReporting.Test(t, claims.Spec{
 		ID:          "RPT-PREVIEW",
-		Title:       "`preview -run` renders filtered Markdown without disk writes and `-formats markdown` omits JSON",
-		Description: "Previewing a subset of tests prints rendered Markdown to stdout without touching `claims/`, and Markdown-only mode skips `claims/json/`.",
+		Title:       "`preview -run` renders Markdown or JSON without disk writes and `-no-markdown` emits JSON only",
+		Description: "Previewing a subset of tests prints rendered Markdown or JSON to stdout without touching `claims/`, and `-no-markdown` writes only `claims/json/` while keeping `json/index.json` ownership intact.",
 		Tags:        []string{"cli", "reporting"},
 	}, func(c *claims.C) {
-		c.Step("Verify filtered preview writes zero files and markdown-only omits `json/`", func() {
+		c.Step("Verify filtered Markdown and JSON preview write zero files and `-no-markdown` emits JSON only", func() {
 			repo := writeFixtureModule(c, "reporting_preview", nil)
 			out, stderr, code := runCLICmd(c, repo, "preview", "-run", "TestFirst", "./...")
 			if code != 0 {
@@ -106,20 +106,27 @@ func TestRptPreviewAndFormats(t *testing.T) {
 			if !strings.Contains(out, "FMT-1") || strings.Contains(out, "FMT-2") {
 				c.Fatalf("preview filter mismatch:\n%s", out)
 			}
+			jsonOut, stderr, code := runCLICmd(c, repo, "preview", "-format", "json", "-run", "TestFirst", "./...")
+			if code != 0 {
+				c.Fatalf("preview -format json failed: %s", stderr)
+			}
+			if !strings.Contains(jsonOut, "--- preview: json/fmt.json ---") || !strings.Contains(jsonOut, `"schema_version": 2`) || !strings.Contains(jsonOut, `"id": "FMT-1"`) || strings.Contains(jsonOut, `"id": "FMT-2"`) {
+				c.Fatalf("preview -format json mismatch:\n%s", jsonOut)
+			}
 			if _, err := os.Stat(filepath.Join(repo, "claims")); !os.IsNotExist(err) {
 				c.Fatal("preview must not create claims/")
 			}
 
-			_, stderr, code = runCLICmd(c, repo, "generate", "-formats", "markdown", "./...")
+			_, stderr, code = runCLICmd(c, repo, "generate", "-no-markdown", "./...")
 			if code != 0 {
-				c.Fatalf("markdown-only generate failed: %s", stderr)
+				c.Fatalf("json-only generate failed: %s", stderr)
 			}
 			tree := readDirTree(c, filepath.Join(repo, "claims"))
-			wantMD := []string{"README.md", "fmt.md"}
-			if got := slices.Sorted(maps.Keys(tree)); !slices.Equal(wantMD, got) {
-				c.Fatalf("markdown-only files mismatch: got %v, want %v", got, wantMD)
+			wantJSON := []string{"json/fmt.json", "json/index.json"}
+			if got := slices.Sorted(maps.Keys(tree)); !slices.Equal(wantJSON, got) {
+				c.Fatalf("json-only files mismatch: got %v, want %v", got, wantJSON)
 			}
-			// Modify claim test on day-2 and verify markdown-only check diffs and generate succeeds.
+			// Modify claim test on day-2 and verify -no-markdown check diffs and generate succeeds.
 			fmtTestPath := filepath.Join(repo, "claim_fmt_test.go")
 			origFmtTest, err := os.ReadFile(fmtTestPath)
 			if err != nil {
@@ -129,21 +136,21 @@ func TestRptPreviewAndFormats(t *testing.T) {
 			if err := os.WriteFile(fmtTestPath, []byte(updatedFmtTest), 0o644); err != nil {
 				c.Fatal(err)
 			}
-			_, driftOut, code := runCLICmd(c, repo, "check", "-formats", "markdown", "./...")
+			_, driftOut, code := runCLICmd(c, repo, "check", "-no-markdown", "./...")
 			if code == 0 {
-				c.Fatal("expected markdown-only check to fail on drift")
+				c.Fatal("expected json-only check to fail on drift")
 			}
 			if !strings.Contains(driftOut, "FMT-1-UPDATED") {
-				c.Fatalf("expected unified diff in markdown-only check stderr:\n%s", driftOut)
+				c.Fatalf("expected unified diff in json-only check stderr:\n%s", driftOut)
 			}
-			if _, stderr, code = runCLICmd(c, repo, "generate", "-formats", "markdown", "./..."); code != 0 {
-				c.Fatalf("markdown-only day-2 generate failed: %s", stderr)
+			if _, stderr, code = runCLICmd(c, repo, "generate", "-no-markdown", "./..."); code != 0 {
+				c.Fatalf("json-only day-2 generate failed: %s", stderr)
 			}
-			if _, stderr, code = runCLICmd(c, repo, "check", "-formats", "markdown", "./..."); code != 0 {
-				c.Fatalf("markdown-only day-2 check failed: %s", stderr)
+			if _, stderr, code = runCLICmd(c, repo, "check", "-no-markdown", "./..."); code != 0 {
+				c.Fatalf("json-only day-2 check failed: %s", stderr)
 			}
 			c.Record("preview_writes", 0)
-			c.Record("formats", []string{"markdown"})
+			c.Record("preview_formats", []string{"markdown", "json"})
 		})
 	})
 }
@@ -188,8 +195,8 @@ func TestRptPrunePreservesContextAndUnowned(t *testing.T) {
 func TestRptDeterminismAcrossShuffle(t *testing.T) {
 	t.Parallel()
 
-	modReporting.Test(t, claims.Spec{
-		Section:     claims.Section{Title: "Determinism & Parallel Runs", Description: "Verify byte-identical output across execution orders."},
+	secDeterminism := modReporting.Section("Determinism & Parallel Runs", "Verify byte-identical output across execution orders.")
+	secDeterminism.Test(t, claims.Spec{
 		ID:          "RPT-DETERM",
 		Title:       "Generated Markdown and JSON files are byte-identical across `-shuffle` seeds",
 		Description: "Reports sort modules, claims, tags, and keys deterministically and omit timestamps so different `-shuffle` seeds produce identical bytes.",

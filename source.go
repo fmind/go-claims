@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+
+	"github.com/fmind/go-claims/internal/sanitize"
 )
 
 func resolveCallerFrame(callerSkip int) (file string, line int, ok bool) {
@@ -25,7 +27,7 @@ func resolveCallerFrame(callerSkip int) (file string, line int, ok bool) {
 		if !hasFirst && frame.File != "" {
 			firstFile, firstLine, hasFirst = frame.File, frame.Line, true
 		}
-		if isClaimTestFilename(filepath.ToSlash(frame.File)) {
+		if sanitize.IsClaimTestFilename(filepath.ToSlash(frame.File)) {
 			return frame.File, frame.Line, true
 		}
 		if !more {
@@ -91,27 +93,6 @@ func findRepoRoot(startDir string) string {
 		}
 		cur = parent
 	}
-}
-
-func findAncestorGoMod(absRoot string) string {
-	if exists(filepath.Join(absRoot, "go.mod")) || exists(filepath.Join(absRoot, ".git")) {
-		return ""
-	}
-	cur := filepath.Dir(absRoot)
-	for cur != absRoot {
-		if exists(filepath.Join(cur, "go.mod")) {
-			return cur
-		}
-		if exists(filepath.Join(cur, ".git")) {
-			return ""
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return ""
-		}
-		cur = parent
-	}
-	return ""
 }
 
 func exists(p string) bool {

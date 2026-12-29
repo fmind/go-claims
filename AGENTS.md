@@ -8,20 +8,20 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 
 ### Architecture
 
-- **Keep the core small**: Public API lives in the root package, cohesive internals live under `internal/`, and `cmd/go-claims/` stays thin.
+- **Keep the core small**: Root `github.com/fmind/go-claims` stays a pure `os/exec`-free authoring SDK, `report/` exposes programmatic reporting, cohesive internals live under `internal/`, and `cmd/go-claims/` stays thin.
 - **Zero external dependencies**: Library, CLI, and tests use only the Go standard library (`CGO_ENABLED=0`) with no `go.sum`.
-- **Keep outputs deterministic and compatible**: Omit transient metadata so reports stay byte-identical across runs, matching the embedded Draft 2020-12 JSON Schema v1.
+- **Keep outputs deterministic and compatible**: Omit transient metadata so reports stay byte-identical across runs, matching the embedded Draft 2020-12 JSON Schema v2.
 
 ### Privacy, safety, and lifecycle
 
 - **Scrub eagerly and render safely**: Redact secrets, host paths, and unsafe Unicode before emission. Escape Markdown while keeping JSON plain.
-- **Fail closed**: Reject symlinks, escaping paths, unowned overwrites, tampered indexes, and partial or errored runs. Prune only index-tracked files (or marker-owned files in Markdown-only mode).
+- **Fail closed**: Reject symlinks, escaping paths, unowned overwrites, tampered indexes, and partial or errored runs. Prune only files tracked in `claims/json/index.json`.
 - **Enforce strict `todo` semantics**: Planned specs stay green while failing and fail loudly once they pass.
 
 ### Testing
 
 - **Test offline at public boundaries**: Write `package <pkg>_test` tests against real temp modules with literal expectations and scanner-safe synthetic secrets.
-- **Separate specs from unit tests**: Put `claims.Test` suites in `claim_<domain>_test.go` and fast unit tests in `<domain>_test.go`.
+- **Separate specs from unit tests**: Put `Module.Test` and `Section.Test` suites in `claim_<domain>_test.go` and fast unit tests in `<domain>_test.go`.
 
 ## Commands
 
@@ -37,14 +37,14 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 
 ## Gotchas
 
-- **Use `c.*`, not outer `t.*`, inside `claims.Test`**: Calling `t.Fatal` bypasses `todo` isolation and calling `t.TempDir()` skips deterministic `<tmp>/` scrubbing.
+- **Use `c.*`, not outer `t.*`, inside claim tests**: Calling `t.Fatal` bypasses `todo` isolation and calling `t.TempDir()` skips deterministic `<tmp>/` scrubbing.
 - **Skip `TestMain` for aggregation**: Cross-package reporting runs in `cmd/go-claims`, so test packages need no `TestMain` boilerplate.
 
 ## Layout
 
-- **Root package & `cmd/go-claims/`**: Public library API and thin CLI frontend.
-- **`internal/`**: Cohesive internals for schema modeling, sanitization, rendering, confined storage, test running, coverage gating (`covcheck`), and CLI wiring.
-- **`schemas/`**: Embedded Draft 2020-12 JSON Schema v1.
+- **Root package, `report/`, & `cmd/go-claims/`**: Pure authoring SDK, programmatic reporting API with embedded Schema v2 (`report/schemas/v2.json`), and thin CLI frontend.
+- **`internal/`**: Cohesive internals for schema modeling, sanitization, rendering, confined storage, test running, and CLI wiring.
+- **`tools/covcheck/`**: Separate Go module enforcing merged unit and `GOCOVERDIR` coverage floors.
 - **`skills/go-claims/SKILL.md` & `.agents/skills/`**: Bundled user skill and repo release procedure.
 - **`claim_*_test.go` & `claims/`**: Dogfood black-box specs and committed living specifications (`claims/CONTEXT.md` is hand-written).
 - **`testdata/`**: Fixture modules exercised offline by the acceptance suite.

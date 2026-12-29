@@ -117,10 +117,10 @@ func TestCLISchemaVersionAndHelp(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid formats rejected with exit code 2", func(t *testing.T) {
+	t.Run("invalid preview format rejected with exit code 2", func(t *testing.T) {
 		t.Parallel()
 		var out, errBuf bytes.Buffer
-		code := cli.Run(t.Context(), []string{"generate", "-formats", "yaml", "./..."}, nil, &out, &errBuf)
+		code := cli.Run(t.Context(), []string{"preview", "-format", "yaml", "./..."}, nil, &out, &errBuf)
 		if code != 2 {
 			t.Errorf("code = %d, want 2 (stderr: %s)", code, errBuf.String())
 		}
@@ -185,9 +185,10 @@ func TestCLISchemaVersionAndHelp(t *testing.T) {
 	for _, args := range [][]string{
 		{"version", "--bogus"},
 		{"schema", "--bogus"},
-		{"preview", "-formats", "json"},
+		{"preview", "-no-markdown"},
 		{"preview", "-draft"},
 		{"preview", "-test-json"},
+		{"generate", "-formats", "json"},
 	} {
 		t.Run("rejects bad args "+strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
@@ -223,7 +224,14 @@ func TestCLIStdinGenerateCheckPreviewAndFormats(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	code = cli.Run(t.Context(), []string{"generate", "-root", repo, "-stdin", "-formats", "json,markdown"}, strings.NewReader(stream), &out, &errBuf)
+	code = cli.Run(t.Context(), []string{"preview", "-format", "json", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "--- preview: json/cli.json ---") || !strings.Contains(out.String(), `"schema_version": 2`) {
+		t.Fatalf("preview -format json -stdin code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"generate", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("generate -stdin code=%d err=%q", code, errBuf.String())
 	}
@@ -233,6 +241,25 @@ func TestCLIStdinGenerateCheckPreviewAndFormats(t *testing.T) {
 	code = cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
 	if code != 0 || !strings.Contains(out.String(), "verified 1 module") {
 		t.Fatalf("check -stdin code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"generate", "-no-markdown", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("generate -no-markdown -stdin code=%d err=%q", code, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, "claims", "README.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected README.md pruned in -no-markdown mode, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "claims", "json", "index.json")); err != nil {
+		t.Fatalf("expected json/index.json in -no-markdown mode: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-no-markdown", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("check -no-markdown -stdin code=%d err=%q", code, errBuf.String())
 	}
 
 	// Failing stream reports failing test name in stderr.
@@ -251,13 +278,12 @@ func TestCLIStdinGenerateCheckPreviewAndFormats(t *testing.T) {
 	}
 }
 
-func TestCLIRejectsEmptyFormats(t *testing.T) {
+func TestCLIRejectsInvalidPreviewFormat(t *testing.T) {
 	t.Parallel()
 
 	for _, args := range [][]string{
-		{"generate", "-formats", ""},
-		{"generate", "-formats", ",,,"},
-		{"check", "-formats", " , "},
+		{"preview", "-format", "xml"},
+		{"preview", "-format", "yaml"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
@@ -267,8 +293,8 @@ func TestCLIRejectsEmptyFormats(t *testing.T) {
 			if code != 2 {
 				t.Errorf("cli.Run(%v) code = %d, want 2 (stderr: %q)", args, code, errBuf.String())
 			}
-			if !strings.Contains(errBuf.String(), "-formats") {
-				t.Errorf("cli.Run(%v) stderr = %q, want mention of -formats", args, errBuf.String())
+			if !strings.Contains(errBuf.String(), "invalid preview format") {
+				t.Errorf("cli.Run(%v) stderr = %q, want mention of invalid preview format", args, errBuf.String())
 			}
 		})
 	}
@@ -407,7 +433,7 @@ func TestCLIJSONMode(t *testing.T) {
 		for _, args := range [][]string{
 			{"check", "-json", "-test-json"},
 			{"check", "-json", "-bogus"},
-			{"generate", "-json", "-formats", "xml"},
+			{"generate", "-json", "-dir", "../escape"},
 			{"version", "-json", "extra"},
 		} {
 			t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -468,7 +494,7 @@ func TestCLIInvalidDirAndPrescanValueFlag(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	// Value flag followed by "-json" must not activate JSON error mode.
-	if code := cli.Run(t.Context(), []string{"generate", "-dir", "-json", "-formats", "xml"}, nil, &out, &errBuf); code != 2 || strings.Contains(errBuf.String(), `"error_code"`) {
+	if code := cli.Run(t.Context(), []string{"generate", "-dir", "-json", "-bogus"}, nil, &out, &errBuf); code != 2 || strings.Contains(errBuf.String(), `"error_code"`) {
 		t.Fatalf("generate -dir -json should stay plain usage text: code=%d err=%q", code, errBuf.String())
 	}
 	out.Reset()
@@ -593,6 +619,23 @@ func TestCLIDriftAndDraftHints(t *testing.T) {
 	errBuf.Reset()
 	if code := cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "; regenerate with go-claims generate") {
 		t.Fatalf("check drift plain got code=%d err=%q, want regenerate hint", code, errBuf.String())
+	}
+
+	// Schema v1 index emits schema_version_mismatch with a CONTEXT.md-preserving custom-dir hint.
+	v1Dir := filepath.Join(repo, "custom-claims", "json")
+	if err := os.MkdirAll(v1Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v1Dir, "index.json"), []byte(`{"schema_version":1,"formats":["json","markdown"],"modules":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"check", "-json", "-dir", "custom-claims", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf); code != 1 ||
+		!strings.Contains(errBuf.String(), `"error_code":"schema_version_mismatch"`) ||
+		!strings.Contains(errBuf.String(), "custom-claims/json/") ||
+		!strings.Contains(errBuf.String(), "keep custom-claims/CONTEXT.md") {
+		t.Fatalf("check v1 json got code=%d err=%q, want schema_version_mismatch with safe custom-dir hint", code, errBuf.String())
 	}
 }
 

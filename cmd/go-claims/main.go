@@ -9,8 +9,8 @@
 //
 //	generate (gen)  Run go test and write deterministic claims/ reports
 //	check           Verify committed claims/ reports match test execution
-//	preview         Print rendered Markdown to stdout without writing disk
-//	schema          Print the embedded Draft 2020-12 JSON Schema v1
+//	preview         Print rendered Markdown or JSON to stdout without writing disk
+//	schema          Print the embedded Draft 2020-12 JSON Schema v2
 //	version         Print the go-claims version
 //	help            Show this help message
 //
@@ -23,10 +23,11 @@
 //	-timeout dur    abort after duration (e.g. 5m)
 //	-stdin          read go test -json stream from stdin instead of invoking go test
 //
-// generate and check add -formats (default "json,markdown"), -draft (allow
-// zero claims or all-todo suites), -json (emit machine-readable JSON summary
-// and stderr error envelopes), and -test-json (stream raw go test -json events
-// to stdout). version adds -json. preview adds -run.
+// generate and check add -no-markdown (omit Markdown reports; JSON is always
+// written), -draft (allow zero claims or all-todo suites), -json (emit
+// machine-readable JSON summary and stderr error envelopes), and -test-json
+// (stream raw go test -json events to stdout). version adds -json. preview
+// adds -run and -format (markdown or json).
 //
 // Exit codes:
 //

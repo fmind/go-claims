@@ -9,5 +9,5 @@ import (
 var mod = claims.Module{Slug: "b", Title: "B", Description: "B."}
 
 func TestB(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "B-1", Title: "B works"}, func(c *claims.C) {})
+	mod.Test(t, claims.Spec{ID: "B-1", Title: "B works"}, func(c *claims.C) {})
 }

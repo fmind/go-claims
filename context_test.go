@@ -38,7 +38,7 @@ import (
 var mod = claims.Module{Slug: "tmp", Title: "Tmp", Description: "TempDir scrubbing."}
 
 func TestTemp(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TMP-1", Title: "Temp paths stay deterministic"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TMP-1", Title: "Temp paths stay deterministic"}, func(c *claims.C) {
 		dir := c.TempDir()
 		c.Record("out", filepath.Join(dir, "out.txt"))
 	})
@@ -75,7 +75,7 @@ type opaque struct{ X int }
 var mod = claims.Module{Slug: "bp", Title: "BadParam", Description: "Bad param."}
 
 func TestBadParam(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "BP-1", Title: "Reject opaque param"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "BP-1", Title: "Reject opaque param"}, func(c *claims.C) {
 		c.Case(claims.Case{Name: "bad", Params: claims.Params{"obj": opaque{X: 1}}}, func(sub *claims.C) {})
 	})
 }
@@ -101,7 +101,7 @@ import (
 var mod = claims.Module{Slug: "ms", Title: "MultiStep", Description: "Multi step errors."}
 
 func TestMultiStepErr(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "MS-1", Title: "Two failing steps"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "MS-1", Title: "Two failing steps"}, func(c *claims.C) {
 		c.Step("step one", func() { c.Error("err 1") })
 		c.Step("step two", func() { c.Error("err 2") })
 	})
@@ -133,7 +133,7 @@ import (
 var mod = claims.Module{Slug: "tc", Title: "TC", Description: "TC."}
 
 func TestTodoCase(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TC-1", Title: "Todo case misuse", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TC-1", Title: "Todo case misuse", Status: claims.Todo}, func(c *claims.C) {
 		c.Case(claims.Case{Name: "nested"}, func(sub *claims.C) {})
 	})
 }
@@ -164,7 +164,7 @@ var mod = claims.Module{Slug: "cl", Title: "CL", Description: "CL."}
 
 func TestTodoClean(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "clean.log")
-	claims.Test(t, claims.Spec{Module: mod, ID: "CL-1", Title: "Cleanup drain", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "CL-1", Title: "Cleanup drain", Status: claims.Todo}, func(c *claims.C) {
 		appendLog := func(s string) {
 			f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 			if err != nil {
@@ -214,8 +214,7 @@ var mod = claims.Module{Slug: "tbscrub", Title: "TBScrub", Description: "TB outp
 
 func TestTBScrub(t *testing.T) {
 	sec := "` + sec + `"
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "TBS-1",
 		Title:  "TB outputs and case names scrub harvested secrets",
 	}, func(c *claims.C) {
@@ -262,8 +261,7 @@ import (
 var mod = claims.Module{Slug: "caseval", Title: "CaseVal", Description: "Case validation."}
 
 func TestInvalidStatusOnFirstCase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CV-STATUS",
 		Title:  "Invalid status emits event with reason",
 	}, func(c *claims.C) {
@@ -273,8 +271,7 @@ func TestInvalidStatusOnFirstCase(t *testing.T) {
 
 func TestUnsupportedParamOnFirstCase(t *testing.T) {
 	type opaque struct{ X int }
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CV-PARAM",
 		Title:  "Unsupported param emits event with reason",
 	}, func(c *claims.C) {
@@ -283,8 +280,7 @@ func TestUnsupportedParamOnFirstCase(t *testing.T) {
 }
 
 func TestNestedCaseEmitsMisuseReason(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CV-NESTED",
 		Title:  "Nested case emits misuse reason",
 	}, func(c *claims.C) {
@@ -295,8 +291,7 @@ func TestNestedCaseEmitsMisuseReason(t *testing.T) {
 }
 
 func TestInvalidStatusOnSecondCase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CV-SECOND-STATUS",
 		Title:  "Invalid status on second case emits broken event",
 	}, func(c *claims.C) {
@@ -309,8 +304,7 @@ func TestInvalidStatusOnSecondCase(t *testing.T) {
 
 func TestUnsupportedParamOnSecondCase(t *testing.T) {
 	type opaque struct{ X int }
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CV-SECOND-PARAM",
 		Title:  "Unsupported param on second case emits broken event",
 	}, func(c *claims.C) {
@@ -322,8 +316,7 @@ func TestUnsupportedParamOnSecondCase(t *testing.T) {
 }
 
 func TestParentFatalAfterFirstCase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CV-PARENT-FATAL",
 		Title:  "Parent fatal after first case emits broken event",
 	}, func(c *claims.C) {
@@ -384,8 +377,7 @@ func TestTodoConcurrentReadOnExit(t *testing.T) {
 	done := make(chan struct{})
 	started := make(chan struct{})
 	var markStarted sync.Once
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "TR-1",
 		Title:  "Todo mode flag is race-free on early exit",
 		Status: claims.Todo,
@@ -435,8 +427,7 @@ var mod = claims.Module{Slug: "parcase", Title: "ParCase", Description: "Paralle
 
 func TestParallelCases(t *testing.T) {
 	t.Parallel()
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "PARC-1",
 		Title:  "Parallel sub-cases record isolated facts",
 	}, func(c *claims.C) {
@@ -485,8 +476,7 @@ import (
 var mod = claims.Module{Slug: "dsn", Title: "DSN", Description: "DSN scrubbing."}
 
 func TestDSNNoteAndRecord(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "DSN-1",
 		Title:  "Unmasked DSN credentials scrubbed everywhere",
 	}, func(c *claims.C) {
@@ -497,8 +487,7 @@ func TestDSNNoteAndRecord(t *testing.T) {
 }
 
 func TestEmptyParamKeyHarvestsSecret(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "DSN-2",
 		Title:  "Empty param key harvests masked secret",
 	}, func(c *claims.C) {
@@ -554,8 +543,7 @@ import (
 var mod = claims.Module{Slug: "err", Title: "Err", Description: "Param error redaction."}
 
 func TestCaseUnsupportedParam(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "ERR-1",
 		Title:  "Unsupported param still redacts secrets",
 	}, func(c *claims.C) {
@@ -596,8 +584,7 @@ import (
 var mod = claims.Module{Slug: "err", Title: "Err", Description: "Status error redaction."}
 
 func TestCaseInvalidStatus(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "ERR-2",
 		Title:  "Invalid status still redacts secrets",
 	}, func(c *claims.C) {
@@ -642,7 +629,7 @@ import (
 var mod = claims.Module{Slug: "skip", Title: "Skip", Description: "Dynamic skip."}
 
 func TestSkipWithStep(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "SK-1", Title: "Skip inside step"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "SK-1", Title: "Skip inside step"}, func(c *claims.C) {
 		sec := "` + sec + `"
 		c.Record("tok", claims.Mask(sec))
 		c.Step("skip step", func() {
@@ -652,7 +639,7 @@ func TestSkipWithStep(t *testing.T) {
 }
 
 func TestSkipf(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "SK-2", Title: "Skipf scrubs secret"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "SK-2", Title: "Skipf scrubs secret"}, func(c *claims.C) {
 		sec := "` + sec + `"
 		c.Record("tok", claims.Mask(sec))
 		c.Skipf("env %s missing", sec)
@@ -660,7 +647,7 @@ func TestSkipf(t *testing.T) {
 }
 
 func TestSkipNow(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "SK-3", Title: "SkipNow sets default reason"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "SK-3", Title: "SkipNow sets default reason"}, func(c *claims.C) {
 		c.SkipNow()
 	})
 }
@@ -748,19 +735,19 @@ import (
 var mod = claims.Module{Slug: "todoskip", Title: "TodoSkip", Description: "Todo skip misuse."}
 
 func TestTodoSkip(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TS-1", Title: "Todo Skip", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TS-1", Title: "Todo Skip", Status: claims.Todo}, func(c *claims.C) {
 		c.Skip("nope")
 	})
 }
 
 func TestTodoSkipf(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TS-2", Title: "Todo Skipf", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TS-2", Title: "Todo Skipf", Status: claims.Todo}, func(c *claims.C) {
 		c.Skipf("nope %d", 1)
 	})
 }
 
 func TestTodoSkipNow(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TS-3", Title: "Todo SkipNow", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TS-3", Title: "Todo SkipNow", Status: claims.Todo}, func(c *claims.C) {
 		c.SkipNow()
 	})
 }
@@ -802,20 +789,20 @@ import (
 var mod = claims.Module{Slug: "fail", Title: "Fail", Description: "Normal fail methods."}
 
 func TestNormalFail(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "NF-1", Title: "Fail marks broken"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "NF-1", Title: "Fail marks broken"}, func(c *claims.C) {
 		c.Fail()
 	})
 }
 
 func TestNormalFailNow(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "NF-2", Title: "FailNow aborts body"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "NF-2", Title: "FailNow aborts body"}, func(c *claims.C) {
 		c.FailNow()
 		c.Record("after", true)
 	})
 }
 
 func TestNormalErrorf(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "NF-3", Title: "Errorf scrubs secret"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "NF-3", Title: "Errorf scrubs secret"}, func(c *claims.C) {
 		sec := "` + sec + `"
 		c.Record("tok", claims.Mask(sec))
 		c.Errorf("bad %s", sec)
@@ -865,7 +852,7 @@ import (
 var mod = claims.Module{Slug: "todofail", Title: "TodoFail", Description: "Todo fail methods."}
 
 func TestTodoFail(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TD-FAIL", Title: "Todo Fail", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TD-FAIL", Title: "Todo Fail", Status: claims.Todo}, func(c *claims.C) {
 		c.Fail()
 		if !c.Failed() {
 			panic("expected Failed() == true")
@@ -875,14 +862,14 @@ func TestTodoFail(t *testing.T) {
 }
 
 func TestTodoFailNow(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TD-FAILNOW", Title: "Todo FailNow", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TD-FAILNOW", Title: "Todo FailNow", Status: claims.Todo}, func(c *claims.C) {
 		c.FailNow()
 		c.Record("after_failnow", true)
 	})
 }
 
 func TestTodoErrorf(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TD-ERRORF", Title: "Todo Errorf", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TD-ERRORF", Title: "Todo Errorf", Status: claims.Todo}, func(c *claims.C) {
 		sec := "` + sec + `"
 		c.Record("tok", claims.Mask(sec))
 		c.Errorf("err %s", sec)
@@ -891,7 +878,7 @@ func TestTodoErrorf(t *testing.T) {
 
 func TestTodoPanic(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "clean.log")
-	claims.Test(t, claims.Spec{Module: mod, ID: "TD-PANIC", Title: "Todo Panic", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TD-PANIC", Title: "Todo Panic", Status: claims.Todo}, func(c *claims.C) {
 		appendLog := func(s string) {
 			f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 			if err != nil {
@@ -993,7 +980,7 @@ import (
 var mod = claims.Module{Slug: "steppanic", Title: "StepPanic", Description: "Step panic re-panic."}
 
 func TestStepPanic(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "SP-1", Title: "Step panic marks failed"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "SP-1", Title: "Step panic marks failed"}, func(c *claims.C) {
 		var recovered any
 		func() {
 			defer func() { recovered = recover() }()
@@ -1037,8 +1024,7 @@ var mod = claims.Module{Slug: "tb127", Title: "TB127", Description: "Go 1.27 Out
 
 func TestOutputAndArtifactDir(t *testing.T) {
 	sec := "` + sec + `"
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "TB127-1",
 		Title:  "Output scrubs secrets and ArtifactDir scrubs local path",
 	}, func(c *claims.C) {
@@ -1056,8 +1042,7 @@ func TestOutputAndArtifactDir(t *testing.T) {
 
 func TestTodoOutputScrubsSecret(t *testing.T) {
 	sec := "` + sec + `"
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "TB127-2",
 		Title:  "Todo Output scrubs secrets without leaking",
 		Status: claims.Todo,
@@ -1116,8 +1101,7 @@ var mod = claims.Module{Slug: "chunk", Title: "Chunk", Description: "Chunked Out
 
 func TestChunkedOutput(t *testing.T) {
 	sec := "` + sec + `"
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CHK-1",
 		Title:  "Split writes across secret, DSN, and temp path never leak",
 	}, func(c *claims.C) {
@@ -1175,8 +1159,7 @@ var mod = claims.Module{Slug: "longline", Title: "LongLine", Description: "Over-
 func TestLongLineOutput(t *testing.T) {
 	sec := "` + longSec + `"
 	splitSec := "` + splitSec + `"
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "LL-1",
 		Title:  "Long newline-free Output writes never leak across flush cuts",
 	}, func(c *claims.C) {
@@ -1224,8 +1207,7 @@ import (
 var mod = claims.Module{Slug: "ppanic", Title: "PPanic", Description: "Parent panic handling."}
 
 func TestSinglePanicReason(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "PP-SINGLE",
 		Title:  "Single-case panic preserves panic reason",
 	}, func(c *claims.C) {
@@ -1234,8 +1216,7 @@ func TestSinglePanicReason(t *testing.T) {
 }
 
 func TestPanicAfterPassingCase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "PP-AFTER",
 		Title:  "Panic after passing case emits broken event",
 	}, func(c *claims.C) {
@@ -1289,8 +1270,7 @@ import (
 var mod = claims.Module{Slug: "caps", Title: "Caps", Description: "Record and step caps."}
 
 func TestRecordAndStepCaps(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CAP-1",
 		Title:  "Records and steps cap cleanly while still harvesting secrets",
 	}, func(c *claims.C) {
@@ -1326,8 +1306,7 @@ func TestRecordAndStepCaps(t *testing.T) {
 }
 
 func TestNoteCap(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "CAP-2",
 		Title:  "Notes cap with truncation marker",
 	}, func(c *claims.C) {
@@ -1374,7 +1353,7 @@ import (
 var mod = claims.Module{Slug: "attr", Title: "Attr", Description: "Attr scrubbing."}
 
 func TestAttrScrub(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "ATTR-1", Title: "Attr scrubs secrets"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "ATTR-1", Title: "Attr scrubs secrets"}, func(c *claims.C) {
 		sec := "` + sec + `"
 		c.Record("tok", claims.Mask(sec))
 		c.Attr("k-"+sec, "v-"+sec)
@@ -1404,7 +1383,7 @@ import (
 var mod = claims.Module{Slug: "attrres", Title: "AttrRes", Description: "Reserved attr."}
 
 func TestAttrReserved(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "ATTR-2", Title: "Reject reserved attr key"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "ATTR-2", Title: "Reject reserved attr key"}, func(c *claims.C) {
 		c.Attr("claims.event", "{}")
 	})
 }
@@ -1434,7 +1413,7 @@ import (
 var mod = claims.Module{Slug: "outdsn", Title: "OutDSN", Description: "Long DSN output."}
 
 func TestLongDSNSplit(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "DSN-1", Title: "Long split DSN stays redacted"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "DSN-1", Title: "Long split DSN stays redacted"}, func(c *claims.C) {
 		w := c.Output()
 		buf := make([]byte, 8200)
 		for i := range buf {
@@ -1500,7 +1479,7 @@ import (
 var mod = claims.Module{Slug: "attrspoof", Title: "AttrSpoof", Description: "Attr spoofing guard."}
 
 func TestSpoofedAttr(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "SP-1", Title: "Reject path-prefixed reserved attr key"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "SP-1", Title: "Reject path-prefixed reserved attr key"}, func(c *claims.C) {
 		wd, _ := os.Getwd()
 		c.Attr(filepath.Join(wd, "claims.event"), "{}")
 	})
@@ -1531,7 +1510,7 @@ import (
 var mod = claims.Module{Slug: "clip", Title: "Clip", Description: "Scrub before clip."}
 
 func TestScrubBeforeClip(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "CLIP-1", Title: "Note and Step scrub before clipping"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "CLIP-1", Title: "Note and Step scrub before clipping"}, func(c *claims.C) {
 		prefix := strings.Repeat(" ", 4090)
 		dsn := "postgres://admin:` + dsnPw + `@db.example.invalid/prod"
 		c.Record("tok", claims.Mask("` + sec + `"))
@@ -1575,13 +1554,13 @@ import (
 var mod = claims.Module{Slug: "todotb", Title: "TodoTB", Description: "Todo Chdir/Setenv guards."}
 
 func TestTodoChdir(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TTB-1", Title: "Todo Chdir fails loudly", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TTB-1", Title: "Todo Chdir fails loudly", Status: claims.Todo}, func(c *claims.C) {
 		c.Chdir(c.TempDir())
 	})
 }
 
 func TestTodoSetenv(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "TTB-2", Title: "Todo Setenv fails loudly", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "TTB-2", Title: "Todo Setenv fails loudly", Status: claims.Todo}, func(c *claims.C) {
 		c.Setenv("GO_CLAIMS_TEST_VAR", "1")
 	})
 }
@@ -1609,7 +1588,7 @@ import (
 var mod = claims.Module{Slug: "oktb", Title: "OkTB", Description: "Implemented Chdir/Setenv."}
 
 func TestImplementedChdirSetenv(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "OTB-1", Title: "Implemented Chdir and Setenv work"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "OTB-1", Title: "Implemented Chdir and Setenv work"}, func(c *claims.C) {
 		c.Chdir(c.TempDir())
 		c.Setenv("GO_CLAIMS_OK_VAR", "yes")
 		if os.Getenv("GO_CLAIMS_OK_VAR") != "yes" {
@@ -1650,7 +1629,7 @@ import (
 var mod = claims.Module{Slug: "parafter", Title: "ParAfter", Description: "Parent after Case guard."}
 
 func TestParentAfterCase(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "PA-1", Title: "Reject parent call after Case"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "PA-1", Title: "Reject parent call after Case"}, func(c *claims.C) {
 		c.Case(claims.Case{Name: "sub"}, func(sub *claims.C) {
 			` + tc.call + `
 		})
@@ -1693,7 +1672,7 @@ import (
 var mod = claims.Module{Slug: "redact", Title: "Redact", Description: "Explicit redaction."}
 
 func TestRedactSingle(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "RED-1", Title: "Redact scrubs without emitting record entries"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "RED-1", Title: "Redact scrubs without emitting record entries"}, func(c *claims.C) {
 		c.Redact("` + s1 + `", []byte("` + s2 + `"), claims.Mask("` + s3 + `"), errors.New("` + s4 + `"))
 		c.Step("step ` + s1 + ` ` + s2 + `", func() {
 			c.Note("note ` + s3 + ` ` + s4 + `")
@@ -1705,14 +1684,14 @@ func TestRedactSingle(t *testing.T) {
 }
 
 func TestRedactTodoReason(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "RED-TODO", Title: "Redact scrubs todo failure message", Status: claims.Todo}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "RED-TODO", Title: "Redact scrubs todo failure message", Status: claims.Todo}, func(c *claims.C) {
 		c.Redact("` + s1 + `")
 		c.Fatal("boom ` + s1 + `")
 	})
 }
 
 func TestRedactParentPropagatesToCase(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "RED-CASE", Title: "Parent Redact propagates into sub-cases"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "RED-CASE", Title: "Parent Redact propagates into sub-cases"}, func(c *claims.C) {
 		c.Redact("` + s1 + `", claims.Mask("` + s3 + `"))
 		c.Case(claims.Case{
 			Name:   "case-` + s1 + `",
@@ -1799,7 +1778,7 @@ import (
 var mod = claims.Module{Slug: "precase", Title: "PreCase", Description: "Fail closed before Case."}
 
 func TestPreCase(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "PC-1", Title: "Reject Case after parent evidence"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "PC-1", Title: "Reject Case after parent evidence"}, func(c *claims.C) {
 		c.Cleanup(func() { c.Log("cleanup ` + paramSec + `") })
 		` + tc.body + `
 	})
@@ -1875,7 +1854,7 @@ var mod = claims.Module{Slug: "redlim", Title: "RedLim", Description: "Redact li
 func TestRedLim(t *testing.T) {
 	_ = fmt.Sprintf
 	_ = strings.Repeat
-	claims.Test(t, claims.Spec{Module: mod, ID: "RL-1", Title: "Fail closed on Redact bounds", ` + statusLine + `}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "RL-1", Title: "Fail closed on Redact bounds", ` + statusLine + `}, func(c *claims.C) {
 		` + tc.setup + `
 	})
 }
@@ -1908,8 +1887,7 @@ import (
 var mod = claims.Module{Slug: "panicscrub", Title: "PanicScrub", Description: "Panic redaction."}
 
 func TestBodyPanicScrubsSecret(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "PS-BODY",
 		Title:  "Body panic scrubs registered secrets",
 	}, func(c *claims.C) {
@@ -1920,8 +1898,7 @@ func TestBodyPanicScrubsSecret(t *testing.T) {
 }
 
 func TestCleanupPanicScrubsSecret(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "PS-CLEANUP",
 		Title:  "Cleanup panic scrubs registered secrets",
 	}, func(c *claims.C) {

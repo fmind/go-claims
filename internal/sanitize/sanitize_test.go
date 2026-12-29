@@ -1331,6 +1331,21 @@ func TestDSNSingleQuoteAndTokenOnlyURLRedaction(t *testing.T) {
 	}
 }
 
+func TestValidSlugReRejectsHyphenEdgesAndDoubleHyphens(t *testing.T) {
+	t.Parallel()
+
+	for _, good := range []string{"a", "auth", "auth-v2", "a-b-c", "123"} {
+		if !sanitize.ValidSlugRe.MatchString(good) {
+			t.Errorf("ValidSlugRe rejected valid slug %q", good)
+		}
+	}
+	for _, bad := range []string{"", "-", "---", "-auth", "auth-", "a--b", "Auth"} {
+		if sanitize.ValidSlugRe.MatchString(bad) {
+			t.Errorf("ValidSlugRe accepted invalid slug %q", bad)
+		}
+	}
+}
+
 func TestNormalizeMapSecretBudgetIsolationAndCompositeCap(t *testing.T) {
 	t.Parallel()
 
@@ -1371,5 +1386,37 @@ func TestNormalizeMapSecretBudgetIsolationAndCompositeCap(t *testing.T) {
 	}
 	if len(b) > 100_000 {
 		t.Fatalf("scrubbed composite value too large: %d bytes", len(b))
+	}
+}
+
+func TestHarvestSecretsExtractsUnmaskedURLCredentials(t *testing.T) {
+	t.Parallel()
+
+	ptrPass := "synth-url-ptr-pw-4411"
+	valPass := "synth-url-val-pw-5522"
+	relPass := "synth-url-rel-pw-6633"
+	ptrURL, err := url.Parse("postgres://svc:" + ptrPass + "@db.example.invalid/prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valURL, err := url.Parse("redis://cache:" + valPass + "@cache.example.invalid/0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relURL, err := url.Parse("//svc:" + relPass + "@rel.example.invalid/prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secrets := make(map[string]struct{})
+	sanitize.HarvestSecrets([]any{ptrURL, *valURL, relURL}, secrets, "", unwrapTestMasked)
+
+	for _, want := range []string{ptrPass, valPass, relPass} {
+		if got := sanitize.ScrubSecrets("failed with "+want, secrets); strings.Contains(got, want) {
+			t.Fatalf("HarvestSecrets missed unmasked url.URL credential %q: %q", want, got)
+		}
+	}
+	if got := sanitize.ScrubSecrets("host db.example.invalid/prod", secrets); got != "host db.example.invalid/prod" {
+		t.Fatalf("HarvestSecrets over-redacted non-secret URL host/path: %q", got)
 	}
 }

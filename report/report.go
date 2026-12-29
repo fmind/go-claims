@@ -1,4 +1,4 @@
-package claims
+package report
 
 import (
 	"context"
@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/fmind/go-claims/internal/model"
 	"github.com/fmind/go-claims/internal/render"
 	"github.com/fmind/go-claims/internal/runner"
+	"github.com/fmind/go-claims/internal/sanitize"
 	"github.com/fmind/go-claims/internal/storage"
 )
 
@@ -26,16 +25,18 @@ var (
 	ErrDraftRequired = errors.New("draft mode required")
 	// ErrDrift reports that committed claim reports differ from test execution.
 	ErrDrift = errors.New("claims reports are out of date")
+	// ErrSchemaVersionMismatch reports that an existing json/index.json uses an unsupported schema_version.
+	ErrSchemaVersionMismatch = storage.ErrSchemaVersionMismatch
 )
 
-// Format identifies a supported living-specification output format.
-type Format string
+// PreviewFormat selects the output format rendered by Preview.
+type PreviewFormat string
 
 const (
-	// FormatJSON emits claims/json/index.json and claims/json/<slug>.json.
-	FormatJSON Format = "json"
-	// FormatMarkdown emits claims/README.md and claims/<slug>.md.
-	FormatMarkdown Format = "markdown"
+	// PreviewMarkdown renders GFM Markdown reports (the default when empty).
+	PreviewMarkdown PreviewFormat = "markdown"
+	// PreviewJSON renders Schema v2 JSON reports.
+	PreviewJSON PreviewFormat = "json"
 )
 
 // Options configures Generate, Check, and Preview operations.
@@ -48,8 +49,8 @@ type Options struct {
 	Patterns []string
 	// TestArgs are extra flags forwarded to go test.
 	TestArgs []string
-	// Formats selects output formats (defaults to FormatJSON and FormatMarkdown).
-	Formats []Format
+	// NoMarkdown omits Markdown reports during Generate and Check (and sets markdown: false in Preview JSON).
+	NoMarkdown bool
 	// SourceLines includes 1-based line numbers in source links and JSON.
 	SourceLines bool
 	// Draft permits zero claims or all-todo suites during Generate and Check.
@@ -72,36 +73,43 @@ type Result struct {
 	UnifiedDiff string
 }
 
-func resolveOptions(opts Options) (Options, []model.OutputFormat, error) {
+func resolveOptions(opts Options) (Options, error) {
 	if opts.Root == "" {
 		wd, err := os.Getwd()
 		if err != nil {
-			return opts, nil, fmt.Errorf("get working directory: %w", err)
+			return opts, fmt.Errorf("get working directory: %w", err)
 		}
 		opts.Root = wd
 	}
 	absRoot, err := filepath.Abs(opts.Root)
 	if err != nil {
-		return opts, nil, fmt.Errorf("resolve root directory: %w", err)
+		return opts, fmt.Errorf("resolve root directory: %w", err)
 	}
 	opts.Root = absRoot
 	if opts.Dir == "" {
 		opts.Dir = "claims"
 	}
 	if opts.Stdin != nil && (len(opts.Patterns) > 0 || len(opts.TestArgs) > 0) {
-		return opts, nil, fmt.Errorf("%w: Stdin cannot be combined with Patterns or TestArgs", ErrInvalidOptions)
+		return opts, fmt.Errorf("%w: Stdin cannot be combined with Patterns or TestArgs", ErrInvalidOptions)
 	}
 	if len(opts.Patterns) == 0 {
 		opts.Patterns = []string{"./..."}
 	}
 	if err := runner.ValidatePatterns(opts.Patterns); err != nil {
-		return opts, nil, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
+		return opts, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
 	}
-	fmts, err := model.ParseFormats(opts.Formats)
-	if err != nil {
-		return opts, nil, fmt.Errorf("%w: %w", ErrInvalidOptions, err)
+	return opts, nil
+}
+
+func parsePreviewFormat(f PreviewFormat) (PreviewFormat, error) {
+	switch PreviewFormat(strings.ToLower(strings.TrimSpace(string(f)))) {
+	case "", PreviewMarkdown:
+		return PreviewMarkdown, nil
+	case PreviewJSON:
+		return PreviewJSON, nil
+	default:
+		return "", fmt.Errorf("%w: invalid preview format %q; expected %q or %q", ErrInvalidOptions, f, PreviewMarkdown, PreviewJSON)
 	}
-	return opts, fmts, nil
 }
 
 func collectStream(ctx context.Context, opts Options) (runner.StreamResult, error) {
@@ -140,29 +148,35 @@ func formatFailureError(prefix string, stream runner.StreamResult) error {
 	return fmt.Errorf("%s (%s)", prefix, strings.Join(parts, ": "))
 }
 
-func buildOutputFiles(repoRoot, claimsRelDir string, mods []model.ModuleReport, idx model.IndexReport, fmts []model.OutputFormat) (map[string]string, error) {
-	files := make(map[string]string)
-	hasContext := storage.HasContextFile(repoRoot, claimsRelDir)
-	absClaimsDir := filepath.Join(repoRoot, filepath.FromSlash(claimsRelDir))
-
-	if slices.Contains(fmts, model.FormatMarkdown) {
-		files[storage.IndexMDRel] = render.RenderIndexMarkdown(idx, hasContext)
-		for _, m := range mods {
-			files[m.Slug+".md"] = render.RenderModuleMarkdown(m, repoRoot, absClaimsDir)
-		}
+func computeAnchorsByModule(mods []model.ModuleReport) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(mods))
+	for _, m := range mods {
+		out[m.Slug] = render.ComputeModuleClaimAnchors(m)
 	}
-	if slices.Contains(fmts, model.FormatJSON) {
-		idxJSON, err := render.RenderJSON(idx)
+	return out
+}
+
+func buildOutputFiles(repoRoot, claimsRelDir string, mods []model.ModuleReport, idx model.IndexReport, includeMD bool) (map[string]string, error) {
+	files := make(map[string]string, len(mods)*2+2)
+	idxJSON, err := render.RenderJSON(idx)
+	if err != nil {
+		return nil, err
+	}
+	files[storage.IndexJSONRel] = idxJSON
+	for _, m := range mods {
+		modJSON, err := render.RenderJSON(m)
 		if err != nil {
 			return nil, err
 		}
-		files[storage.IndexJSONRel] = idxJSON
+		files[storage.JSONSubdir+"/"+m.Slug+".json"] = modJSON
+	}
+	if includeMD {
+		hasContext := storage.HasContextFile(repoRoot, claimsRelDir)
+		absClaimsDir := filepath.Join(repoRoot, filepath.FromSlash(claimsRelDir))
+		anchorsByMod := computeAnchorsByModule(mods)
+		files[storage.IndexMDRel] = render.RenderIndexMarkdown(idx, anchorsByMod, hasContext)
 		for _, m := range mods {
-			modJSON, err := render.RenderJSON(m)
-			if err != nil {
-				return nil, err
-			}
-			files[storage.JSONSubdir+"/"+m.Slug+".json"] = modJSON
+			files[m.Slug+".md"] = render.RenderModuleMarkdown(m, repoRoot, absClaimsDir, anchorsByMod[m.Slug])
 		}
 	}
 	return files, nil
@@ -171,7 +185,7 @@ func buildOutputFiles(repoRoot, claimsRelDir string, mods []model.ModuleReport, 
 func validateClaimFilenames(mods []model.ModuleReport) error {
 	for _, m := range mods {
 		for _, cl := range m.Claims {
-			if cl.Source == nil || !isClaimTestFilename(cl.Source.Path) {
+			if cl.Source == nil || !sanitize.IsClaimTestFilename(cl.Source.Path) {
 				src := "<unknown>"
 				if cl.Source != nil && cl.Source.Path != "" {
 					src = cl.Source.Path
@@ -181,19 +195,6 @@ func validateClaimFilenames(mods []model.ModuleReport) error {
 		}
 	}
 	return nil
-}
-
-func isClaimTestFilename(sourcePath string) bool {
-	base := path.Base(sourcePath)
-	rest, ok := strings.CutPrefix(base, "claim_")
-	if !ok {
-		return false
-	}
-	domain, ok := strings.CutSuffix(rest, "_test.go")
-	if !ok {
-		return false
-	}
-	return strings.Trim(domain, "_") != ""
 }
 
 func resultFromCounts(numMods int, c model.StatusCounts) Result {
@@ -207,8 +208,34 @@ func resultFromCounts(numMods int, c model.StatusCounts) Result {
 	}
 }
 
+func findAncestorGoMod(absRoot string) string {
+	if pathExists(filepath.Join(absRoot, "go.mod")) || pathExists(filepath.Join(absRoot, ".git")) {
+		return ""
+	}
+	cur := filepath.Dir(absRoot)
+	for cur != absRoot {
+		if pathExists(filepath.Join(cur, "go.mod")) {
+			return cur
+		}
+		if pathExists(filepath.Join(cur, ".git")) {
+			return ""
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+	return ""
+}
+
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
 func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg, partialFmt, emptyMsg string) (root, relDir string, files map[string]string, res Result, err error) {
-	opts, fmts, err := resolveOptions(opts)
+	opts, err = resolveOptions(opts)
 	if err != nil {
 		return "", "", nil, Result{}, err
 	}
@@ -247,10 +274,11 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 		return "", "", nil, Result{}, fmt.Errorf(partialFmt, err)
 	}
 
-	mods, idx, err := model.BuildReports(stream.Events, fmts, model.BuildOptions{
+	includeMD := !opts.NoMarkdown
+	mods, idx, err := model.BuildReports(stream.Events, model.BuildOptions{
 		IncludeSourceLines: opts.SourceLines,
+		Markdown:           includeMD,
 		RepoRoot:           opts.Root,
-		AnchorFunc:         render.ComputeModuleClaimAnchors,
 	})
 	if err != nil {
 		return "", "", nil, Result{}, err
@@ -265,7 +293,7 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	if !opts.Draft && idx.Counts.Implemented == 0 && idx.Counts.Broken == 0 {
 		return "", "", nil, res, fmt.Errorf("%w: zero implemented claims executed", ErrDraftRequired)
 	}
-	files, err = buildOutputFiles(opts.Root, relDir, mods, idx, fmts)
+	files, err = buildOutputFiles(opts.Root, relDir, mods, idx, includeMD)
 	if err != nil {
 		return "", "", nil, res, err
 	}
@@ -322,20 +350,50 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
-// Preview renders Markdown reports to w without touching disk. Filtered runs are allowed.
-func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
+func buildPreviewFiles(opts Options, relDir string, mods []model.ModuleReport, idx model.IndexReport, fmtKind PreviewFormat) (map[string]string, error) {
+	previewFiles := make(map[string]string, len(mods)+1)
+	if fmtKind == PreviewJSON {
+		if len(mods) > 1 {
+			idxJSON, err := render.RenderJSON(idx)
+			if err != nil {
+				return nil, err
+			}
+			previewFiles[storage.IndexJSONRel] = idxJSON
+		}
+		for _, m := range mods {
+			modJSON, err := render.RenderJSON(m)
+			if err != nil {
+				return nil, err
+			}
+			previewFiles[storage.JSONSubdir+"/"+m.Slug+".json"] = modJSON
+		}
+		return previewFiles, nil
+	}
+	hasContext := storage.HasContextFile(opts.Root, relDir)
+	absClaimsDir := filepath.Join(opts.Root, filepath.FromSlash(relDir))
+	anchorsByMod := computeAnchorsByModule(mods)
+	if len(mods) > 1 {
+		previewFiles[storage.IndexMDRel] = render.RenderIndexMarkdown(idx, anchorsByMod, hasContext)
+	}
+	for _, m := range mods {
+		previewFiles[m.Slug+".md"] = render.RenderModuleMarkdown(m, opts.Root, absClaimsDir, anchorsByMod[m.Slug])
+	}
+	return previewFiles, nil
+}
+
+// Preview renders Markdown or JSON reports to w without touching disk. Filtered runs are allowed.
+// An empty format defaults to PreviewMarkdown.
+func Preview(ctx context.Context, opts Options, format PreviewFormat, w io.Writer) (Result, error) {
 	if w == nil {
 		return Result{}, fmt.Errorf("%w: preview writer is required", ErrInvalidOptions)
 	}
-	explicitFormats := len(opts.Formats) > 0
-	opts, fmts, err := resolveOptions(opts)
+	fmtKind, err := parsePreviewFormat(format)
 	if err != nil {
 		return Result{}, err
 	}
-	if !explicitFormats {
-		fmts = []model.OutputFormat{model.FormatMarkdown}
-	} else if !slices.Equal(fmts, []model.OutputFormat{model.FormatMarkdown}) {
-		return Result{}, fmt.Errorf("%w: preview only supports %q format", ErrInvalidOptions, FormatMarkdown)
+	opts, err = resolveOptions(opts)
+	if err != nil {
+		return Result{}, err
 	}
 	relDir, err := storage.ConfineSubdir(opts.Root, opts.Dir)
 	if err != nil {
@@ -351,10 +409,10 @@ func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
 	if stream.HasBuildFailure {
 		return Result{}, formatFailureError("build failed during go test; skipped preview", stream)
 	}
-	mods, idx, err := model.BuildReports(stream.Events, fmts, model.BuildOptions{
+	mods, idx, err := model.BuildReports(stream.Events, model.BuildOptions{
 		IncludeSourceLines: opts.SourceLines,
+		Markdown:           !opts.NoMarkdown,
 		RepoRoot:           opts.Root,
-		AnchorFunc:         render.ComputeModuleClaimAnchors,
 	})
 	if err != nil {
 		return Result{}, err
@@ -369,15 +427,9 @@ func Preview(ctx context.Context, opts Options, w io.Writer) (Result, error) {
 		}
 		return res, nil
 	}
-
-	hasContext := storage.HasContextFile(opts.Root, relDir)
-	absClaimsDir := filepath.Join(opts.Root, filepath.FromSlash(relDir))
-	previewFiles := make(map[string]string, len(mods)+1)
-	if len(mods) > 1 {
-		previewFiles[storage.IndexMDRel] = render.RenderIndexMarkdown(idx, hasContext)
-	}
-	for _, m := range mods {
-		previewFiles[m.Slug+".md"] = render.RenderModuleMarkdown(m, opts.Root, absClaimsDir)
+	previewFiles, err := buildPreviewFiles(opts, relDir, mods, idx, fmtKind)
+	if err != nil {
+		return res, err
 	}
 	if err := ctx.Err(); err != nil {
 		return res, err

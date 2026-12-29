@@ -68,7 +68,7 @@ func makeCaseSortKey(c CaseRecord) caseSortKey {
 		reason = *c.Reason
 	}
 	return caseSortKey{
-		name:    c.Name,
+		name:    c.CaseID,
 		params:  compactDeterministicJSON(params),
 		status:  string(c.Status),
 		reason:  reason,
@@ -97,12 +97,7 @@ func compareCaseSortKey(a, b caseSortKey) int {
 }
 
 // BuildReports aggregates validated, sanitized wire events into deterministic module and index reports.
-func BuildReports(events []WireEvent, formats []OutputFormat, opts BuildOptions) ([]ModuleReport, IndexReport, error) {
-	sortedFormats, err := ParseFormats(formats)
-	if err != nil {
-		return nil, IndexReport{}, err
-	}
-
+func BuildReports(events []WireEvent, opts BuildOptions) ([]ModuleReport, IndexReport, error) {
 	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: opts.RepoRoot})
 	cleanEvents := make([]WireEvent, len(events))
 	for i, ev := range events {
@@ -163,34 +158,8 @@ func BuildReports(events []WireEvent, formats []OutputFormat, opts BuildOptions)
 		})
 	}
 
-	index := buildIndexReport(modules, sortedFormats, opts.AnchorFunc)
+	index := buildIndexReport(modules, opts.Markdown)
 	return modules, index, nil
-}
-
-// ParseFormats validates and returns output formats in canonical sorted order.
-func ParseFormats[S ~string](in []S) ([]OutputFormat, error) {
-	if len(in) == 0 {
-		return DefaultFormats(), nil
-	}
-	hasJSON, hasMD := false, false
-	for _, f := range in {
-		switch strings.ToLower(strings.TrimSpace(string(f))) {
-		case string(FormatJSON):
-			hasJSON = true
-		case string(FormatMarkdown):
-			hasMD = true
-		default:
-			return nil, fmt.Errorf("invalid format %q; expected \"markdown\" or \"json\"", f)
-		}
-	}
-	var out []OutputFormat
-	if hasJSON {
-		out = append(out, FormatJSON)
-	}
-	if hasMD {
-		out = append(out, FormatMarkdown)
-	}
-	return out, nil
 }
 
 func groupEvents(events []WireEvent) (map[ownerKey][]WireEvent, error) {
@@ -238,7 +207,7 @@ func buildSortedCases(events []WireEvent) []keyedCase {
 			status = StatusImplemented
 		}
 		cr := CaseRecord{
-			Name:    ev.CaseName,
+			CaseID:  ev.CaseID,
 			Params:  params,
 			Reason:  ev.Reason,
 			Records: records,
@@ -438,8 +407,7 @@ func findOpenItemReason(cl ClaimRecord) *string {
 	return nil
 }
 
-func buildIndexReport(modules []ModuleReport, formats []OutputFormat, anchorFn func(ModuleReport) map[string]string) IndexReport {
-	includeMD := slices.Contains(formats, FormatMarkdown)
+func buildIndexReport(modules []ModuleReport, includeMD bool) IndexReport {
 	var allStatuses []ClaimStatus
 	modSummaries := make([]ModuleSummary, 0, len(modules))
 	openItems := make([]OpenItem, 0)
@@ -458,10 +426,6 @@ func buildIndexReport(modules []ModuleReport, formats []OutputFormat, anchorFn f
 			Summary:  ExtractModuleSummary(mod.Description, 140),
 			Title:    mod.Title,
 		})
-		var anchors map[string]string
-		if anchorFn != nil {
-			anchors = anchorFn(mod)
-		}
 		for _, cl := range mod.Claims {
 			allStatuses = append(allStatuses, cl.Status)
 			for _, tag := range cl.Tags {
@@ -471,7 +435,6 @@ func buildIndexReport(modules []ModuleReport, formats []OutputFormat, anchorFn f
 				continue
 			}
 			openItems = append(openItems, OpenItem{
-				Anchor:      anchors[cl.ID],
 				ID:          cl.ID,
 				IDExplicit:  cl.IDExplicit,
 				ModuleSlug:  mod.Slug,
@@ -504,7 +467,7 @@ func buildIndexReport(modules []ModuleReport, formats []OutputFormat, anchorFn f
 
 	return IndexReport{
 		Counts:        CountStatuses(allStatuses),
-		Formats:       formats,
+		Markdown:      includeMD,
 		Modules:       modSummaries,
 		OpenItems:     openItems,
 		SchemaVersion: SchemaVersion,

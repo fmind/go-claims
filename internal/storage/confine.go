@@ -25,7 +25,7 @@ const (
 	MaxIndexJSONBytes = 1 << 20 // 1 MiB
 )
 
-var generatedFileRe = regexp.MustCompile(`^(?:README\.md|json/index\.json|[a-z0-9-]+\.md|json/[a-z0-9-]+\.json)$`)
+var generatedFileRe = regexp.MustCompile(`^(?:README\.md|json/index\.json|[a-z0-9]+(?:-[a-z0-9]+)*\.md|json/[a-z0-9]+(?:-[a-z0-9]+)*\.json)$`)
 
 // ConfineSubdir validates rawDir is a strict, non-symlink subdirectory inside repoRoot.
 // Returns the clean slash-separated relative path beneath repoRoot.

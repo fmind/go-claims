@@ -9,10 +9,9 @@ import (
 var mod = claims.Module{Slug: "steps", Title: "Steps", Description: "Nested steps."}
 
 func TestNested(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "STEP-1",
-		Title:  "Nested steps render clearly",
+	mod.Test(t, claims.Spec{
+		ID:    "STEP-1",
+		Title: "Nested steps render clearly",
 	}, func(c *claims.C) {
 		c.Step("Outer step", func() {
 			c.Step("Inner step", func() {

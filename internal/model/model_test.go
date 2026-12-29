@@ -96,7 +96,7 @@ func TestBuildReportsOrderingAndAggregation(t *testing.T) {
 		},
 	}
 
-	mods, idx, err := model.BuildReports(events, []model.OutputFormat{model.FormatJSON, model.FormatMarkdown}, model.BuildOptions{})
+	mods, idx, err := model.BuildReports(events, model.BuildOptions{Markdown: true})
 	if err != nil {
 		t.Fatalf("BuildReports() unexpected error: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestBuildReportsRejectsDuplicatesAndConflicts(t *testing.T) {
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "DUP-1", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "a", ModuleTitle: "A", Qualname: "TestOne", Source: &model.SourceLocation{Path: "a_test.go"}, Status: model.StatusImplemented, Title: "One"},
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "DUP-1", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "a", ModuleTitle: "A", Qualname: "TestTwo", Source: &model.SourceLocation{Path: "a_test.go"}, Status: model.StatusImplemented, Title: "Two"},
 		}
-		if _, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{}); err == nil {
+		if _, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true}); err == nil {
 			t.Fatal("expected duplicate claim ID error")
 		}
 	})
@@ -154,7 +154,7 @@ func TestBuildReportsRejectsDuplicatesAndConflicts(t *testing.T) {
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "SAME-1", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "a", ModuleTitle: "A", Params: map[string]any{"x": 1}, Qualname: "TestSame", Source: &model.SourceLocation{Path: "a_test.go"}, Status: model.StatusImplemented, Title: "Title A"},
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "SAME-1", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "a", ModuleTitle: "A", Params: map[string]any{"x": 2}, Qualname: "TestSame", Source: &model.SourceLocation{Path: "a_test.go"}, Status: model.StatusImplemented, Title: "Title B"},
 		}
-		if _, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{}); err == nil {
+		if _, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true}); err == nil {
 			t.Fatal("expected conflicting metadata error")
 		}
 	})
@@ -184,7 +184,7 @@ func TestBuildReportsCapsCasesPrioritizingSeverity(t *testing.T) {
 		})
 	}
 
-	mods, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+	mods, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true})
 	if err != nil {
 		t.Fatalf("BuildReports() unexpected error: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestBuildReportsIncludesSourceLinesWhenEnabled(t *testing.T) {
 		},
 	}
 
-	mods, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{IncludeSourceLines: true})
+	mods, _, err := model.BuildReports(events, model.BuildOptions{IncludeSourceLines: true, Markdown: true})
 	if err != nil {
 		t.Fatalf("BuildReports() unexpected error: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestBuildReportsIncludesSourceLinesWhenEnabled(t *testing.T) {
 	}
 }
 
-func TestBuildReportsOpenItemAnchorsMatchHeading(t *testing.T) {
+func TestBuildReportsIndexMarkdownFlag(t *testing.T) {
 	t.Parallel()
 
 	events := []model.WireEvent{
@@ -254,24 +254,20 @@ func TestBuildReportsOpenItemAnchorsMatchHeading(t *testing.T) {
 		},
 	}
 
-	_, idxNoFn, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+	_, idxMD, err := model.BuildReports(events, model.BuildOptions{Markdown: true})
 	if err != nil {
-		t.Fatalf("BuildReports(nil AnchorFunc) unexpected error: %v", err)
+		t.Fatalf("BuildReports(Markdown: true) unexpected error: %v", err)
 	}
-	if idxNoFn.OpenItems[0].Anchor != "" {
-		t.Errorf("OpenItem.Anchor without AnchorFunc = %q, want empty", idxNoFn.OpenItems[0].Anchor)
+	if !idxMD.Markdown || idxMD.Modules[0].Markdown != "life.md" {
+		t.Errorf("Markdown: true index = %+v, want Markdown=true and module markdown=life.md", idxMD)
 	}
 
-	_, idx, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{
-		AnchorFunc: func(model.ModuleReport) map[string]string {
-			return map[string]string{"LIFE-TODO": "life-todo-planned-todo-check"}
-		},
-	})
+	_, idxNoMD, err := model.BuildReports(events, model.BuildOptions{Markdown: false})
 	if err != nil {
-		t.Fatalf("BuildReports() unexpected error: %v", err)
+		t.Fatalf("BuildReports(Markdown: false) unexpected error: %v", err)
 	}
-	if got := idx.OpenItems[0].Anchor; got != "life-todo-planned-todo-check" {
-		t.Errorf("OpenItem.Anchor = %q, want %q", got, "life-todo-planned-todo-check")
+	if idxNoMD.Markdown || idxNoMD.Modules[0].Markdown != "" {
+		t.Errorf("Markdown: false index = %+v, want Markdown=false and empty module markdown", idxNoMD)
 	}
 }
 
@@ -285,7 +281,7 @@ func TestBuildReportsModuleMetadataDeterminismAndConflicts(t *testing.T) {
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "MOD-2", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "mod", ModuleTitle: "Mod", ModuleDescription: "Canonical description.", Qualname: "TestTwo", Source: &model.SourceLocation{Path: "mod_test.go"}, Status: model.StatusImplemented, Title: "Two"},
 		}
 		for range 20 {
-			mods, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+			mods, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true})
 			if err != nil {
 				t.Fatalf("BuildReports() error: %v", err)
 			}
@@ -301,7 +297,7 @@ func TestBuildReportsModuleMetadataDeterminismAndConflicts(t *testing.T) {
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "MOD-1", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "mod", ModuleTitle: "Alpha", Qualname: "TestOne", Source: &model.SourceLocation{Path: "mod_test.go"}, Status: model.StatusImplemented, Title: "One"},
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "MOD-2", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "mod", ModuleTitle: "Beta", Qualname: "TestTwo", Source: &model.SourceLocation{Path: "mod_test.go"}, Status: model.StatusImplemented, Title: "Two"},
 		}
-		if _, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{}); err == nil {
+		if _, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true}); err == nil {
 			t.Fatal("expected error for conflicting module titles")
 		}
 	})
@@ -312,7 +308,7 @@ func TestBuildReportsModuleMetadataDeterminismAndConflicts(t *testing.T) {
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "MOD-1", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "mod", ModuleTitle: "Mod", ModuleDescription: "Desc A", Qualname: "TestOne", Source: &model.SourceLocation{Path: "mod_test.go"}, Status: model.StatusImplemented, Title: "One"},
 			{BaseDeclaredStatus: model.DeclaredImplemented, ClaimID: "MOD-2", DeclaredStatus: model.DeclaredImplemented, ModuleSlug: "mod", ModuleTitle: "Mod", ModuleDescription: "Desc B", Qualname: "TestTwo", Source: &model.SourceLocation{Path: "mod_test.go"}, Status: model.StatusImplemented, Title: "Two"},
 		}
-		if _, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{}); err == nil {
+		if _, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true}); err == nil {
 			t.Fatal("expected error for conflicting module descriptions")
 		}
 	})
@@ -335,7 +331,7 @@ func TestBuildReportsValidatesAndSanitizesUntrustedEvents(t *testing.T) {
 	for _, tc := range badEvents {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if _, _, err := model.BuildReports([]model.WireEvent{tc.ev}, model.DefaultFormats(), model.BuildOptions{}); err == nil {
+			if _, _, err := model.BuildReports([]model.WireEvent{tc.ev}, model.BuildOptions{Markdown: true}); err == nil {
 				t.Fatalf("BuildReports(%s) expected error", tc.name)
 			}
 		})
@@ -358,7 +354,7 @@ func TestBuildReportsValidatesAndSanitizesUntrustedEvents(t *testing.T) {
 			Tags:               []string{"tag\n\x1b[31m<script>"},
 			Title:              "Title\nLine",
 		}
-		mods, _, err := model.BuildReports([]model.WireEvent{ev}, model.DefaultFormats(), model.BuildOptions{})
+		mods, _, err := model.BuildReports([]model.WireEvent{ev}, model.BuildOptions{Markdown: true})
 		if err != nil {
 			t.Fatalf("BuildReports() error: %v", err)
 		}
@@ -398,13 +394,13 @@ func TestBuildReportsDeterministicOnCollidingParamKeys(t *testing.T) {
 		Title:    "Deterministic colliding param keys",
 	}
 
-	firstMods, _, err := model.BuildReports([]model.WireEvent{ev}, model.DefaultFormats(), model.BuildOptions{})
+	firstMods, _, err := model.BuildReports([]model.WireEvent{ev}, model.BuildOptions{Markdown: true})
 	if err != nil {
 		t.Fatalf("BuildReports() error: %v", err)
 	}
 	wantParams := firstMods[0].Claims[0].Cases[0].Params
 	for range 40 {
-		mods, _, err := model.BuildReports([]model.WireEvent{ev}, model.DefaultFormats(), model.BuildOptions{})
+		mods, _, err := model.BuildReports([]model.WireEvent{ev}, model.BuildOptions{Markdown: true})
 		if err != nil {
 			t.Fatalf("BuildReports() error: %v", err)
 		}
@@ -589,7 +585,7 @@ func TestBuildReportsCaseSortTieBreakers(t *testing.T) {
 	c4 := makeEv(model.StatusImplemented, new("alpha"), "b", 1)
 	c5 := makeEv(model.StatusImplemented, new("beta"), "a", 1)
 
-	mods, _, err := model.BuildReports([]model.WireEvent{c5, c4, c3, c2, c1}, model.DefaultFormats(), model.BuildOptions{})
+	mods, _, err := model.BuildReports([]model.WireEvent{c5, c4, c3, c2, c1}, model.BuildOptions{Markdown: true})
 	if err != nil {
 		t.Fatalf("BuildReports() error: %v", err)
 	}
@@ -665,7 +661,7 @@ func TestBuildReportsSectionOrderingAndOpenItemReasonFallback(t *testing.T) {
 		makeEv("A-1", "TestA1", &secAlpha, model.StatusImplemented, nil),
 	}
 
-	mods, idx, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+	mods, idx, err := model.BuildReports(events, model.BuildOptions{Markdown: true})
 	if err != nil {
 		t.Fatalf("BuildReports() error: %v", err)
 	}
@@ -716,7 +712,7 @@ func TestValidateAndSanitizeWireEventCaps(t *testing.T) {
 		Tags:               tags,
 		Title:              "Enforces stdin bounds",
 	}
-	mods, _, err := model.BuildReports([]model.WireEvent{ev}, model.DefaultFormats(), model.BuildOptions{})
+	mods, _, err := model.BuildReports([]model.WireEvent{ev}, model.BuildOptions{Markdown: true})
 	if err != nil {
 		t.Fatalf("BuildReports() error: %v", err)
 	}
@@ -732,13 +728,13 @@ func TestValidateAndSanitizeWireEventCaps(t *testing.T) {
 	}
 }
 
-func TestCaseRecordNameRoundTripSanitizeAndSort(t *testing.T) {
+func TestCaseRecordCaseIDRoundTripSanitizeAndSort(t *testing.T) {
 	t.Parallel()
 
 	events := []model.WireEvent{
 		{
 			BaseDeclaredStatus: model.DeclaredImplemented,
-			CaseName:           "zulu\n\x1b[31mcase",
+			CaseID:             "zulu\n\x1b[31mcase",
 			ClaimID:            "NAME-1",
 			DeclaredStatus:     model.DeclaredImplemented,
 			IDExplicit:         true,
@@ -753,7 +749,7 @@ func TestCaseRecordNameRoundTripSanitizeAndSort(t *testing.T) {
 		},
 		{
 			BaseDeclaredStatus: model.DeclaredImplemented,
-			CaseName:           "alpha",
+			CaseID:             "alpha",
 			ClaimID:            "NAME-1",
 			DeclaredStatus:     model.DeclaredImplemented,
 			IDExplicit:         true,
@@ -782,7 +778,7 @@ func TestCaseRecordNameRoundTripSanitizeAndSort(t *testing.T) {
 		},
 	}
 
-	mods, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{})
+	mods, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true})
 	if err != nil {
 		t.Fatalf("BuildReports() error: %v", err)
 	}
@@ -790,18 +786,18 @@ func TestCaseRecordNameRoundTripSanitizeAndSort(t *testing.T) {
 	if len(cases) != 3 {
 		t.Fatalf("got %d cases, want 3", len(cases))
 	}
-	if cases[0].Name != "" || cases[1].Name != "alpha" {
-		t.Fatalf("unexpected case name order: [%q %q %q]", cases[0].Name, cases[1].Name, cases[2].Name)
+	if cases[0].CaseID != "" || cases[1].CaseID != "alpha" {
+		t.Fatalf("unexpected case_id order: [%q %q %q]", cases[0].CaseID, cases[1].CaseID, cases[2].CaseID)
 	}
-	if strings.ContainsAny(cases[2].Name, "\r\n\x1b") || !strings.HasPrefix(cases[2].Name, "zulu") {
-		t.Fatalf("unsanitized case name: %q", cases[2].Name)
+	if strings.ContainsAny(cases[2].CaseID, "\r\n\x1b") || !strings.HasPrefix(cases[2].CaseID, "zulu") {
+		t.Fatalf("unsanitized case_id: %q", cases[2].CaseID)
 	}
 	raw, err := json.Marshal(cases[0])
 	if err != nil {
 		t.Fatalf("Marshal anonymous case: %v", err)
 	}
-	if strings.Contains(string(raw), `"name"`) {
-		t.Fatalf("anonymous case emitted name key: %s", raw)
+	if strings.Contains(string(raw), `"case_id"`) {
+		t.Fatalf("anonymous case emitted case_id key: %s", raw)
 	}
 	rawNamed, err := json.Marshal(cases[1])
 	if err != nil {
@@ -811,8 +807,8 @@ func TestCaseRecordNameRoundTripSanitizeAndSort(t *testing.T) {
 	if err := json.Unmarshal(rawNamed, &roundTrip, json.RejectUnknownMembers(true)); err != nil {
 		t.Fatalf("Unmarshal named case: %v", err)
 	}
-	if roundTrip.Name != "alpha" {
-		t.Fatalf("round-trip Name = %q, want %q", roundTrip.Name, "alpha")
+	if roundTrip.CaseID != "alpha" {
+		t.Fatalf("round-trip CaseID = %q, want %q", roundTrip.CaseID, "alpha")
 	}
 }
 
@@ -850,7 +846,7 @@ func TestBuildReportsRejectsConflictingSectionDescription(t *testing.T) {
 			Title:              "Second",
 		},
 	}
-	if _, _, err := model.BuildReports(events, model.DefaultFormats(), model.BuildOptions{}); err == nil || !strings.Contains(err.Error(), "conflicting section description") {
+	if _, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting section description") {
 		t.Fatalf("BuildReports(conflicting section desc) err = %v, want conflicting section description", err)
 	}
 }

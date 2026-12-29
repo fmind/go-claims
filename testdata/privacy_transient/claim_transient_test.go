@@ -9,10 +9,9 @@ import (
 var mod = claims.Module{Slug: "trans", Title: "Transient", Description: "Transient secret scrubbing."}
 
 func TestScrubError(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "TR-1",
-		Title:  "Scrub todo error message and sibling params",
+	mod.Test(t, claims.Spec{
+		ID:    "TR-1",
+		Title: "Scrub todo error message and sibling params",
 	}, func(c *claims.C) {
 		sec := "__PARAM_SECRET__"
 		late := "__LATE_SECRET__"

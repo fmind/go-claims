@@ -19,11 +19,11 @@ func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[
 
 func convertValue(value any, scrubber *PathScrubber, forceMask bool, sink map[string]struct{}, maxLen, depth int, unwrap MaskedUnwrapper) (any, error) {
 	if forceMask {
-		recordSecretNode(value, sink, 0, nil, unwrap)
+		RecordSecret(value, sink, unwrap)
 		return RedactedPlaceholder, nil
 	}
 	if inner, ok := unwrapMasked(value, unwrap); ok {
-		recordSecretNode(inner, sink, 0, nil, unwrap)
+		RecordSecret(inner, sink, unwrap)
 		return RedactedPlaceholder, nil
 	}
 	if value == nil {
@@ -59,7 +59,7 @@ func convertValue(value any, scrubber *PathScrubber, forceMask bool, sink map[st
 	}
 
 	if depth >= MaxRecordDepth {
-		collectSecrets(value, sink, "", 0, nil, unwrap)
+		HarvestSecrets(value, sink, "", unwrap)
 		return TruncationMarker, nil
 	}
 
@@ -82,13 +82,14 @@ func normalizeSlice(value any, rv reflect.Value, scrubber *PathScrubber, sink ma
 	}
 	n := rv.Len()
 	items := make([]any, 0, min(n, MaxCollectionItems+1))
-	budget := MaxSecretHarvestNodes
+	var tailWalker secretWalker
 	for i := range n {
 		if i >= MaxCollectionItems {
 			if i == MaxCollectionItems {
 				items = append(items, TruncationMarker)
+				tailWalker = newSecretWalker(sink, unwrap)
 			}
-			collectSecrets(rv.Index(i).Interface(), sink, "", 0, &budget, unwrap)
+			tailWalker.walk(rv.Index(i).Interface(), "", 0, false)
 			continue
 		}
 		elem, err := convertValue(rv.Index(i).Interface(), scrubber, false, sink, maxLen, depth+1, unwrap)
@@ -120,18 +121,19 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 		return cmp.Compare(a.k, b.k)
 	})
 	res := make(map[string]any, min(len(pairs), MaxCollectionItems+1)) //allow:dynamic-map scrubs arbitrary JSON object values
-	budget := MaxSecretHarvestNodes
+	var tailWalker secretWalker
 	for i, pair := range pairs {
 		if i >= MaxCollectionItems {
 			if i == MaxCollectionItems {
 				res["_truncated"] = TruncationMarker
+				tailWalker = newSecretWalker(sink, unwrap)
 			}
-			collectSecrets(pair.v, sink, pair.k, 0, &budget, unwrap)
+			tailWalker.walk(pair.v, pair.k, 0, false)
 			continue
 		}
 		cleanKey := SanitizeSingleLine(pair.k, scrubber, maxLen, nil)
 		if ShouldMaskEntry(pair.k, pair.v, unwrap) {
-			recordSecretNode(pair.v, sink, 0, nil, unwrap)
+			RecordSecret(pair.v, sink, unwrap)
 			res[cleanKey] = RedactedPlaceholder
 			continue
 		}

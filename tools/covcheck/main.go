@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -17,9 +19,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/fmind/go-claims/internal/model"
-	"github.com/fmind/go-claims/internal/runner"
 )
 
 const (
@@ -39,11 +38,34 @@ type packageCoverage struct {
 	pct float64
 }
 
-func shortPackageName(pkg string) string {
-	if pkg == model.ModulePath {
+type boundedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	rem := b.limit - b.buf.Len()
+	if len(p) > rem {
+		b.truncated = true
+		if rem > 0 {
+			b.buf.Write(p[:rem])
+		}
+		return len(p), nil
+	}
+	if rem > 0 {
+		b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuffer) String() string { return b.buf.String() }
+
+func shortPackageName(modPath, pkg string) string {
+	if pkg == modPath {
 		return "."
 	}
-	return strings.TrimPrefix(pkg, model.ModulePath+"/")
+	return strings.TrimPrefix(pkg, modPath+"/")
 }
 
 func hasCovData(dir string) (bool, error) {
@@ -98,7 +120,7 @@ func parseCovdataTotal(raw string) (float64, error) {
 	return 0, errors.New("covdata func returned no total coverage line")
 }
 
-func checkMissingPackages(prodPkgs []string, pkgs []packageCoverage, stderr io.Writer) bool {
+func checkMissingPackages(modPath string, prodPkgs []string, pkgs []packageCoverage, stderr io.Writer) bool {
 	seen := make(map[string]bool, len(pkgs))
 	for _, pc := range pkgs {
 		seen[pc.pkg] = true
@@ -106,7 +128,7 @@ func checkMissingPackages(prodPkgs []string, pkgs []packageCoverage, stderr io.W
 	var missing []string
 	for _, pkg := range prodPkgs {
 		if !seen[pkg] {
-			missing = append(missing, shortPackageName(pkg))
+			missing = append(missing, shortPackageName(modPath, pkg))
 		}
 	}
 	if len(missing) == 0 {
@@ -119,11 +141,11 @@ func checkMissingPackages(prodPkgs []string, pkgs []packageCoverage, stderr io.W
 	return true
 }
 
-func checkCoverageFloors(prodPkgs []string, pkgs []packageCoverage, total float64, stdout, stderr io.Writer) error {
+func checkCoverageFloors(modPath string, prodPkgs []string, pkgs []packageCoverage, total float64, stdout, stderr io.Writer) error {
 	if len(pkgs) == 0 {
 		return errors.New("no package coverage entries to check")
 	}
-	missingAny := checkMissingPackages(prodPkgs, pkgs, stderr)
+	missingAny := checkMissingPackages(modPath, prodPkgs, pkgs, stderr)
 	lowest := pkgs[0]
 	var belowPkg []packageCoverage
 	for _, pc := range pkgs {
@@ -135,14 +157,14 @@ func checkCoverageFloors(prodPkgs []string, pkgs []packageCoverage, total float6
 		}
 	}
 	if _, err := fmt.Fprintf(stdout, "Coverage: %.1f%% total (floor: %.1f%%, min package: %.1f%%, lowest: %s %.1f%%)\n",
-		total, defaultMinTotal, defaultMinPackage, shortPackageName(lowest.pkg), lowest.pct); err != nil {
+		total, defaultMinTotal, defaultMinPackage, shortPackageName(modPath, lowest.pkg), lowest.pct); err != nil {
 		return err
 	}
 	if !missingAny && total >= defaultMinTotal && len(belowPkg) == 0 {
 		return nil
 	}
 	for _, pc := range belowPkg {
-		_, _ = fmt.Fprintf(stderr, "coverage below floor: %s is %.1f%% (< %.1f%%)\n", shortPackageName(pc.pkg), pc.pct, defaultMinPackage)
+		_, _ = fmt.Fprintf(stderr, "coverage below floor: %s is %.1f%% (< %.1f%%)\n", shortPackageName(modPath, pc.pkg), pc.pct, defaultMinPackage)
 	}
 	if total < defaultMinTotal {
 		_, _ = fmt.Fprintf(stderr, "coverage below floor: total is %.1f%% (< %.1f%%)\n", total, defaultMinTotal)
@@ -153,10 +175,10 @@ func checkCoverageFloors(prodPkgs []string, pkgs []packageCoverage, total float6
 func runGoOutput(ctx context.Context, root string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices
 	cmd.Dir = root
+	configureProcessTree(cmd)
 	cmd.WaitDelay = 5 * time.Second
-	runner.ConfigureProcessTree(cmd)
-	stdout := runner.BoundedBuffer{Limit: maxGoOutputBytes}
-	stderr := runner.BoundedBuffer{Limit: maxGoStderrBytes}
+	stdout := boundedBuffer{limit: maxGoOutputBytes}
+	stderr := boundedBuffer{limit: maxGoStderrBytes}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -166,18 +188,25 @@ func runGoOutput(ctx context.Context, root string, args ...string) (string, erro
 		}
 		return "", fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
 	}
-	if stdout.Truncated() {
-		return "", fmt.Errorf("go %s output exceeded %d bytes", strings.Join(args, " "), stdout.Limit)
+	if stdout.truncated {
+		return "", fmt.Errorf("go %s output exceeded %d bytes", strings.Join(args, " "), stdout.limit)
 	}
 	return stdout.String(), nil
 }
 
-func listProductionPackages(ctx context.Context, root string) ([]string, error) {
+func listProductionPackages(ctx context.Context, root string) (modPath string, pkgs []string, err error) {
+	modRaw, err := runGoOutput(ctx, root, "list", "-m")
+	if err != nil {
+		return "", nil, err
+	}
+	modPath = strings.TrimSpace(modRaw)
+	if modPath == "" {
+		return "", nil, errors.New("empty module path from go list -m")
+	}
 	raw, err := runGoOutput(ctx, root, "list", "./...")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	var pkgs []string
 	for line := range strings.SplitSeq(raw, "\n") {
 		pkg := strings.TrimSpace(line)
 		if pkg == "" {
@@ -186,16 +215,23 @@ func listProductionPackages(ctx context.Context, root string) ([]string, error) 
 		pkgs = append(pkgs, pkg)
 	}
 	if len(pkgs) == 0 {
-		return nil, errors.New("no packages discovered from go list")
+		return "", nil, errors.New("no packages discovered from go list")
 	}
-	return pkgs, nil
+	return modPath, pkgs, nil
 }
 
 func run(ctx context.Context, root string, stdout, stderr io.Writer) error {
-	if err := runner.ValidateGOFLAGS(ctx, root); err != nil {
+	if raw := strings.TrimSpace(os.Getenv("GOFLAGS")); raw != "" {
+		return fmt.Errorf("unset GOFLAGS (%q) before running covcheck", raw)
+	}
+	goEnvFlags, err := runGoOutput(ctx, root, "env", "GOFLAGS")
+	if err != nil {
 		return err
 	}
-	prodPkgs, err := listProductionPackages(ctx, root)
+	if raw := strings.TrimSpace(goEnvFlags); raw != "" {
+		return fmt.Errorf("unset go env GOFLAGS (%q) before running covcheck", raw)
+	}
+	modPath, prodPkgs, err := listProductionPackages(ctx, root)
 	if err != nil {
 		return err
 	}
@@ -216,13 +252,13 @@ func run(ctx context.Context, root string, stdout, stderr io.Writer) error {
 
 	testArgs := []string{
 		"test", "-race", "-count=1", "-shuffle=on",
-		"-cover", "-covermode=atomic", "-coverpkg=" + model.ModulePath + "/...",
+		"-cover", "-covermode=atomic", "-coverpkg=" + modPath + "/...",
 		"./...", "-args", "-test.gocoverdir=" + unitDir,
 	}
 	cmd := exec.CommandContext(ctx, "go", testArgs...) //nolint:gosec // invokes the local Go toolchain with fixed binary name and validated argv slices
 	cmd.Dir = root
+	configureProcessTree(cmd)
 	cmd.WaitDelay = 5 * time.Second
-	runner.ConfigureProcessTree(cmd)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.Env = append(os.Environ(), "TZ=UTC", "GO_CLAIMS_TEST_GOCOVERDIR="+blackboxDir)
@@ -261,12 +297,14 @@ func run(ctx context.Context, root string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return checkCoverageFloors(prodPkgs, pkgs, total, stdout, stderr)
+	return checkCoverageFloors(modPath, prodPkgs, pkgs, total, stdout, stderr)
 }
 
 func main() {
+	dir := flag.String("dir", ".", "target Go module directory")
+	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, ".", os.Stdout, os.Stderr)
+	err := run(ctx, *dir, os.Stdout, os.Stderr)
 	stop()
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "covcheck: %v\n", err)

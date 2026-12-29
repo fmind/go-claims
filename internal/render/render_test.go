@@ -213,7 +213,7 @@ func TestEncodeMDLinkPathEscapesColonAndRejectsEscapingSource(t *testing.T) {
 		Slug:          "esc",
 		Title:         "Esc",
 	}
-	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 	if strings.Contains(md, "outside/evil.go") || strings.Contains(md, "/etc/passwd") {
 		t.Fatalf("RenderModuleMarkdown emitted escaping/absolute source link:\n%s", md)
 	}
@@ -289,7 +289,7 @@ func TestRenderModuleAndIndexMarkdownAndJSON(t *testing.T) {
 		Title:         "RBAC",
 	}
 
-	gotMD := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+	gotMD := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 	for _, want := range []string{
 		"# RBAC\n",
 		"Role-based access control rules.\n",
@@ -316,14 +316,14 @@ func TestRenderModuleAndIndexMarkdownAndJSON(t *testing.T) {
 
 	idx := model.IndexReport{
 		Counts:        model.StatusCounts{Total: 1, Implemented: 1},
-		Formats:       []model.OutputFormat{model.FormatJSON, model.FormatMarkdown},
+		Markdown:      true,
 		Modules:       []model.ModuleSummary{{Counts: mod.Counts, JSON: "json/rbac.json", Markdown: "rbac.md", Slug: "rbac", Summary: "Role-based access control rules.", Title: "RBAC"}},
 		OpenItems:     []model.OpenItem{},
 		SchemaVersion: model.SchemaVersion,
 		Tags:          []model.TagSummary{{Counts: mod.Counts, Tag: "rbac"}, {Counts: mod.Counts, Tag: "security"}},
 	}
 
-	gotIdxMD := render.RenderIndexMarkdown(idx, true)
+	gotIdxMD := render.RenderIndexMarkdown(idx, nil, true)
 	if !strings.Contains(gotIdxMD, "See [CONTEXT.md](CONTEXT.md) for background context and agreed assumptions.") {
 		t.Errorf("index markdown missing CONTEXT.md link:\n%s", gotIdxMD)
 	}
@@ -409,7 +409,7 @@ func TestRenderModuleMarkdownFormatsLargeFloatIntegerPlainly(t *testing.T) {
 		Slug:          "num",
 		Title:         "Num",
 	}
-	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 	if strings.Contains(md, "1e+06") {
 		t.Fatalf("RenderModuleMarkdown emitted scientific notation 1e+06:\n%s", md)
 	}
@@ -532,7 +532,7 @@ func TestRenderTableAlignsUTF8RuneWidths(t *testing.T) {
 		},
 	}
 
-	md := render.RenderModuleMarkdown(report, t.TempDir(), filepath.Join(t.TempDir(), "claims"))
+	md := render.RenderModuleMarkdown(report, t.TempDir(), filepath.Join(t.TempDir(), "claims"), nil)
 	_, overview, ok := strings.Cut(md, "## Overview\n\n")
 	if !ok {
 		t.Fatalf("missing Overview section:\n%s", md)
@@ -562,7 +562,7 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 		t.Parallel()
 		idx := model.IndexReport{
 			SchemaVersion: model.SchemaVersion,
-			Formats:       model.DefaultFormats(),
+			Markdown:      true,
 			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
 			Modules:       []model.ModuleSummary{},
 			OpenItems:     []model.OpenItem{},
@@ -572,12 +572,12 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RenderJSON(idx) error: %v", err)
 		}
-		if !strings.HasSuffix(got, "\n") || !strings.Contains(got, `"schema_version": 1`) {
+		if !strings.HasSuffix(got, "\n") || !strings.Contains(got, `"schema_version": 2`) {
 			t.Errorf("unexpected index JSON:\n%s", got)
 		}
 	})
 
-	t.Run("SortedPreviewFiles puts README.md first", func(t *testing.T) {
+	t.Run("SortedPreviewFiles puts README.md or json/index.json first", func(t *testing.T) {
 		t.Parallel()
 		got := render.SortedPreviewFiles(map[string]string{
 			"zulu.md":   "",
@@ -586,7 +586,16 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 		})
 		wantFiles := []string{"README.md", "alpha.md", "zulu.md"}
 		if !slices.Equal(wantFiles, got) {
-			t.Errorf("SortedPreviewFiles mismatch: got %v, want %v", got, wantFiles)
+			t.Errorf("SortedPreviewFiles(md) mismatch: got %v, want %v", got, wantFiles)
+		}
+		gotJSON := render.SortedPreviewFiles(map[string]string{
+			"json/zulu.json":  "",
+			"json/alpha.json": "",
+			"json/index.json": "",
+		})
+		wantJSON := []string{"json/index.json", "json/alpha.json", "json/zulu.json"}
+		if !slices.Equal(wantJSON, gotJSON) {
+			t.Errorf("SortedPreviewFiles(json) mismatch: got %v, want %v", gotJSON, wantJSON)
 		}
 	})
 
@@ -620,7 +629,7 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 				},
 			},
 		}
-		md := render.RenderModuleMarkdown(report, t.TempDir(), filepath.Join(t.TempDir(), "claims"))
+		md := render.RenderModuleMarkdown(report, t.TempDir(), filepath.Join(t.TempDir(), "claims"), nil)
 		if !strings.Contains(md, "Reason: pending milestone") {
 			t.Errorf("missing todo Reason line in markdown:\n%s", md)
 		}
@@ -638,12 +647,11 @@ func TestRenderIndexOpenItemsTable(t *testing.T) {
 		reason := "wait for `v2` | <tag>"
 		idx := model.IndexReport{
 			SchemaVersion: model.SchemaVersion,
-			Formats:       model.DefaultFormats(),
+			Markdown:      true,
 			Counts:        model.StatusCounts{Total: 2, Todo: 1, Skipped: 1},
 			Modules:       []model.ModuleSummary{},
 			OpenItems: []model.OpenItem{
 				{
-					Anchor:      "auth-1-pending-check",
 					ID:          "AUTH-1",
 					IDExplicit:  true,
 					ModuleSlug:  "auth",
@@ -653,7 +661,6 @@ func TestRenderIndexOpenItemsTable(t *testing.T) {
 					Title:       "Pending *check*",
 				},
 				{
-					Anchor:      "",
 					ID:          "AUTO-1",
 					IDExplicit:  false,
 					ModuleSlug:  "ops",
@@ -665,8 +672,11 @@ func TestRenderIndexOpenItemsTable(t *testing.T) {
 			},
 			Tags: []model.TagSummary{},
 		}
+		anchors := map[string]map[string]string{
+			"auth": {"AUTH-1": "auth-1-pending-check"},
+		}
 
-		got := render.RenderIndexMarkdown(idx, false)
+		got := render.RenderIndexMarkdown(idx, anchors, false)
 		_, openSection, ok := strings.Cut(got, "## Open Items\n\n")
 		if !ok {
 			t.Fatalf("missing Open Items section:\n%s", got)
@@ -694,7 +704,7 @@ func TestRenderIndexOpenItemsTable(t *testing.T) {
 		empty := ""
 		idx := model.IndexReport{
 			SchemaVersion: model.SchemaVersion,
-			Formats:       model.DefaultFormats(),
+			Markdown:      true,
 			Counts:        model.StatusCounts{Total: 2, Todo: 1, Skipped: 1},
 			Modules:       []model.ModuleSummary{},
 			OpenItems: []model.OpenItem{
@@ -720,7 +730,7 @@ func TestRenderIndexOpenItemsTable(t *testing.T) {
 			Tags: []model.TagSummary{},
 		}
 
-		got := render.RenderIndexMarkdown(idx, false)
+		got := render.RenderIndexMarkdown(idx, nil, false)
 		_, openSection, ok := strings.Cut(got, "## Open Items\n\n")
 		if !ok {
 			t.Fatalf("missing Open Items section:\n%s", got)
@@ -761,7 +771,7 @@ func TestRenderParametrizedCaseDetailsAndOmitted(t *testing.T) {
 			},
 		}
 
-		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 		if count := strings.Count(md, "- [x] Common step"); count != 1 {
 			t.Errorf("Common step count = %d, want 1:\n%s", count, md)
 		}
@@ -809,7 +819,7 @@ func TestRenderParametrizedCaseDetailsAndOmitted(t *testing.T) {
 			},
 		}
 
-		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 		for _, want := range []string{
 			"Details",
 			`pending \| fix`,
@@ -913,7 +923,7 @@ func TestComputeModuleClaimAnchorsMatchesRenderedHeading(t *testing.T) {
 	if got := anchors["LIFE-DUP"]; got != "overview-1" {
 		t.Errorf("LIFE-DUP anchor = %q, want %q", got, "overview-1")
 	}
-	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 	if !strings.Contains(md, "(#life-todo-planned-todo-check)") || !strings.Contains(md, "(#overview-1)") {
 		t.Fatalf("rendered markdown missing matching anchors:\n%s", md)
 	}
@@ -940,7 +950,7 @@ func TestRenderParametrizedCaseNameColumnAndLabels(t *testing.T) {
 					Source:         &model.SourceLocation{Path: "claim_named_test.go"},
 					Cases: []model.CaseRecord{
 						{
-							Name:   "admin-allowed",
+							CaseID: "admin-allowed",
 							Params: map[string]any{"role": "admin"},
 							Status: model.StatusImplemented,
 							Steps:  []model.StepRecord{{Status: model.StepPassed, Title: "Admin step"}},
@@ -954,7 +964,7 @@ func TestRenderParametrizedCaseNameColumnAndLabels(t *testing.T) {
 				},
 			},
 		}
-		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 		for _, want := range []string{
 			"| Case          | role    | Status",
 			"| admin-allowed | `admin` | [implemented] |",
@@ -984,12 +994,12 @@ func TestRenderParametrizedCaseNameColumnAndLabels(t *testing.T) {
 					Status:         model.StatusImplemented,
 					Source:         &model.SourceLocation{Path: "claim_single_test.go"},
 					Cases: []model.CaseRecord{
-						{Name: "smoke", Status: model.StatusImplemented},
+						{CaseID: "smoke", Status: model.StatusImplemented},
 					},
 				},
 			},
 		}
-		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 		if !strings.Contains(md, "| Case  | Status") || !strings.Contains(md, "| smoke | [implemented] |") {
 			t.Fatalf("expected Case table for single named case:\n%s", md)
 		}
@@ -1017,7 +1027,7 @@ func TestRenderParametrizedCaseNameColumnAndLabels(t *testing.T) {
 				},
 			},
 		}
-		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 		if strings.Contains(md, "| Case") {
 			t.Fatalf("expected Case column to be omitted for unnamed cases:\n%s", md)
 		}
@@ -1042,7 +1052,7 @@ func TestRenderOverviewColumnsAndCompactFooter(t *testing.T) {
 				{ID: "O-2", IDExplicit: true, Title: "Second", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
 			},
 		}
-		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 		_, overview, _ := strings.Cut(md, "## Overview\n\n")
 		header, _, _ := strings.Cut(overview, "\n")
 		if strings.Contains(header, "Section") {
@@ -1065,7 +1075,7 @@ func TestRenderOverviewColumnsAndCompactFooter(t *testing.T) {
 				{ID: "TWO-DER", IDExplicit: false, Section: &secB, Title: "Derived", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Source: &model.SourceLocation{Path: "claim_two_test.go"}, Tags: []string{"t"}, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
 			},
 		}
-		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 		for _, want := range []string{
 			"| Status        | Section | ID",
 			"| [implemented] | Alpha   | [T-1](#t-1-explicit) | Explicit            |",
@@ -1089,7 +1099,7 @@ func TestRenderOverviewColumnsAndCompactFooter(t *testing.T) {
 				{ID: "DER-1", IDExplicit: false, Title: "Derived only", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Source: &model.SourceLocation{Path: "claim_der_test.go"}, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
 			},
 		}
-		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+		md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 		_, overview, _ := strings.Cut(md, "## Overview\n\n")
 		header, _, _ := strings.Cut(overview, "\n")
 		if strings.Contains(header, "| ID") {
@@ -1112,7 +1122,7 @@ func TestRenderTableBoundsWideAndLargeParamCells(t *testing.T) {
 			params[strings.Repeat("k", 20)+string(rune('a'+i%26))+string(rune('a'+j))] = i*16 + j
 		}
 		cases[i] = model.CaseRecord{
-			Name:   "case",
+			CaseID: "case",
 			Params: params,
 			Status: model.StatusImplemented,
 		}
@@ -1141,7 +1151,7 @@ func TestRenderTableBoundsWideAndLargeParamCells(t *testing.T) {
 			},
 		},
 	}
-	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims")
+	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
 	if !strings.Contains(md, sanitize.TruncationMarker) {
 		t.Fatal("expected large composite param cell to truncate with TruncationMarker")
 	}

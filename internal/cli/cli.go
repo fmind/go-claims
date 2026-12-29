@@ -13,7 +13,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/report"
 )
 
 const (
@@ -27,8 +27,8 @@ const usageText = `Usage: go-claims <command> [flags] [packages...] [-- <go test
 Commands:
   generate (gen)  Run go test and write deterministic claims/ reports
   check           Verify committed claims/ reports match test execution
-  preview         Print rendered Markdown to stdout without writing disk
-  schema          Print the embedded Draft 2020-12 JSON Schema v1
+  preview         Print rendered Markdown or JSON to stdout without writing disk
+  schema          Print the embedded Draft 2020-12 JSON Schema v2
   version         Print the go-claims version
   help            Show this help message (supports help <command>)
 
@@ -154,10 +154,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "version", "-v", "--version":
 		return runVersionCmd(rest, stdout, stderr)
 	case "schema":
-		if code, handled := handleZeroArgMeta("schema", "Print the embedded Draft 2020-12 JSON Schema v1", rest, stdout, stderr); handled {
+		if code, handled := handleZeroArgMeta("schema", "Print the embedded Draft 2020-12 JSON Schema v2", rest, stdout, stderr); handled {
 			return code
 		}
-		if _, err := stdout.Write(claims.Schema()); err != nil {
+		if _, err := stdout.Write(report.Schema()); err != nil {
 			if isBrokenPipe(err) {
 				return exitOK
 			}
@@ -237,7 +237,7 @@ func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
 	if *jsonOut {
 		payload := struct {
 			Version string `json:"version"`
-		}{Version: claims.Version()}
+		}{Version: report.Version()}
 		if err := writeJSON(stdout, payload); err != nil {
 			if isBrokenPipe(err) {
 				return exitOK
@@ -247,7 +247,7 @@ func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
 		}
 		return exitOK
 	}
-	if _, err := fmt.Fprintln(stdout, claims.Version()); err != nil && !isBrokenPipe(err) {
+	if _, err := fmt.Fprintln(stdout, report.Version()); err != nil && !isBrokenPipe(err) {
 		return exitFail
 	}
 	return exitOK
@@ -286,22 +286,10 @@ func failUsageWithHint(stderr io.Writer, mode, msg, plainSuffix, jsonHint string
 	return exitUsage
 }
 
-func validateReportInputs(fs *flag.FlagSet, stderr io.Writer, mode string, patterns []string, formatsRaw string, jsonOut, testJSON, asJSON bool) ([]claims.Format, bool) {
-	var fmts []claims.Format
-	if mode != "preview" {
-		if jsonOut && testJSON {
-			_ = failUsage(stderr, mode, "-json cannot be combined with -test-json", true)
-			return nil, false
-		}
-		rawFmts := splitCommaList(formatsRaw)
-		if len(rawFmts) == 0 {
-			_ = failUsage(stderr, mode, "-formats must specify at least one format (json, markdown)", asJSON)
-			return nil, false
-		}
-		fmts = make([]claims.Format, len(rawFmts))
-		for i, f := range rawFmts {
-			fmts[i] = claims.Format(f)
-		}
+func validateReportInputs(fs *flag.FlagSet, stderr io.Writer, mode string, patterns []string, jsonOut, testJSON, asJSON bool) bool {
+	if mode != "preview" && jsonOut && testJSON {
+		_ = failUsage(stderr, mode, "-json cannot be combined with -test-json", true)
+		return false
 	}
 	for _, p := range patterns {
 		if !strings.HasPrefix(p, "-") || p == "-" {
@@ -310,10 +298,10 @@ func validateReportInputs(fs *flag.FlagSet, stderr io.Writer, mode string, patte
 		name, _, _ := strings.Cut(strings.TrimLeft(p, "-"), "=")
 		if fs.Lookup(name) != nil {
 			_ = failUsage(stderr, mode, fmt.Sprintf("flag %q must appear before package patterns", p), asJSON)
-			return nil, false
+			return false
 		}
 	}
-	return fmts, true
+	return true
 }
 
 func setReportUsage(fs *flag.FlagSet, buf *bytes.Buffer, mode string) {
@@ -322,13 +310,13 @@ func setReportUsage(fs *flag.FlagSet, buf *bytes.Buffer, mode string) {
 		switch mode {
 		case "generate":
 			desc = "Run go test and write deterministic claims/ reports (modifies disk)."
-			example = "  go-claims generate ./...\n  go-claims generate -draft ./...\n  go-claims generate ./... -- -tags=acceptance"
+			example = "  go-claims generate ./...\n  go-claims generate -draft ./...\n  go-claims generate -no-markdown ./...\n  go-claims generate ./... -- -tags=acceptance"
 		case "check":
 			desc = "Verify committed claims/ reports match test execution (read-only)."
 			example = "  go-claims check ./...\n  go-claims check -json ./...\n  go-claims check -test-json -race ./... -- -shuffle=on"
 		case "preview":
-			desc = "Print rendered Markdown to stdout without writing disk (read-only, allows -run)."
-			example = "  go-claims preview -run TestAdminAssignsRole ./..."
+			desc = "Print rendered Markdown or JSON to stdout without writing disk (read-only, allows -run)."
+			example = "  go-claims preview -run TestAdminAssignsRole ./...\n  go-claims preview -format json -run TestAdminAssignsRole ./..."
 		}
 		_, _ = fmt.Fprintf(buf, "Usage: go-claims %s [flags] [packages...] [-- <go test flags>]\n\n%s\n\nFlags:\n", mode, desc)
 		fs.PrintDefaults()
@@ -345,22 +333,24 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	setReportUsage(fs, &parseBuf, mode)
 
 	var (
-		dir         = fs.String("dir", "claims", "output directory relative to repository root")
-		root        = fs.String("root", "", "repository root directory (defaults to cwd)")
-		sourceLines = fs.Bool("source-lines", false, "include #L line numbers in source links and JSON")
-		useStdin    = fs.Bool("stdin", false, "read go test -json stream from stdin instead of invoking go test")
-		race        = fs.Bool("race", false, "pass -race to go test")
-		timeout     = fs.Duration("timeout", 0, "abort after duration (e.g. 5m)")
-		formatsRaw  string
-		draft       bool
-		jsonOut     bool
-		testJSON    bool
-		runPat      string
+		dir           = fs.String("dir", "claims", "output directory relative to repository root")
+		root          = fs.String("root", "", "repository root directory (defaults to cwd)")
+		sourceLines   = fs.Bool("source-lines", false, "include #L line numbers in source links and JSON")
+		useStdin      = fs.Bool("stdin", false, "read go test -json stream from stdin instead of invoking go test")
+		race          = fs.Bool("race", false, "pass -race to go test")
+		timeout       = fs.Duration("timeout", 0, "abort after duration (e.g. 5m)")
+		noMarkdown    bool
+		draft         bool
+		jsonOut       bool
+		testJSON      bool
+		runPat        string
+		previewFormat string
 	)
 	if mode == "preview" {
 		fs.StringVar(&runPat, "run", "", "pass -run filter to go test (preview only)")
+		fs.StringVar(&previewFormat, "format", "markdown", "preview output format (markdown or json)")
 	} else {
-		fs.StringVar(&formatsRaw, "formats", "json,markdown", "comma-separated output formats (json,markdown)")
+		fs.BoolVar(&noMarkdown, "no-markdown", false, "omit Markdown reports (claims/json/index.json and module JSON are always written)")
 		fs.BoolVar(&draft, "draft", false, "allow zero claims or all-todo suites")
 		fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON summary on stdout and error envelope on stderr")
 		fs.BoolVar(&testJSON, "test-json", false, "stream raw go test -json events to stdout (omits summary on success)")
@@ -373,8 +363,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	asJSON = jsonOut || asJSON
 	patterns := fs.Args()
 
-	fmts, ok := validateReportInputs(fs, stderr, mode, patterns, formatsRaw, jsonOut, testJSON, asJSON)
-	if !ok {
+	if !validateReportInputs(fs, stderr, mode, patterns, jsonOut, testJSON, asJSON) {
 		return exitUsage
 	}
 	if *timeout < 0 {
@@ -398,12 +387,12 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 	}
 	testArgs = append(testArgs, extraTestArgs...)
 
-	opts := claims.Options{
+	opts := report.Options{
 		Root:        *root,
 		Dir:         *dir,
 		Patterns:    patterns,
 		TestArgs:    testArgs,
-		Formats:     fmts,
+		NoMarkdown:  noMarkdown,
 		SourceLines: *sourceLines,
 		Draft:       draft,
 	}
@@ -414,7 +403,7 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		opts.TestJSON = stdout
 	}
 
-	return dispatchReport(ctx, mode, *dir, opts, jsonOut, testJSON, stdout, stderr)
+	return dispatchReport(ctx, mode, *dir, opts, report.PreviewFormat(previewFormat), jsonOut, testJSON, stdout, stderr)
 }
 
 func handleReportParseErr(stdout, stderr io.Writer, parseBuf *bytes.Buffer, err error, asJSON bool) int {
@@ -434,7 +423,7 @@ func handleReportParseErr(stdout, stderr io.Writer, parseBuf *bytes.Buffer, err 
 	return exitUsage
 }
 
-func writeReportSummaryJSON(stdout, stderr io.Writer, mode, dir string, res claims.Result) int {
+func writeReportSummaryJSON(stdout, stderr io.Writer, mode, dir string, res report.Result) int {
 	payload := struct {
 		Broken      int    `json:"broken"`
 		Command     string `json:"command"`
@@ -466,9 +455,9 @@ func writeReportSummaryJSON(stdout, stderr io.Writer, mode, dir string, res clai
 	return exitOK
 }
 
-func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err error, jsonOut bool) int {
-	if errors.Is(err, claims.ErrInvalidOptions) {
-		if errors.Is(err, claims.ErrNarrowingFlag) {
+func writeReportFailure(stderr io.Writer, mode, dir string, res report.Result, err error, jsonOut bool) int {
+	if errors.Is(err, report.ErrInvalidOptions) {
+		if errors.Is(err, report.ErrNarrowingFlag) {
 			return failUsageWithHint(stderr, mode, err.Error(), "(use go-claims preview for filtered runs)", "Use go-claims preview for filtered runs.", jsonOut)
 		}
 		return failUsage(stderr, mode, err.Error(), jsonOut)
@@ -479,13 +468,16 @@ func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err er
 			Message:   err.Error(),
 		}
 		switch {
-		case errors.Is(err, claims.ErrDrift) || len(res.Diffs) > 0:
+		case errors.Is(err, report.ErrDrift) || len(res.Diffs) > 0:
 			env.ErrorCode = "conflict"
 			env.Diffs = res.Diffs
 			env.Hint = "Run go-claims generate to update committed claims."
-		case errors.Is(err, claims.ErrDraftRequired):
+		case errors.Is(err, report.ErrSchemaVersionMismatch):
+			env.ErrorCode = "schema_version_mismatch"
+			env.Hint = fmt.Sprintf("Remove generated *.md files and %s/json/ (keep %s/CONTEXT.md), then run go-claims generate.", dir, dir)
+		case errors.Is(err, report.ErrDraftRequired):
 			env.Hint = "Pass -draft to allow empty, todo-only, or skipped-only suites."
-		case errors.Is(err, claims.ErrNarrowingFlag):
+		case errors.Is(err, report.ErrNarrowingFlag):
 			env.Hint = "Use go-claims preview for filtered runs."
 		case errors.Is(err, context.DeadlineExceeded):
 			env.ErrorCode = "timeout"
@@ -494,11 +486,11 @@ func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err er
 		return exitFail
 	}
 	switch {
-	case errors.Is(err, claims.ErrDrift):
+	case errors.Is(err, report.ErrDrift):
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v; regenerate with go-claims generate\n", err)
-	case errors.Is(err, claims.ErrDraftRequired):
+	case errors.Is(err, report.ErrDraftRequired):
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v (pass -draft for empty, todo-only, or skipped-only suites)\n", err)
-	case errors.Is(err, claims.ErrNarrowingFlag):
+	case errors.Is(err, report.ErrNarrowingFlag):
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v (use go-claims preview for filtered runs)\n", err)
 	default:
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
@@ -509,7 +501,7 @@ func writeReportFailure(stderr io.Writer, mode string, res claims.Result, err er
 	return exitFail
 }
 
-func writeReportSuccess(stdout, stderr io.Writer, mode, dir string, res claims.Result, jsonOut, testJSON bool) int {
+func writeReportSuccess(stdout, stderr io.Writer, mode, dir string, res report.Result, jsonOut, testJSON bool) int {
 	if jsonOut {
 		return writeReportSummaryJSON(stdout, stderr, mode, dir, res)
 	}
@@ -527,27 +519,27 @@ func writeReportSuccess(stdout, stderr io.Writer, mode, dir string, res claims.R
 	return exitOK
 }
 
-func dispatchReport(ctx context.Context, mode, dir string, opts claims.Options, jsonOut, testJSON bool, stdout, stderr io.Writer) int {
+func dispatchReport(ctx context.Context, mode, dir string, opts report.Options, previewFmt report.PreviewFormat, jsonOut, testJSON bool, stdout, stderr io.Writer) int {
 	switch mode {
 	case "generate":
-		res, err := claims.Generate(ctx, opts)
+		res, err := report.Generate(ctx, opts)
 		if err != nil {
-			return writeReportFailure(stderr, mode, res, err, jsonOut)
+			return writeReportFailure(stderr, mode, dir, res, err, jsonOut)
 		}
 		return writeReportSuccess(stdout, stderr, mode, dir, res, jsonOut, testJSON)
 	case "check":
-		res, err := claims.Check(ctx, opts)
+		res, err := report.Check(ctx, opts)
 		if err != nil {
-			return writeReportFailure(stderr, mode, res, err, jsonOut)
+			return writeReportFailure(stderr, mode, dir, res, err, jsonOut)
 		}
 		return writeReportSuccess(stdout, stderr, mode, dir, res, jsonOut, testJSON)
 	case "preview":
-		res, err := claims.Preview(ctx, opts, stdout)
+		res, err := report.Preview(ctx, opts, previewFmt, stdout)
 		if err != nil {
 			if isBrokenPipe(err) {
 				return exitOK
 			}
-			if errors.Is(err, claims.ErrInvalidOptions) {
+			if errors.Is(err, report.ErrInvalidOptions) {
 				return failUsage(stderr, mode, err.Error(), false)
 			}
 			_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
@@ -560,16 +552,6 @@ func dispatchReport(ctx context.Context, mode, dir string, opts claims.Options, 
 	default:
 		return exitUsage
 	}
-}
-
-func splitCommaList(raw string) []string {
-	var out []string
-	for part := range strings.SplitSeq(raw, ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func splitDashDash(args []string) (before, after []string) {

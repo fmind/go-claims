@@ -24,7 +24,10 @@ import (
 	"github.com/fmind/go-claims"
 )
 
-var modDemo = claims.Module{Slug: "demo", Title: "Demo", Description: "Module.Test demo."}
+var (
+	modDemo = claims.Module{Slug: "demo", Title: "Demo", Description: "Module.Test demo."}
+	secCore = modDemo.Section("Core", "Core section behaviors.")
+)
 
 func TestModHelper(t *testing.T) {
 	modDemo.Test(t, claims.Spec{
@@ -35,11 +38,10 @@ func TestModHelper(t *testing.T) {
 	})
 }
 
-func TestModOverride(t *testing.T) {
-	modDemo.Test(t, claims.Spec{
-		Module: claims.Module{Slug: "override", Title: "Override", Description: "Explicit override."},
-		ID:     "OVR-1",
-		Title:  "Explicit Spec.Module fields take precedence",
+func TestSectionHelper(t *testing.T) {
+	secCore.Test(t, claims.Spec{
+		ID:    "SEC-1",
+		Title: "Section.Test sets caller line and inherits module and section metadata",
 	}, func(c *claims.C) {
 		c.Note("ok")
 	})
@@ -77,15 +79,124 @@ func TestSkippedCaseReasonRedactsSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(demoJSON), `"path": "claim_modtest_test.go"`) || !strings.Contains(string(demoJSON), `"line": 11`) {
-		t.Fatalf("expected claim_modtest_test.go:11 for modDemo.Test, got:\n%s", string(demoJSON))
+	if !strings.Contains(string(demoJSON), `"path": "claim_modtest_test.go"`) || !strings.Contains(string(demoJSON), `"line": 14`) {
+		t.Fatalf("expected claim_modtest_test.go:14 for modDemo.Test, got:\n%s", string(demoJSON))
 	}
-	overrideJSON, err := os.ReadFile(filepath.Join(repo, "claims", "json", "override.json"))
-	if err != nil {
-		t.Fatal(err)
+	if !strings.Contains(string(demoJSON), `"section": "Core"`) || !strings.Contains(string(demoJSON), `"section_description": "Core section behaviors."`) || !strings.Contains(string(demoJSON), `"line": 23`) {
+		t.Fatalf("expected Section.Test metadata and line 23 in demo.json, got:\n%s", string(demoJSON))
 	}
-	if !strings.Contains(string(overrideJSON), `"title": "Override"`) {
-		t.Fatalf("expected explicit Spec.Module override in override.json, got:\n%s", string(overrideJSON))
+}
+
+func TestSectionRequiresTitleAndSlugRejectsBadHyphens(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Section.Test rejects empty section title", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_badsec_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Title: "BadSec"}
+
+func TestEmptySectionTitle(t *testing.T) {
+	mod.Section("  ", "desc").Test(t, claims.Spec{ID: "BS-1", Title: "Bad section"}, func(c *claims.C) {})
+}
+`,
+		})
+		out, code := runGoTestCmd(t, repo, "./...")
+		if code == 0 || !strings.Contains(out, "claims.Section.Test: section title is required") {
+			t.Fatalf("expected empty section title error (code=%d):\n%s", code, out)
+		}
+	})
+
+	t.Run("Section.Test rejects zero-value unbound Section", func(t *testing.T) {
+		t.Parallel()
+		repo := writeTempModule(t, map[string]string{
+			"claim_zerosec_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestZeroSection(t *testing.T) {
+	var sec claims.Section
+	sec.Test(t, claims.Spec{ID: "ZS-1", Title: "Unbound section"}, func(c *claims.C) {})
+}
+`,
+		})
+		out, code := runGoTestCmd(t, repo, "./...")
+		if code == 0 || !strings.Contains(out, "Module.Section") {
+			t.Fatalf("expected unbound section error pointing to Module.Section (code=%d):\n%s", code, out)
+		}
+	})
+
+	t.Run("Section.Test derived claim ID scrubs DSN, HTML comments, ANSI, and host paths", func(t *testing.T) {
+		t.Parallel()
+		secPw := "synth-sec-id-pw-7712"
+		repo := writeTempModule(t, map[string]string{
+			"claim_secid_test.go": `package demo_test
+
+import (
+	"os"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Title: "SecID"}
+
+func TestDerivedID(t *testing.T) {
+	wd, _ := os.Getwd()
+	sec := mod.Section("Conn \x1b[31mpostgres://admin:` + secPw + `@db.local/app\x1b[0m <!-- hidden-comment --> "+wd, "Desc.")
+	sec.Test(t, claims.Spec{Title: "Derived ID stays scrubbed"}, func(c *claims.C) {
+		c.Note("ok")
+	})
+}
+`,
+		})
+		if _, stderr, code := runCLICmd(t, repo, "generate", "./..."); code != 0 {
+			t.Fatalf("generate failed: %s", stderr)
+		}
+		raw, err := os.ReadFile(filepath.Join(repo, "claims", "json", "secid.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		js := string(raw)
+		lowerJS := strings.ToLower(js)
+		for _, leak := range []string{strings.ToLower(secPw), "hidden-comment", "31m", strings.ToLower(filepath.Base(repo))} {
+			if strings.Contains(lowerJS, leak) {
+				t.Fatalf("derived claim ID or section leaked %q:\n%s", leak, js)
+			}
+		}
+	})
+
+	for _, badSlug := range []string{"-lead", "trail-", "a--b"} {
+		t.Run("Module.Test rejects slug "+badSlug, func(t *testing.T) {
+			t.Parallel()
+			repo := writeTempModule(t, map[string]string{
+				"claim_badslug_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "` + badSlug + `", Title: "BadSlug"}
+
+func TestBadSlug(t *testing.T) {
+	mod.Test(t, claims.Spec{ID: "SLUG-1", Title: "Bad slug"}, func(c *claims.C) {})
+}
+`,
+			})
+			out, code := runGoTestCmd(t, repo, "./...")
+			if code == 0 || !strings.Contains(out, "claims.Module.Test: invalid or reserved module slug") {
+				t.Fatalf("expected invalid module slug error for %q (code=%d):\n%s", badSlug, code, out)
+			}
+		})
 	}
 }
 
@@ -108,11 +219,10 @@ var mod = claims.Module{Slug: "tagscrub", Title: "TagScrub", Description: "Tag t
 func TestLongTag(t *testing.T) {
 	secret := "` + longSecret + `"
 	specTag := strings.Repeat("p", 40) + secret
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "TAG-LONG",
-		Title:  "Long tag scrubs runtime secret before 64-byte truncation",
-		Tags:   []string{specTag},
+	mod.Test(t, claims.Spec{
+		ID:    "TAG-LONG",
+		Title: "Long tag scrubs runtime secret before 64-byte truncation",
+		Tags:  []string{specTag},
 	}, func(c *claims.C) {
 		c.Record("tok", claims.Mask(secret))
 	})
@@ -120,10 +230,9 @@ func TestLongTag(t *testing.T) {
 
 func TestParentSecretInCase(t *testing.T) {
 	parentSec := "` + parentSecret + `"
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "PAR-SEC",
-		Title:  "Parent secret propagates into sub-cases",
+	mod.Test(t, claims.Spec{
+		ID:    "PAR-SEC",
+		Title: "Parent secret propagates into sub-cases",
 	}, func(c *claims.C) {
 		c.Redact(claims.Mask(parentSec))
 		c.Case(claims.Case{
@@ -172,10 +281,9 @@ import (
 var mod = claims.Module{Slug: "case", Title: "Case", Description: "Case safety."}
 
 func TestCaseSafety(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "CASE-1",
-		Title:  "Subcase safety",
+	mod.Test(t, claims.Spec{
+		ID:    "CASE-1",
+		Title: "Subcase safety",
 	}, func(c *claims.C) {
 		wd, _ := os.Getwd()
 		c.Case(claims.Case{
@@ -246,7 +354,7 @@ import (
 var mod = claims.Module{Slug: "sub", Title: "Sub", Description: "Sub package."}
 
 func TestSub(t *testing.T) {
-	claims.Test(t, claims.Spec{Module: mod, ID: "SUB-1", Title: "Trimpath works"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "SUB-1", Title: "Trimpath works"}, func(c *claims.C) {
 		wd, _ := os.Getwd()
 		repoRoot := filepath.Clean(filepath.Join(wd, "..", ".."))
 		c.Record("file", filepath.Join(repoRoot, "data.txt"))
@@ -287,7 +395,7 @@ var mod = claims.Module{Slug: "sub", Title: "Sub", Description: "Sub package."}
 
 func TestSub(t *testing.T) {
 	t.Chdir("../..")
-	claims.Test(t, claims.Spec{Module: mod, ID: "SUB-TAB", Title: "Tab module directive works"}, func(c *claims.C) {
+	mod.Test(t, claims.Spec{ID: "SUB-TAB", Title: "Tab module directive works"}, func(c *claims.C) {
 		c.Record("ok", true)
 	})
 }
@@ -335,10 +443,9 @@ import (
 var mod = claims.Module{Slug: "bigint", Title: "BigInt", Description: "Integer formatting."}
 
 func TestBigInt(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "INT-1",
-		Title:  "Large integers render without scientific notation",
+	mod.Test(t, claims.Spec{
+		ID:    "INT-1",
+		Title: "Large integers render without scientific notation",
 	}, func(c *claims.C) {
 		c.Record("rows", 1_000_000)
 		c.Record("i64_hi", int64(9007199254740993))
@@ -348,10 +455,9 @@ func TestBigInt(t *testing.T) {
 }
 
 func TestBigIntCase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "INT-2",
-		Title:  "Large integers in case params and records render without scientific notation",
+	mod.Test(t, claims.Spec{
+		ID:    "INT-2",
+		Title: "Large integers in case params and records render without scientific notation",
 	}, func(c *claims.C) {
 		c.Case(claims.Case{
 			Name:   "million",
@@ -427,8 +533,7 @@ func (r rawString) Raw() any { return string(r) }
 var mod = claims.Module{Slug: "rawtype", Title: "RawType", Description: "Unrelated Raw method stays unmasked."}
 
 func TestUnrelatedRawNotMasked(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "RAW-1",
 		Title:  "Unrelated type with Raw method is not treated as MaskedValue",
 		Status: claims.Implemented,
@@ -477,8 +582,7 @@ import (
 var mod = claims.Module{Slug: "nilfn", Title: "NilFn", Description: "Nil callback guard."}
 
 func TestNilBody(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "NIL-1",
 		Title:  "Nil callback must fail fast",
 		Status: ` + tc.status + `,
@@ -510,8 +614,7 @@ import (
 var mod = claims.Module{Slug: "nilskip", Title: "NilSkip", Description: "Skipped nil callback."}
 
 func TestNilSkipped(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "NIL-SKIP",
 		Title:  "Skipped spec may omit callback",
 		Status: claims.Skipped,
@@ -548,10 +651,9 @@ import (
 var mod = claims.Module{Slug: "nilcase", Title: "NilCase", Description: "Nil case callback guard."}
 
 func TestNilCase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "NIL-CASE",
-		Title:  "Nil case callback must fail fast",
+	mod.Test(t, claims.Spec{
+		ID:    "NIL-CASE",
+		Title: "Nil case callback must fail fast",
 	}, func(c *claims.C) {
 		c.Case(claims.Case{
 			Name:   "case-` + sec + `",
@@ -589,10 +691,9 @@ import (
 var mod = claims.Module{Slug: "nilcaseskip", Title: "NilCaseSkip", Description: "Skipped nil case."}
 
 func TestNilSkippedCase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "NIL-CSKIP",
-		Title:  "Skipped case may omit callback",
+	mod.Test(t, claims.Spec{
+		ID:    "NIL-CSKIP",
+		Title: "Skipped case may omit callback",
 	}, func(c *claims.C) {
 		c.Case(claims.Case{Name: "later", Status: claims.Skipped, Reason: "deferred"}, nil)
 	})
@@ -617,10 +718,9 @@ import (
 var mod = claims.Module{Slug: "nilstep", Title: "NilStep", Description: "Nil step callback guard."}
 
 func TestNilStep(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "NIL-STEP",
-		Title:  "Nil step callback must fail fast",
+	mod.Test(t, claims.Spec{
+		ID:    "NIL-STEP",
+		Title: "Nil step callback must fail fast",
 	}, func(c *claims.C) {
 		c.Step("missing body", nil)
 	})
@@ -653,8 +753,7 @@ import (
 var mod = claims.Module{Slug: "todomisuse", Title: "TodoMisuse", Description: "Todo misuse guards."}
 
 func TestTodoNilStep(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "TM-STEP",
 		Title:  "Nil Step inside Todo fails loudly",
 		Status: claims.Todo,
@@ -665,8 +764,7 @@ func TestTodoNilStep(t *testing.T) {
 }
 
 func TestTodoInvalidRecord(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "TM-REC",
 		Title:  "Invalid Record inside Todo fails loudly",
 		Status: claims.Todo,
@@ -712,10 +810,9 @@ import (
 var mod = claims.Module{Slug: "big", Title: "Big", Description: "Oversized claim chunking."}
 
 func TestBigClaimEvent(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "BIG-1",
-		Title:  "Oversized event round-trips cleanly via claims.event.part",
+	mod.Test(t, claims.Spec{
+		ID:    "BIG-1",
+		Title: "Oversized event round-trips cleanly via claims.event.part",
 	}, func(c *claims.C) {
 		for i := range 30 {
 			c.Note(fmt.Sprintf("item-%02d ", i) + strings.Repeat("word ", 30))
@@ -781,8 +878,7 @@ import (
 var mod = claims.Module{Slug: "todoctx", Title: "TodoCtx", Description: "Todo context lifecycle."}
 
 func TestTodoCtxCleanup(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
+	mod.Test(t, claims.Spec{
 		ID:     "TCTX-1",
 		Title:  "Todo context cancels before cleanup waits",
 		Status: claims.Todo,
@@ -817,10 +913,9 @@ import (
 
 func runWrappedClaim(t *testing.T, id string) {
 	t.Helper()
-	claims.Test(t, claims.Spec{
-		Module: claims.Module{Title: "Wrapped"},
-		ID:     id,
-		Title:  "Helper attributes claim file",
+	(claims.Module{Title: "Wrapped"}).Test(t, claims.Spec{
+		ID:    id,
+		Title: "Helper attributes claim file",
 	}, func(c *claims.C) {
 		c.Note("ok")
 	})
@@ -902,10 +997,9 @@ import (
 var mod = claims.Module{Slug: "bigcase", Title: "BigCase", Description: "Large anonymous case chunking."}
 
 func TestBigAnonymousCase(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "BIGC-1",
-		Title:  "Anonymous case with large params chunks cleanly",
+	mod.Test(t, claims.Spec{
+		ID:    "BIGC-1",
+		Title: "Anonymous case with large params chunks cleanly",
 	}, func(c *claims.C) {
 		c.Case(claims.Case{
 			Params: claims.Params{
@@ -956,10 +1050,9 @@ import (
 var mod = claims.Module{Slug: "casename", Title: "CaseName", Description: "Case name preservation."}
 
 func TestCaseNames(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module: mod,
-		ID:     "CN-1",
-		Title:  "Named cases keep scrubbed names and anonymous cases omit name",
+	mod.Test(t, claims.Spec{
+		ID:    "CN-1",
+		Title: "Named cases keep scrubbed names and anonymous cases omit case_id",
 	}, func(c *claims.C) {
 		c.Redact(claims.Mask("` + sec + `"))
 		c.Case(claims.Case{
@@ -995,8 +1088,8 @@ func TestCaseNames(t *testing.T) {
 	if strings.Contains(js, sec) {
 		t.Fatalf("casename.json leaked secret %q:\n%s", sec, js)
 	}
-	if !strings.Contains(js, `"name": "named-***"`) {
-		t.Fatalf("casename.json missing scrubbed case name:\n%s", js)
+	if !strings.Contains(js, `"case_id": "named-***"`) {
+		t.Fatalf("casename.json missing scrubbed case_id:\n%s", js)
 	}
 	var report struct {
 		Claims []struct {
@@ -1009,11 +1102,11 @@ func TestCaseNames(t *testing.T) {
 	if len(report.Claims) != 1 || len(report.Claims[0].Cases) != 2 {
 		t.Fatalf("unexpected cases: %s", js)
 	}
-	if _, hasName := report.Claims[0].Cases[0]["name"]; hasName {
-		t.Fatalf("anonymous case emitted name property: %#v", report.Claims[0].Cases[0])
+	if _, hasID := report.Claims[0].Cases[0]["case_id"]; hasID {
+		t.Fatalf("anonymous case emitted case_id property: %#v", report.Claims[0].Cases[0])
 	}
-	if got := report.Claims[0].Cases[1]["name"]; got != "named-***" {
-		t.Fatalf("named case name = %#v, want %q", got, "named-***")
+	if got := report.Claims[0].Cases[1]["case_id"]; got != "named-***" {
+		t.Fatalf("named case case_id = %#v, want %q", got, "named-***")
 	}
 
 	rawMD, err := os.ReadFile(filepath.Join(repo, "claims", "casename.md"))
@@ -1023,5 +1116,51 @@ func TestCaseNames(t *testing.T) {
 	md := string(rawMD)
 	if strings.Contains(md, sec) || !strings.Contains(md, "| Case") || !strings.Contains(md, "named-***") {
 		t.Fatalf("unexpected casename.md:\n%s", md)
+	}
+}
+
+func TestVersionContract(t *testing.T) {
+	t.Parallel()
+
+	if strings.TrimSpace(claims.Version()) == "" {
+		t.Error("Version() returned empty string")
+	}
+	if strings.HasPrefix(claims.Version(), "v") {
+		t.Errorf("Version() = %q, want no leading \"v\" prefix", claims.Version())
+	}
+}
+
+func TestCheckAllTodoMissingReportsDraftHint(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_alltodo_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Title: "AllTodo", Description: "All todo."}
+
+func TestOnlyTodo(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:     "AT-1",
+		Title:  "Planned claim",
+		Status: claims.Todo,
+		Reason: "not yet built",
+	}, func(c *claims.C) {
+		c.Fatal("not implemented")
+	})
+}
+`,
+	})
+
+	_, stderr, code := runCLICmd(t, repo, "check", "./...")
+	if code == 0 {
+		t.Fatal("expected check without -draft on all-todo suite to fail")
+	}
+	if !strings.Contains(stderr, "-draft") {
+		t.Fatalf("expected check on all-todo suite to suggest -draft, got:\n%s", stderr)
 	}
 }

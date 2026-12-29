@@ -1,4 +1,4 @@
-package claims_test
+package report_test
 
 import (
 	"encoding/json/v2"
@@ -10,13 +10,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/report"
 )
 
 func TestSchemaReturnsDefensiveCopy(t *testing.T) {
 	t.Parallel()
 
-	first := claims.Schema()
+	first := report.Schema()
 	if len(first) == 0 {
 		t.Fatal("Schema() returned empty slice")
 	}
@@ -29,30 +29,28 @@ func TestSchemaReturnsDefensiveCopy(t *testing.T) {
 	}
 
 	first[0] = 'X'
-	second := claims.Schema()
+	second := report.Schema()
 	if second[0] != '{' {
 		t.Error("mutating Schema() return slice mutated embedded schema")
 	}
-	if claims.SchemaVersion != 1 {
-		t.Errorf("SchemaVersion = %d, want 1", claims.SchemaVersion)
+	if report.SchemaVersion != 2 {
+		t.Errorf("SchemaVersion = %d, want 2", report.SchemaVersion)
 	}
-	if strings.TrimSpace(claims.Version()) == "" {
-		t.Error("Version() returned empty string")
-	}
-	if strings.HasPrefix(claims.Version(), "v") {
-		t.Errorf("Version() = %q, want no leading \"v\" prefix", claims.Version())
+	if strings.TrimSpace(report.Version()) == "" || strings.HasPrefix(report.Version(), "v") {
+		t.Errorf("Version() = %q, want non-empty string without leading v", report.Version())
 	}
 }
 
-func TestCommittedReportsValidateAgainstSchemaV1(t *testing.T) {
+func TestCommittedReportsValidateAgainstSchemaV2(t *testing.T) {
 	t.Parallel()
 
 	var schema map[string]any
-	if err := json.Unmarshal(claims.Schema(), &schema); err != nil {
+	if err := json.Unmarshal(report.Schema(), &schema); err != nil {
 		t.Fatalf("unmarshal schema: %v", err)
 	}
 	defs, _ := schema["$defs"].(map[string]any)
-	entries, err := os.ReadDir(filepath.Join("claims", "json"))
+	claimsJSONDir := filepath.Join(repoRootDir(t), "claims", "json")
+	entries, err := os.ReadDir(claimsJSONDir)
 	if err != nil {
 		t.Fatalf("read claims/json: %v", err)
 	}
@@ -63,7 +61,7 @@ func TestCommittedReportsValidateAgainstSchemaV1(t *testing.T) {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join("claims", "json", entry.Name()))
+		raw, err := os.ReadFile(filepath.Join(claimsJSONDir, entry.Name()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,15 +84,16 @@ import (
 	"github.com/fmind/go-claims"
 )
 
-var modEdge = claims.Module{Slug: "edge", Title: "Edge", Description: "Edge schema coverage."}
+var (
+	modEdge   = claims.Module{Title: "Edge", Description: "Edge schema coverage."}
+	secMatrix = modEdge.Section("Matrix", "Many cases and open item.")
+)
 
 func TestEdgeSuite(t *testing.T) {
-	claims.Test(t, claims.Spec{
-		Module:  modEdge,
-		Section: claims.Section{Title: "Matrix", Description: "Many cases and open item."},
-		ID:      "EDGE-1",
-		Title:   "Parameterized edge cases",
-		Tags:    []string{"edge", "schema"},
+	secMatrix.Test(t, claims.Spec{
+		ID:    "EDGE-1",
+		Title: "Parameterized edge cases",
+		Tags:  []string{"edge", "schema"},
 	}, func(c *claims.C) {
 		for i := range 102 {
 			st := claims.Implemented
@@ -120,8 +119,12 @@ func TestEdgeSuite(t *testing.T) {
 }
 `,
 	})
-	if _, stderr, code := runCLICmd(t, repo, "generate", "-draft", "-source-lines", "./..."); code != 0 {
-		t.Fatalf("edge generate failed: %s", stderr)
+	if _, err := report.Generate(t.Context(), report.Options{
+		Root:        repo,
+		Draft:       true,
+		SourceLines: true,
+	}); err != nil {
+		t.Fatalf("edge Generate() failed: %v", err)
 	}
 	for _, name := range []string{"index.json", "edge.json"} {
 		raw, err := os.ReadFile(filepath.Join(repo, "claims", "json", name))
@@ -135,9 +138,19 @@ func TestEdgeSuite(t *testing.T) {
 		if err := validateSchemaNode(doc, schema, defs); err != nil {
 			t.Fatalf("edge %s failed schema validation: %v", name, err)
 		}
-		if name == "edge.json" && !strings.Contains(string(raw), `"name": "case-000"`) {
-			t.Fatalf("edge.json missing preserved case name:\n%s", raw)
+		if name == "edge.json" && !strings.Contains(string(raw), `"case_id": "case-000"`) {
+			t.Fatalf("edge.json missing preserved case_id:\n%s", raw)
 		}
+		if name == "index.json" && strings.Contains(string(raw), `"anchor"`) {
+			t.Fatalf("index.json should not emit anchor in Schema v2:\n%s", raw)
+		}
+	}
+	readmeRaw, err := os.ReadFile(filepath.Join(repo, "claims", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readmeRaw), "[EDGE-1: Parameterized edge cases](edge.md#edge-1-parameterized-edge-cases)") {
+		t.Fatalf("claims/README.md missing wired open-item heading anchor:\n%s", readmeRaw)
 	}
 }
 
