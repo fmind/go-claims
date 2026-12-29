@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,30 +21,58 @@ func TestShortPackageName(t *testing.T) {
 	}
 }
 
-func TestHasCovData(t *testing.T) {
+func TestCollectCovDirs(t *testing.T) {
 	t.Parallel()
 
-	empty := t.TempDir()
-	ok, err := hasCovData(empty)
-	if err != nil || ok {
-		t.Fatalf("hasCovData(empty) = (%v, %v), want (false, nil)", ok, err)
+	root := t.TempDir()
+	dirs, err := collectCovDirs(root)
+	if err != nil || len(dirs) != 0 {
+		t.Fatalf("collectCovDirs(empty) = (%v, %v), want empty", dirs, err)
 	}
-	if err := os.Mkdir(filepath.Join(empty, "sub"), 0o755); err != nil {
+	subA := filepath.Join(root, "run-a")
+	subB := filepath.Join(root, "nested", "main-b")
+	for _, dir := range []string{subA, subB} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "covmeta.1"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "empty-dir"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	ok, err = hasCovData(empty)
-	if err != nil || ok {
-		t.Fatalf("hasCovData(dir-only) = (%v, %v), want (false, nil)", ok, err)
+	got, err := collectCovDirs(root)
+	want := []string{subA, subB}
+	slices.Sort(want)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("collectCovDirs() = (%v, %v), want (%v, nil)", got, err, want)
 	}
-	if err := os.WriteFile(filepath.Join(empty, "covmeta.1"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
+	if _, err := collectCovDirs(filepath.Join(root, "missing")); err == nil {
+		t.Fatal("collectCovDirs(missing) expected error")
 	}
-	ok, err = hasCovData(empty)
-	if err != nil || !ok {
-		t.Fatalf("hasCovData(file) = (%v, %v), want (true, nil)", ok, err)
+}
+
+func TestSummarizeTestJSON(t *testing.T) {
+	t.Parallel()
+
+	mod := "github.com/fmind/go-claims"
+	raw := []byte(strings.Join([]string{
+		`{"Action":"pass","Package":"github.com/fmind/go-claims","Test":"TestA","Elapsed":0.01}`,
+		`{"Action":"pass","Package":"github.com/fmind/go-claims","Elapsed":0.12}`,
+		`{"Action":"output","Package":"github.com/fmind/go-claims/internal/cli","Output":"boom\n"}`,
+		`{"Action":"fail","Package":"github.com/fmind/go-claims/internal/cli","Elapsed":0.25}`,
+	}, "\n"))
+	var out, errBuf bytes.Buffer
+	summarizeTestJSON(mod, raw, false, &out, &errBuf)
+	if !strings.Contains(out.String(), "Tests: 1 passed across 1 packages") || !strings.Contains(out.String(), "ok  \t.") {
+		t.Fatalf("pass summary unexpected: %q", out.String())
 	}
-	if _, err := hasCovData(filepath.Join(empty, "missing")); err == nil {
-		t.Fatal("hasCovData(missing) expected error")
+	out.Reset()
+	errBuf.Reset()
+	summarizeTestJSON(mod, raw, true, &out, &errBuf)
+	if !strings.Contains(errBuf.String(), "FAIL\tinternal/cli") || !strings.Contains(errBuf.String(), "boom") {
+		t.Fatalf("fail summary unexpected: %q", errBuf.String())
 	}
 }
 
@@ -140,7 +169,7 @@ func TestListProductionPackagesAndRunErrors(t *testing.T) {
 		t.Fatal("expected error when go.mod is missing")
 	}
 	var out, errBuf bytes.Buffer
-	if err := run(t.Context(), t.TempDir(), &out, &errBuf); err == nil {
+	if err := run(t.Context(), t.TempDir(), false, &out, &errBuf); err == nil {
 		t.Fatal("expected run() error without go.mod")
 	}
 	if err := os.WriteFile(filepath.Join(repo, "demo_test.go"), []byte("package covdemo_test\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n"), 0o644); err != nil {
@@ -148,7 +177,7 @@ func TestListProductionPackagesAndRunErrors(t *testing.T) {
 	}
 	out.Reset()
 	errBuf.Reset()
-	if err := run(t.Context(), repo, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "black-box GOCOVERDIR is empty") {
+	if err := run(t.Context(), repo, false, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "black-box GOCOVERDIR is empty") {
 		t.Fatalf("run(no blackbox covdata) err = %v, want empty black-box GOCOVERDIR error", err)
 	}
 }
