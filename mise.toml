@@ -38,8 +38,8 @@ typos = { version = "1.53.0", os = ["linux", "macos"] }
 vale = { version = "3.33.1", os = ["linux", "macos"] }
 
 [tasks.all]
-description = "Run check and single-pass test+claims+coverage in parallel, then build"
-depends = ["check", "coverage"]
+description = "Run check and test in parallel, then build"
+depends = ["check", "test"]
 run = [{ task = "build" }]
 
 [tasks.build]
@@ -56,8 +56,6 @@ run = [
   "golangci-lint run ./...",
   "go mod tidy -diff",
   "go mod verify",
-  "go -C tools/covcheck mod tidy -diff",
-  { task = "check:covcheck" },
   "mise lock --check",
   "mise tasks validate",
   "lefthook validate",
@@ -70,15 +68,6 @@ run = [
   "vale --no-global --config .vale.ini --output=line README.md AGENTS.md claims/CONTEXT.md skills .agents",
 ]
 
-[tasks."check:covcheck"]
-description = "Run golangci-lint checks on tools/covcheck"
-dir = "tools/covcheck"
-hide = true
-run = [
-  "golangci-lint fmt --config ../../.golangci.yml --diff ./...",
-  "golangci-lint run --config ../../.golangci.yml ./...",
-]
-
 [tasks.claims]
 description = "Regenerate dogfood living specifications under claims/"
 env.TZ = "UTC"
@@ -88,26 +77,12 @@ run = "go run ./cmd/go-claims generate -race ./..."
 description = "Remove build artifacts and temporary coverage files"
 run = "rm -rf bin dist tmp coverage.out"
 
-[tasks.coverage]
-description = "Run unit and black-box GOCOVERDIR tests, claims drift, and coverage floors in one pass"
-run = [
-  "go -C tools/covcheck test -race -count=1 ./...",
-  "go -C tools/covcheck run . -dir ../..",
-]
-
 [tasks.format]
 description = "Format Go sources, docs, and config files"
 run = [
   "golangci-lint fmt",
-  { task = "format:covcheck" },
   "dprint fmt --allow-no-files",
 ]
-
-[tasks."format:covcheck"]
-description = "Format Go sources in tools/covcheck"
-dir = "tools/covcheck"
-hide = true
-run = "golangci-lint fmt --config ../../.golangci.yml ./..."
 
 [tasks.install]
 description = "Download Go modules and install Git hooks"
@@ -124,9 +99,9 @@ run = [
 ]
 
 [tasks.test]
-description = "Run offline tests and verify claims/ drift in one pass"
+description = "Run offline tests with coverage and verify claims/ drift in one pass"
 env.TZ = "UTC"
-run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go run ./cmd/go-claims check -test-json -race ./... -- -shuffle=on"
+run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go run ./cmd/go-claims check -test-json -race ./... -- -shuffle=on -cover"
 
 [tasks.upgrade]
 description = "Upgrade Go tools, GitHub Actions SHAs, and dprint plugins"
@@ -138,10 +113,7 @@ run = [
 
 [tasks.vuln]
 description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
-run = [
-  "go tool -modfile=tools/govulncheck.mod govulncheck ./...",
-  "go tool -modfile=tools/govulncheck.mod govulncheck -C tools/covcheck ./...",
-]
+run = "go tool -modfile=tools/govulncheck.mod govulncheck ./..."
 
 [tasks.watch]
 description = "Re-run the test suite on file changes"

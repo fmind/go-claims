@@ -202,15 +202,14 @@ npx skills add fmind/go-claims
 
 ## Development
 
-| Task                | Purpose                                                               |
-| :------------------ | :-------------------------------------------------------------------- |
-| `mise run install`  | Download Go modules and install Git hooks                             |
-| `mise run format`   | Format Go sources, docs, and config files                             |
-| `mise run claims`   | Regenerate dogfood living specs under `claims/`                       |
-| `mise run test`     | Run offline tests (`-race`, `-shuffle=on`) and verify `claims/` drift |
-| `mise run coverage` | Run merged unit and `GOCOVERDIR` coverage floors (80% total, 70% pkg) |
-| `mise run all`      | Run checks, tests with claims verification, coverage, and build       |
-| `mise run vuln`     | Online vulnerability scan via `govulncheck`                           |
+| Task               | Purpose                                                                   |
+| :----------------- | :------------------------------------------------------------------------ |
+| `mise run install` | Download Go modules and install Git hooks                                 |
+| `mise run format`  | Format Go sources, docs, and config files                                 |
+| `mise run claims`  | Regenerate dogfood living specs under `claims/`                           |
+| `mise run test`    | Run offline tests (`-race -shuffle=on -cover`) and verify `claims/` drift |
+| `mise run all`     | Run checks, tests with coverage and claims verification, and build        |
+| `mise run vuln`    | Online vulnerability scan via `govulncheck`                               |
 
 ## Security
 

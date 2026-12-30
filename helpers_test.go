@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -32,12 +31,7 @@ func TestMain(m *testing.M) {
 		binName += ".exe"
 	}
 	bin := filepath.Join(dir, binName)
-	buildArgs := []string{"build", "-trimpath"}
-	if os.Getenv("GO_CLAIMS_TEST_GOCOVERDIR") != "" {
-		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg=github.com/fmind/go-claims/...")
-	}
-	buildArgs = append(buildArgs, "-o", bin, "./cmd/go-claims")
-	cmd := exec.CommandContext(context.Background(), "go", buildArgs...)
+	cmd := exec.CommandContext(context.Background(), "go", "build", "-trimpath", "-o", bin, "./cmd/go-claims")
 	if out, buildErr := cmd.CombinedOutput(); buildErr != nil {
 		errCLIBuild = fmt.Errorf("build cmd/go-claims: %w: %s", buildErr, string(out))
 	} else {
@@ -137,11 +131,7 @@ func runCLICmd(tb testing.TB, workDir string, args ...string) (stdout, stderr st
 	bin := buildCLIBinary(tb)
 	cmd := exec.CommandContext(tb.Context(), bin, args...)
 	cmd.Dir = workDir
-	env := cleanGoEnv(tb)
-	if covDir := os.Getenv("GO_CLAIMS_TEST_GOCOVERDIR"); covDir != "" {
-		env = append(env, "GOCOVERDIR="+covDir)
-	}
-	cmd.Env = env
+	cmd.Env = cleanGoEnv(tb)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -157,15 +147,7 @@ func runCLICmd(tb testing.TB, workDir string, args ...string) (stdout, stderr st
 
 func runGoTestCmd(tb testing.TB, workDir string, args ...string) (output string, exitCode int) {
 	tb.Helper()
-	fullArgs := []string{"test"}
-	covDir := os.Getenv("GO_CLAIMS_TEST_GOCOVERDIR")
-	if covDir != "" && !slices.Contains(args, "-args") {
-		fullArgs = append(fullArgs, "-cover", "-covermode=atomic", "-coverpkg=github.com/fmind/go-claims")
-	}
-	fullArgs = append(fullArgs, args...)
-	if covDir != "" && !slices.Contains(args, "-args") {
-		fullArgs = append(fullArgs, "-args", "-test.gocoverdir="+covDir)
-	}
+	fullArgs := append([]string{"test"}, args...)
 	cmd := exec.CommandContext(tb.Context(), "go", fullArgs...)
 	cmd.Dir = workDir
 	cmd.Env = cleanGoEnv(tb)

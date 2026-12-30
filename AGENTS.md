@@ -27,10 +27,9 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 
 - **Install**: `mise run install`
 - **Format**: `mise run format`
-- **Test**: `mise run test` (offline suite and `claims/` drift check)
+- **Test**: `mise run test` (offline suite with coverage and `claims/` drift check)
 - **Focused test**: `TZ=UTC go test -race -count=1 -run TestName ./...`
 - **Regenerate claims**: `mise run claims`
-- **Coverage gate**: `mise run coverage` (merged unit and `GOCOVERDIR` binary coverage)
 - **Vulnerability scan (online)**: `mise run vuln`
 - **Full gate**: `mise run all` (list all via `mise tasks`)
 - **Release**: follow [.agents/skills/release/SKILL.md](.agents/skills/release/SKILL.md)
@@ -44,7 +43,6 @@ Generated reports under `claims/` are committed contracts verified by `mise run 
 
 - **Root package, `report/`, & `cmd/go-claims/`**: Pure authoring SDK, programmatic reporting API with embedded Schema v2 (`report/schemas/v2.json`), and thin CLI frontend.
 - **`internal/`**: Cohesive internals for schema modeling, sanitization, rendering, confined storage, test running, and CLI wiring.
-- **`tools/covcheck/`**: Separate Go module enforcing merged unit and `GOCOVERDIR` coverage floors.
 - **`skills/go-claims/SKILL.md` & `.agents/skills/`**: Bundled user skill and repo release procedure.
 - **`claim_*_test.go` & `claims/`**: Dogfood black-box specs and committed living specifications (`claims/CONTEXT.md` is hand-written).
 - **`testdata/`**: Fixture modules exercised offline by the acceptance suite.

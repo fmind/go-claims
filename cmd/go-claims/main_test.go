@@ -31,12 +31,7 @@ func TestMain(m *testing.M) {
 		name += ".exe"
 	}
 	bin := filepath.Join(dir, name)
-	buildArgs := []string{"build", "-trimpath"}
-	if os.Getenv("GO_CLAIMS_TEST_GOCOVERDIR") != "" {
-		buildArgs = append(buildArgs, "-cover", "-covermode=atomic", "-coverpkg=github.com/fmind/go-claims/...")
-	}
-	buildArgs = append(buildArgs, "-o", bin, ".")
-	cmd := exec.CommandContext(context.Background(), "go", buildArgs...)
+	cmd := exec.CommandContext(context.Background(), "go", "build", "-trimpath", "-o", bin, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		errBuild = fmt.Errorf("build go-claims binary: %w: %s", err, out)
 	} else {
@@ -54,9 +49,6 @@ func runBin(t *testing.T, workDir string, args ...string) (stdout, stderr string
 	cmd := exec.CommandContext(t.Context(), binPath, args...)
 	if workDir != "" {
 		cmd.Dir = workDir
-	}
-	if covDir := os.Getenv("GO_CLAIMS_TEST_GOCOVERDIR"); covDir != "" {
-		cmd.Env = append(os.Environ(), "GOCOVERDIR="+covDir)
 	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -116,9 +108,6 @@ func TestBinarySIGPIPEExitsZeroSilently(t *testing.T) {
 	defer func() { _ = w.Close() }()
 
 	cmd := exec.CommandContext(t.Context(), binPath, "schema")
-	if covDir := os.Getenv("GO_CLAIMS_TEST_GOCOVERDIR"); covDir != "" {
-		cmd.Env = append(os.Environ(), "GOCOVERDIR="+covDir)
-	}
 	var errBuf bytes.Buffer
 	cmd.Stdout = w
 	cmd.Stderr = &errBuf
@@ -224,9 +213,6 @@ func TestSleep(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binPath, "preview", "./...")
 			cmd.Dir = sleepRepo
-			if covDir := os.Getenv("GO_CLAIMS_TEST_GOCOVERDIR"); covDir != "" {
-				cmd.Env = append(os.Environ(), "GOCOVERDIR="+covDir)
-			}
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
