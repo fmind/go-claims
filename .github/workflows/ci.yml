@@ -34,11 +34,11 @@ jobs:
             full: true
           - name: Test on macOS
             os: macos-26
-            install_args: --locked -- go gotestsum
+            install_args: --locked -- go
             full: false
           - name: Test on Windows
             os: windows-2025
-            install_args: --locked -- go gotestsum
+            install_args: --locked -- go
             full: false
     steps:
       - name: Checkout repository

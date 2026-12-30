@@ -67,8 +67,8 @@ go tool go-claims generate -draft ./... # when all claims are still Todo
 go tool go-claims preview -run TestAdminAssignsRole ./...
 go tool go-claims preview -format json -run TestAdminAssignsRole ./...
 go tool go-claims check ./...
-# Single-pass CI with gotestsum (avoids running slow suites twice):
-gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go tool go-claims check -test-json -race ./... -- -shuffle=on
+# Single-pass CI (add -test-json to stream raw go test -json events):
+go tool go-claims check -race ./... -- -shuffle=on -cover
 # Or reuse a pre-recorded go test -json stream:
 go test -json -race -count=1 ./... > test.jsonl
 go tool go-claims check -stdin < test.jsonl

@@ -163,10 +163,10 @@ Run `go tool go-claims help` or `go tool go-claims help <command>` for the full 
 
 Put `go-claims` flags (including `-race`) before `--` and extra `go test` flags after `--`. `-tags`, `-mod`, `-modfile`, `-overlay`, `-msan`, and `-asan` (plus `-race` if passed after `--`) forward to scope checks automatically.
 
-Stream raw `go test -json` events through `-test-json` into `gotestsum --raw-command` for single-pass CI:
+Run race-checked tests and verify `claims/` drift in one pass (add `-test-json` to stream raw `go test -json` events to stdout):
 
 ```bash
-gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go tool go-claims check -test-json -race ./... -- -shuffle=on
+go tool go-claims check -race ./... -- -shuffle=on -cover
 ```
 
 Or pipe a complete `go test -json -count=1` stream into `check -stdin`:

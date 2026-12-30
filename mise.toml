@@ -29,7 +29,6 @@ betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
 dprint = { version = "0.67.2", os = ["linux", "macos"] }
 go = "1.27.5"
 golangci-lint = { version = "2.16.0", os = ["linux", "macos"] }
-gotestsum = "1.13.0"
 lefthook = { version = "2.3.3", os = ["linux", "macos"] }
 lychee = { version = "0.24.2", os = ["linux", "macos"] }
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
@@ -101,7 +100,7 @@ run = [
 [tasks.test]
 description = "Run offline tests with coverage and verify claims/ drift in one pass"
 env.TZ = "UTC"
-run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go run ./cmd/go-claims check -test-json -race ./... -- -shuffle=on -cover"
+run = "go run ./cmd/go-claims check -race ./... -- -shuffle=on -cover"
 
 [tasks.upgrade]
 description = "Upgrade Go tools, GitHub Actions SHAs, and dprint plugins"
@@ -114,8 +113,3 @@ run = [
 [tasks.vuln]
 description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
 run = "go tool -modfile=tools/govulncheck.mod govulncheck ./..."
-
-[tasks.watch]
-description = "Re-run the test suite on file changes"
-env.TZ = "UTC"
-run = "gotestsum --watch --format pkgname --format-hide-empty-pkg -- -race ./..."
