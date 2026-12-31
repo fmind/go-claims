@@ -34,7 +34,7 @@ It keeps committed `claims/` contracts synced with test execution without `TestM
 - **`claim_*_test.go` & `claims/`**: Dogfood black-box specs and committed living specifications ([CONTEXT.md](claims/CONTEXT.md) is hand-written, [claims/README.md](claims/README.md) indexes modules).
 - **`testdata/`**: Offline fixture modules exercised by the acceptance suite.
 - **`skills/` & `.agents/skills/`**: Bundled user skill ([go-claims](skills/go-claims/SKILL.md)) and repo [release](.agents/skills/release/SKILL.md) procedure.
-- **Config, tools, & docs**: `go.mod`, `.golangci.yml`, `.vale.ini`, `tools/govulncheck.mod`, and `mise.toml` own pins and tasks. [README.md](README.md) owns usage, and community defaults inherit from `fmind/.github`.
+- **Config, tools, & docs**: `go.mod`, `.golangci.yml`, `tools/govulncheck.mod`, and `mise.toml` own pins and tasks. [README.md](README.md) owns usage, and community defaults inherit from `fmind/.github`.
 
 ## Gotchas
 
