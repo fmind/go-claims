@@ -126,9 +126,9 @@ type StepRecord struct {
 
 // RecordEntry holds either a positional note ({text}) or a key-value fact ({key, value}).
 type RecordEntry struct {
-	Key   string
-	Text  string
-	Value any
+	Key   string `json:"-"` // serialized via MarshalJSONTo and UnmarshalJSONFrom
+	Text  string `json:"-"`
+	Value any    `json:"-"`
 }
 
 // MarshalJSONTo emits either {"key":...,"value":...} or {"text":...} matching report/schemas/v2.json.

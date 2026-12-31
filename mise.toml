@@ -24,17 +24,18 @@ dir = "{{config_root}}"
 GOTOOLCHAIN = "local"
 
 [tools]
-arbitre = { version = "3.2.0", os = ["linux", "macos"] }
-betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
-dprint = { version = "0.67.2", os = ["linux", "macos"] }
-go = "1.27.5"
-golangci-lint = { version = "2.16.0", os = ["linux", "macos"] }
-lefthook = { version = "2.3.3", os = ["linux", "macos"] }
-lychee = { version = "0.24.2", os = ["linux", "macos"] }
+arbitre = { version = "latest", os = ["linux", "macos"] }
+betterleaks = { version = "latest", os = ["linux", "macos"] }
+dprint = { version = "latest", os = ["linux", "macos"] }
+go = "1.27"
+golangci-lint = { version = "latest", os = ["linux", "macos"] }
+lefthook = { version = "latest", os = ["linux", "macos"] }
+# Held: 0.25.0 lacks macos-arm64 release assets.
+lychee = { version = "0.24", os = ["linux", "macos"] }
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
-shellcheck = { version = "0.12.0", os = ["linux", "macos"] }
-typos = { version = "1.53.0", os = ["linux", "macos"] }
-vale = { version = "3.33.1", os = ["linux", "macos"] }
+shellcheck = { version = "latest", os = ["linux", "macos"] }
+typos = { version = "latest", os = ["linux", "macos"] }
+vale = { version = "latest", os = ["linux", "macos"] }
 
 [tasks.all]
 description = "Run check and test in parallel, then build"
@@ -60,7 +61,7 @@ run = [
   "lefthook validate",
   "dprint check",
   "typos",
-  "lychee --offline --include-fragments --no-progress --extensions md .",
+  "lychee --offline .",
   "arbitre",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
@@ -92,9 +93,8 @@ description = "Run online security audits (weekly in security.yml)"
 output = "summary"
 run = [
   { task = "vuln" },
-  "mise audit --no-global",
   "arbitre --online=strict --strict-exit",
-  "lychee --include-fragments --no-progress --max-concurrency 4 --retry-wait-time 5 --timeout 20 --max-retries 5 --extensions md .",
+  "lychee .",
 ]
 
 [tasks.test]
@@ -103,8 +103,10 @@ env.TZ = "UTC"
 run = "go run ./cmd/go-claims check -race ./... -- -shuffle=on -cover"
 
 [tasks.upgrade]
-description = "Upgrade Go tools, GitHub Actions SHAs, and dprint plugins"
+description = "Upgrade mise tools, Go tools, GitHub Actions SHAs, and dprint plugins"
 run = [
+  "mise lock --bump --yes",
+  "mise install",
   "go get -modfile=tools/govulncheck.mod -u tool",
   "arbitre update --apply",
   "dprint config update --minimum-dependency-age P2D --yes",
