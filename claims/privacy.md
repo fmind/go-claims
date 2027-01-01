@@ -13,6 +13,17 @@ Eager secret redaction, automatic panic and log secret harvesting, path scrubbin
 | [implemented] | [PRIV-REDACT](#priv-redact-secrets-host-paths-comments-and-unsafe-unicode-stay-scrubbed)            | Secrets, host paths, comments, and unsafe Unicode stay scrubbed     | [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivRedactSecretsPathsAndUnicode`)               |
 | [implemented] | [PRIV-TRANSIENT](#priv-transient-transient-secrets-scrub-failure-reasons-sibling-params-and-panics) | Transient secrets scrub failure reasons, sibling params, and panics | [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivTransientSecretsScrubErrorsParamsAndPanics`) |
 
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Privacy Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  PRIV_REDACT["PRIV-REDACT"]
+  PRIV_TRANSIENT["PRIV-TRANSIENT"]
+  PRIV_TRANSIENT --> PRIV_REDACT
+```
+
 ## PRIV-REDACT: Secrets, host paths, comments, and unsafe Unicode stay scrubbed
 
 Redaction runs eagerly before `testing.TB.Attr` emission while preserving readable placeholders, safe identifier names, and non-secret AI token metrics.

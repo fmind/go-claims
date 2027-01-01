@@ -526,7 +526,7 @@ func TestOrderPackages(t *testing.T) {
 		}
 	}
 
-	// Verify claims/json/diagrams.json excludes PlannedRefund, includes system and requirements, and matches schema_version 4.
+	// Verify claims/json/diagrams.json excludes PlannedRefund, includes system, omits requirements, and matches schema_version 5.
 	diagRaw, err := os.ReadFile(filepath.Join(repo, "claims", "json", "diagrams.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -545,8 +545,8 @@ func TestOrderPackages(t *testing.T) {
 		t.Fatalf("diagrams.json unexpectedly has top-level system:\n%s", diagRaw)
 	}
 	groups, _ := diagDoc["groups"].([]any)
-	if len(groups) != 3 {
-		t.Fatalf("diagrams.json groups count = %d, want 3:\n%s", len(groups), diagRaw)
+	if len(groups) != 2 {
+		t.Fatalf("diagrams.json groups count = %d, want 2:\n%s", len(groups), diagRaw)
 	}
 	ordersGroup, _ := groups[0].(map[string]any)
 	if ordersGroup["system"] != "OrderService" {
@@ -556,12 +556,8 @@ func TestOrderPackages(t *testing.T) {
 	if _, hasPkgSystem := pkgGroup["system"]; hasPkgSystem {
 		t.Fatalf("packages group unexpectedly has system:\n%s", diagRaw)
 	}
-	reqGroup, _ := groups[2].(map[string]any)
-	if reqGroup["slug"] != "requirements" {
-		t.Fatalf("third group slug = %v, want requirements:\n%s", reqGroup["slug"], diagRaw)
-	}
 
-	// Remove all semantic diagrams and verify stale custom diagrams/*.md are pruned while diagrams/requirements.md stays for remaining claims.
+	// Remove all semantic diagrams and verify stale diagrams/*.md and json/diagrams.json are pruned when zero Requires edges remain.
 	plainTest := `package demo_test
 
 import (
@@ -586,16 +582,16 @@ func TestPlain(t *testing.T) {
 	for _, stale := range []string{
 		filepath.Join(repo, "claims", "diagrams", "orders.md"),
 		filepath.Join(repo, "claims", "diagrams", "packages.md"),
+		filepath.Join(repo, "claims", "diagrams", "requirements.md"),
+		filepath.Join(repo, "claims", "diagrams"),
+		filepath.Join(repo, "claims", "json", "diagrams.json"),
 	} {
 		if _, err := os.Stat(stale); !os.IsNotExist(err) {
 			t.Fatalf("expected stale diagram path %s to be pruned (err=%v)", stale, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(repo, "claims", "diagrams", "requirements.md")); err != nil {
-		t.Fatalf("expected claims/diagrams/requirements.md to remain for active claims: %v", err)
-	}
 
-	// Removing all claims in -draft mode prunes diagrams/requirements.md, empty diagrams/, and json/diagrams.json.
+	// Removing all claims in -draft mode leaves diagrams/ and json/diagrams.json absent.
 	if err := os.Remove(filepath.Join(repo, "claim_orders_test.go")); err != nil {
 		t.Fatal(err)
 	}

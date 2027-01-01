@@ -151,7 +151,7 @@
     "total": 3
   },
   "description": "System I/O boundaries, zero-dependency package layers, and confined runtime execution.",
-  "schema_version": 4,
+  "schema_version": 5,
   "slug": "architecture",
   "title": "Architecture"
 }

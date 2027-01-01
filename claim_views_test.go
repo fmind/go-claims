@@ -730,12 +730,12 @@ func TestViewsRequirementsGraphAndDiagram(t *testing.T) {
 	modViews.Test(t, claims.Spec{
 		ID:          "VIEW-REQUIRES",
 		Title:       "Spec.Requires validates claim DAGs and emits requirements diagrams",
-		Description: "Declaring `Spec.Requires` compiles a deterministic Mermaid `requirementDiagram` in `claims/diagrams/requirements.md` with module containment, `derives` edges, dashed open items, and clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.",
+		Description: "Declaring `Spec.Requires` compiles a compact module-level dependency `flowchart LR` in `claims/diagrams/requirements.md` and per-module `## Dependencies` zoom diagrams in `claims/<module>.md` with clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.",
 		Tags:        []string{"diagrams", "reporting", "sdk"},
 		Requires:    []string{"LIFE-STATES", "RPT-PAIRED", "VIEW-SDK"},
 	}, func(c *claims.C) {
 		c.Rules(
-			claims.Accept("compile cross-module Requires DAGs with dashed todo items and clickable traceability links", func() {
+			claims.Accept("compile module overview and per-module Requires zoom diagrams with clickable traceability links", func() {
 				repo := writeTempModule(c, map[string]string{
 					"claim_core_test.go": `package demo_test
 
@@ -796,14 +796,10 @@ func TestAPIStreamTodo(t *testing.T) {
 				}
 				reqStr := string(reqMD)
 				for _, want := range []string{
-					"requirementDiagram",
-					"  direction LR",
-					`"API" - contains -> "API-1"`,
-					`"Core" - contains -> "CORE-1"`,
-					`"API-1" - derives -> "CORE-1"`,
-					`"API-TODO" - derives -> "API-1"`,
-					`text: "[todo] Streams live API updates"`,
-					`style "API-TODO" fill:none,stroke-dasharray:5`,
+					"flowchart LR",
+					`api["API"]`,
+					`core["Core"]`,
+					`api -->|"2"| core`,
 					`| Requires`,
 					`| Required by`,
 					`[CORE-1](../core.md#core-1-validates-core-requests)`,
@@ -812,13 +808,25 @@ func TestAPIStreamTodo(t *testing.T) {
 						c.Fatalf("diagrams/requirements.md missing %q:\n%s", want, reqStr)
 					}
 				}
+				if strings.Contains(reqStr, "requirementDiagram") {
+					c.Fatalf("diagrams/requirements.md should use compact module flowchart instead of requirementDiagram:\n%s", reqStr)
+				}
 				apiMD, err := os.ReadFile(filepath.Join(repo, "claims", "api.md"))
 				if err != nil {
 					c.Fatal(err)
 				}
-				if !strings.Contains(string(apiMD), "- Requires: [CORE-1](core.md#core-1-validates-core-requests)") ||
-					!strings.Contains(string(apiMD), "- Requires: [API-1](#api-1-serves-authenticated-api-traffic), [CORE-1](core.md#core-1-validates-core-requests)") {
-					c.Fatalf("claims/api.md missing clickable Requires links:\n%s", apiMD)
+				for _, want := range []string{
+					"- Requires: [CORE-1](core.md#core-1-validates-core-requests)",
+					"- Requires: [API-1](#api-1-serves-authenticated-api-traffic), [CORE-1](core.md#core-1-validates-core-requests)",
+					"## Dependencies",
+					`API_TODO["[todo] API-TODO"]`,
+					`API_TODO --> API_1`,
+					`API_1 -.-> CORE_1`,
+					`style API_TODO fill:none,stroke-dasharray:5 3`,
+				} {
+					if !strings.Contains(string(apiMD), want) {
+						c.Fatalf("claims/api.md missing %q:\n%s", want, apiMD)
+					}
 				}
 				// Filtered preview still works when a cross-module prerequisite is outside -run scope.
 				previewOut, stderr, code := runCLICmd(c, repo, "preview", "-run", "TestAPIEndpoint", "./...")

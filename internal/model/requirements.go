@@ -11,11 +11,33 @@ import (
 )
 
 const (
-	// RequirementsGroupSlug is the canonical diagram group slug for claims/diagrams/requirements.md.
-	RequirementsGroupSlug = "requirements"
-	// RequirementsDefaultTitle is the default section heading for requirement diagrams.
+	// RequirementsMarkdownRel is the relative output path for the generated requirements overview page.
+	RequirementsMarkdownRel = "diagrams/requirements.md"
+	// RequirementsDefaultTitle is the default section heading for requirement overview views.
 	RequirementsDefaultTitle = "Claim Requirements"
 )
+
+// RequirementModule describes one module grouping claims in an in-memory requirements view.
+type RequirementModule struct {
+	Slug  string
+	Title string
+}
+
+// RequirementNode describes one claim node and its verified dependency edges in an in-memory view.
+type RequirementNode struct {
+	ID         string
+	ModuleSlug string
+	Requires   []string
+	Status     ClaimStatus
+	Title      string
+}
+
+// RequirementsFact is an in-memory view compiled from loaded module reports (never persisted in diagrams.json).
+type RequirementsFact struct {
+	Modules      []RequirementModule
+	Requirements []RequirementNode
+	Title        string
+}
 
 type indexedReqNode struct {
 	id         string
@@ -92,49 +114,149 @@ func sanitizeReportRequires(raw []string) ([]string, error) {
 	return reqs, nil
 }
 
-// ValidateAndBuildRequirements validates claim Requires edges across modules (global ID uniqueness,
-// existence, acyclicity, and grounded status prerequisites) without capping total suite size, and
-// compiles a deterministic RequirementsFact bounded by Mermaid diagram budgets.
-func ValidateAndBuildRequirements(modules []ModuleReport, opts BuildOptions) (*RequirementsFact, error) {
+// HasRequirementEdges reports whether at least one claim across modules declares a Requires link.
+func HasRequirementEdges(modules []ModuleReport) bool {
+	for _, mod := range modules {
+		for _, cl := range mod.Claims {
+			if len(cl.Requires) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasResolvedRequirementEdges reports whether at least one Requires link resolves to a claim in modules.
+func HasResolvedRequirementEdges(modules []ModuleReport) bool {
+	byID := make(map[string]struct{})
+	for _, mod := range modules {
+		for _, cl := range mod.Claims {
+			byID[cl.ID] = struct{}{}
+		}
+	}
+	for _, mod := range modules {
+		for _, cl := range mod.Claims {
+			for _, reqID := range cl.Requires {
+				if _, ok := byID[reqID]; ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ValidateRequirements validates claim Requires edges across modules (global ID uniqueness,
+// self-links, target existence, grounded status prerequisites, and acyclicity) without imposing
+// Mermaid diagram size limits on suite validation.
+func ValidateRequirements(modules []ModuleReport, opts BuildOptions) error {
 	if len(modules) == 0 {
-		return nil, nil //nolint:nilnil // empty draft suite emits no requirements diagram
+		return nil
 	}
 
-	reqMods := make([]RequirementModule, 0, len(modules))
 	byID := make(map[string]indexedReqNode)
 	var nodes []RequirementNode
-
 	for _, mod := range modules {
-		reqMods = append(reqMods, RequirementModule{
-			Slug:  mod.Slug,
-			Title: mod.Title,
-		})
 		for _, cl := range mod.Claims {
 			if prev, dup := byID[cl.ID]; dup {
-				return nil, fmt.Errorf("duplicate claim ID %q across modules %q and %q", cl.ID, prev.moduleSlug, mod.Slug)
+				return fmt.Errorf("duplicate claim ID %q across modules %q and %q", cl.ID, prev.moduleSlug, mod.Slug)
 			}
 			byID[cl.ID] = indexedReqNode{
 				id:         cl.ID,
 				moduleSlug: mod.Slug,
 				status:     cl.Status,
 			}
-			var src *SourceLocation
-			if cl.Source != nil {
-				cp := *cl.Source
-				src = &cp
-			}
 			nodes = append(nodes, RequirementNode{
 				ID:         cl.ID,
 				ModuleSlug: mod.Slug,
 				Requires:   slices.Clone(cl.Requires),
-				Source:     src,
 				Status:     cl.Status,
 				Title:      cl.Title,
 			})
 		}
 	}
 	if len(nodes) == 0 {
-		return nil, nil //nolint:nilnil // empty suite emits no requirements diagram
+		return nil
+	}
+
+	slices.SortFunc(nodes, func(a, b RequirementNode) int {
+		if c := cmp.Compare(a.ModuleSlug, b.ModuleSlug); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	for i := range nodes {
+		node := &nodes[i]
+		for _, reqID := range node.Requires {
+			if reqID == node.ID {
+				return fmt.Errorf("claim %q cannot require itself", node.ID)
+			}
+			target, ok := byID[reqID]
+			if !ok {
+				if opts.AllowPartialRequires {
+					continue
+				}
+				return fmt.Errorf("claim %q requires unknown claim %q", node.ID, reqID)
+			}
+			if node.Status == StatusImplemented && target.status != StatusImplemented && (!opts.AllowPartialRequires || target.status != StatusBroken) {
+				return fmt.Errorf("implemented claim %q cannot require %s claim %q", node.ID, target.status, reqID)
+			}
+		}
+	}
+
+	return validateRequirementsAcyclic(nodes)
+}
+
+// BuildRequirementsView compiles an in-memory RequirementsFact directly from module reports.
+// It returns nil when zero Requires edges exist so no empty requirements page is emitted.
+func BuildRequirementsView(modules []ModuleReport) *RequirementsFact {
+	if !HasRequirementEdges(modules) {
+		return nil
+	}
+
+	reqMods := make([]RequirementModule, 0, len(modules))
+	byID := make(map[string]struct{})
+	var nodes []RequirementNode
+	for _, mod := range modules {
+		reqMods = append(reqMods, RequirementModule{
+			Slug:  mod.Slug,
+			Title: mod.Title,
+		})
+		for _, cl := range mod.Claims {
+			byID[cl.ID] = struct{}{}
+			nodes = append(nodes, RequirementNode{
+				ID:         cl.ID,
+				ModuleSlug: mod.Slug,
+				Requires:   slices.Clone(cl.Requires),
+				Status:     cl.Status,
+				Title:      cl.Title,
+			})
+		}
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+
+	// Filter unresolved targets in partial previews while keeping ClaimRecord.Requires untouched.
+	hasResolvedEdge := false
+	for i := range nodes {
+		if len(nodes[i].Requires) == 0 {
+			continue
+		}
+		var resolved []string
+		for _, reqID := range nodes[i].Requires {
+			if _, ok := byID[reqID]; ok {
+				resolved = append(resolved, reqID)
+			}
+		}
+		nodes[i].Requires = resolved
+		if len(resolved) > 0 {
+			hasResolvedEdge = true
+		}
+	}
+	if !hasResolvedEdge {
+		return nil
 	}
 
 	slices.SortFunc(reqMods, func(a, b RequirementModule) int {
@@ -147,307 +269,31 @@ func ValidateAndBuildRequirements(modules []ModuleReport, opts BuildOptions) (*R
 		return cmp.Compare(a.ID, b.ID)
 	})
 
-	totalEdges := 0
-	linkedIDs := make(map[string]struct{})
-	for i := range nodes {
-		node := &nodes[i]
-		if len(node.Requires) == 0 {
-			continue
-		}
-		var resolved []string
-		for _, reqID := range node.Requires {
-			if reqID == node.ID {
-				return nil, fmt.Errorf("claim %q cannot require itself", node.ID)
-			}
-			target, ok := byID[reqID]
-			if !ok {
-				if opts.AllowPartialRequires {
-					continue
-				}
-				return nil, fmt.Errorf("claim %q requires unknown claim %q", node.ID, reqID)
-			}
-			if node.Status == StatusImplemented && target.status != StatusImplemented && (!opts.AllowPartialRequires || target.status != StatusBroken) {
-				return nil, fmt.Errorf("implemented claim %q cannot require %s claim %q", node.ID, target.status, reqID)
-			}
-			totalEdges++
-			linkedIDs[node.ID] = struct{}{}
-			linkedIDs[reqID] = struct{}{}
-			resolved = append(resolved, reqID)
-		}
-		if opts.AllowPartialRequires {
-			node.Requires = resolved
-		}
-	}
-
-	if err := validateRequirementsAcyclic(nodes); err != nil {
-		return nil, err
-	}
-
-	// Suites exceeding the Mermaid node cap still pass full Requires validation: omit the
-	// auto-generated diagram when zero Requires edges exist, or project only the linked subgraph.
-	if len(nodes) > sanitize.MaxRequirementNodes {
-		if totalEdges == 0 {
-			return nil, nil //nolint:nilnil // unlinked large suite omits requirements diagram rather than failing
-		}
-		if len(linkedIDs) > sanitize.MaxRequirementNodes {
-			return nil, fmt.Errorf("linked requirement claims count %d exceeds requirements diagram limit %d", len(linkedIDs), sanitize.MaxRequirementNodes)
-		}
-		filteredNodes := make([]RequirementNode, 0, len(linkedIDs))
-		usedMods := make(map[string]struct{})
-		for _, node := range nodes {
-			if _, ok := linkedIDs[node.ID]; !ok {
-				continue
-			}
-			filteredNodes = append(filteredNodes, node)
-			usedMods[node.ModuleSlug] = struct{}{}
-		}
-		filteredMods := make([]RequirementModule, 0, len(usedMods))
-		for _, m := range reqMods {
-			if _, ok := usedMods[m.Slug]; ok {
-				filteredMods = append(filteredMods, m)
-			}
-		}
-		nodes = filteredNodes
-		reqMods = filteredMods
-	}
-
-	if totalEdges > sanitize.MaxRequirementEdges {
-		return nil, fmt.Errorf("claim requirement edges count %d exceeds limit %d", totalEdges, sanitize.MaxRequirementEdges)
-	}
-
 	return &RequirementsFact{
 		Modules:      reqMods,
 		Requirements: nodes,
 		Title:        RequirementsDefaultTitle,
-	}, nil
+	}
 }
 
-// ValidateSnapshotConsistency validates cross-module claim ID uniqueness and Requires invariants
-// across loaded module reports and verifies that any persisted requirements diagram matches them.
-func ValidateSnapshotConsistency(modules map[string]ModuleReport, diag *DiagramsReport) error {
+// ValidateSnapshotConsistency validates cross-module claim ID uniqueness, Requires invariants,
+// and index ownership metadata across loaded module reports.
+func ValidateSnapshotConsistency(modules map[string]ModuleReport, idx IndexReport) error {
 	modList := make([]ModuleReport, 0, len(modules))
 	for _, slug := range slices.Sorted(maps.Keys(modules)) {
 		modList = append(modList, modules[slug])
 	}
-	expectedReq, err := ValidateAndBuildRequirements(modList, BuildOptions{})
-	if err != nil {
+	if err := ValidateRequirements(modList, BuildOptions{}); err != nil {
 		return fmt.Errorf("inconsistent claims snapshot: %w", err)
 	}
-	if diag == nil {
-		return nil
+	wantReqMD := ""
+	if idx.Markdown && HasResolvedRequirementEdges(modList) {
+		wantReqMD = RequirementsMarkdownRel
 	}
-	for _, g := range diag.Groups {
-		if g.Requirements == nil {
-			continue
-		}
-		if expectedReq == nil {
-			return errors.New("diagrams.json contains requirements section without matching module claims")
-		}
-		if !requirementsFactMatches(g.Requirements, expectedReq) {
-			return errors.New("diagrams.json requirements section does not match loaded module reports")
-		}
+	if idx.RequirementsMarkdown != wantReqMD {
+		return fmt.Errorf("inconsistent claims snapshot: index.json requirements_markdown = %q, want %q", idx.RequirementsMarkdown, wantReqMD)
 	}
 	return nil
-}
-
-func requirementsFactMatches(got, want *RequirementsFact) bool {
-	if !slices.Equal(got.Modules, want.Modules) {
-		return false
-	}
-	if len(got.Requirements) != len(want.Requirements) {
-		return false
-	}
-	for i := range got.Requirements {
-		a, b := got.Requirements[i], want.Requirements[i]
-		if a.ID != b.ID || a.ModuleSlug != b.ModuleSlug || a.Status != b.Status || a.Title != b.Title {
-			return false
-		}
-		if !slices.Equal(a.Requires, b.Requires) {
-			return false
-		}
-		if (a.Source == nil) != (b.Source == nil) {
-			return false
-		}
-		if a.Source != nil && *a.Source != *b.Source {
-			return false
-		}
-	}
-	return true
-}
-
-func sanitizeReportRequirements(rf *RequirementsFact) (*RequirementsFact, error) {
-	if rf == nil {
-		return nil, nil //nolint:nilnil // optional requirements section absent
-	}
-	title := sanitizeDiagramText(rf.Title, nil, sanitize.MaxStringLen, nil)
-	if title == "" {
-		return nil, errors.New("requirements title is required")
-	}
-	if len(rf.Modules) == 0 {
-		return nil, errors.New("requirements requires at least one module")
-	}
-	if len(rf.Modules) > sanitize.MaxRequirementNodes {
-		return nil, fmt.Errorf("requirements modules count %d exceeds limit %d", len(rf.Modules), sanitize.MaxRequirementNodes)
-	}
-	modSet := make(map[string]struct{}, len(rf.Modules))
-	mods := make([]RequirementModule, 0, len(rf.Modules))
-	for _, m := range rf.Modules {
-		if !sanitize.ValidSlugRe.MatchString(m.Slug) || sanitize.IsReservedSlug(m.Slug) {
-			return nil, fmt.Errorf("invalid or reserved requirements module slug %q", m.Slug)
-		}
-		if _, dup := modSet[m.Slug]; dup {
-			return nil, fmt.Errorf("duplicate requirements module slug %q", m.Slug)
-		}
-		modTitle := sanitize.SanitizeHeadingText(m.Title, nil, sanitize.MaxStringLen)
-		if modTitle == "" {
-			return nil, fmt.Errorf("missing title for requirements module %q", m.Slug)
-		}
-		modSet[m.Slug] = struct{}{}
-		mods = append(mods, RequirementModule{Slug: m.Slug, Title: modTitle})
-	}
-	slices.SortFunc(mods, func(a, b RequirementModule) int {
-		return cmp.Compare(a.Slug, b.Slug)
-	})
-
-	if len(rf.Requirements) == 0 {
-		return nil, errors.New("requirements requires at least one requirement node")
-	}
-	if len(rf.Requirements) > sanitize.MaxRequirementNodes {
-		return nil, fmt.Errorf("requirements nodes count %d exceeds limit %d", len(rf.Requirements), sanitize.MaxRequirementNodes)
-	}
-	byID := make(map[string]indexedReqNode, len(rf.Requirements))
-	nodes := make([]RequirementNode, 0, len(rf.Requirements))
-	for _, node := range rf.Requirements {
-		if !sanitize.ValidIDRe.MatchString(node.ID) {
-			return nil, fmt.Errorf("invalid requirement id %q", node.ID)
-		}
-		if _, dup := byID[node.ID]; dup {
-			return nil, fmt.Errorf("duplicate requirement id %q", node.ID)
-		}
-		if _, ok := modSet[node.ModuleSlug]; !ok {
-			return nil, fmt.Errorf("requirement %q references unknown module %q", node.ID, node.ModuleSlug)
-		}
-		if !isValidReportClaimStatus(node.Status) {
-			return nil, fmt.Errorf("requirement %q has invalid status %q", node.ID, node.Status)
-		}
-		nodeTitle := sanitize.SanitizeHeadingText(node.Title, nil, sanitize.MaxStringLen)
-		if nodeTitle == "" {
-			return nil, fmt.Errorf("requirement %q missing title", node.ID)
-		}
-		var src *SourceLocation
-		if node.Source != nil {
-			validated, err := validateSourceLocation(*node.Source)
-			if err != nil {
-				return nil, fmt.Errorf("requirement %q source: %w", node.ID, err)
-			}
-			src = &validated
-		}
-		reqs, err := sanitizeReportRequires(node.Requires)
-		if err != nil {
-			return nil, fmt.Errorf("requirement %q: %w", node.ID, err)
-		}
-		if slices.Contains(reqs, node.ID) {
-			return nil, fmt.Errorf("requirement %q cannot require itself", node.ID)
-		}
-		byID[node.ID] = indexedReqNode{id: node.ID, moduleSlug: node.ModuleSlug, status: node.Status}
-		nodes = append(nodes, RequirementNode{
-			ID:         node.ID,
-			ModuleSlug: node.ModuleSlug,
-			Requires:   reqs,
-			Source:     src,
-			Status:     node.Status,
-			Title:      nodeTitle,
-		})
-	}
-	slices.SortFunc(nodes, func(a, b RequirementNode) int {
-		if c := cmp.Compare(a.ModuleSlug, b.ModuleSlug); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
-
-	totalEdges := 0
-	for _, node := range nodes {
-		for _, reqID := range node.Requires {
-			target, ok := byID[reqID]
-			if !ok {
-				return nil, fmt.Errorf("requirement %q requires unknown requirement %q", node.ID, reqID)
-			}
-			if node.Status == StatusImplemented && target.status != StatusImplemented {
-				return nil, fmt.Errorf("implemented requirement %q cannot require %s requirement %q", node.ID, target.status, reqID)
-			}
-			totalEdges++
-			if totalEdges > sanitize.MaxRequirementEdges {
-				return nil, fmt.Errorf("requirements edges count exceeds limit %d", sanitize.MaxRequirementEdges)
-			}
-		}
-	}
-	if err := validateRequirementsAcyclic(nodes); err != nil {
-		return nil, err
-	}
-
-	return &RequirementsFact{
-		Modules:      mods,
-		Requirements: nodes,
-		Title:        title,
-	}, nil
-}
-
-func attachRequirementsDiagram(diagrams *DiagramsReport, summaries []DiagramSummary, reqFact *RequirementsFact, includeMD bool) (*DiagramsReport, []DiagramSummary) {
-	if reqFact == nil {
-		return diagrams, summaries
-	}
-	if diagrams == nil {
-		diagrams = &DiagramsReport{SchemaVersion: SchemaVersion}
-	}
-
-	merged := false
-	for i := range diagrams.Groups {
-		if diagrams.Groups[i].Slug != RequirementsGroupSlug {
-			continue
-		}
-		diagrams.Groups[i].Requirements = reqFact
-		if !slices.Contains(diagrams.Groups[i].Kinds, KindRequirements) {
-			diagrams.Groups[i].Kinds = append(diagrams.Groups[i].Kinds, KindRequirements)
-			slices.Sort(diagrams.Groups[i].Kinds)
-		}
-		merged = true
-		for j := range summaries {
-			if summaries[j].Slug == RequirementsGroupSlug {
-				summaries[j].Kinds = diagrams.Groups[i].Kinds
-				summaries[j].Claims = len(reqFact.Requirements)
-				break
-			}
-		}
-		break
-	}
-	if !merged {
-		mdPath := ""
-		if includeMD {
-			mdPath = "diagrams/" + RequirementsGroupSlug + ".md"
-		}
-		group := DiagramGroup{
-			Kinds:        []string{KindRequirements},
-			Requirements: reqFact,
-			Slug:         RequirementsGroupSlug,
-			Title:        sanitize.TitleFromSlug(RequirementsGroupSlug),
-		}
-		diagrams.Groups = append(diagrams.Groups, group)
-		slices.SortFunc(diagrams.Groups, func(a, b DiagramGroup) int {
-			return cmp.Compare(a.Slug, b.Slug)
-		})
-		summaries = append(summaries, DiagramSummary{
-			Claims:   len(reqFact.Requirements),
-			Kinds:    []string{KindRequirements},
-			Markdown: mdPath,
-			Slug:     RequirementsGroupSlug,
-			Title:    group.Title,
-		})
-		slices.SortFunc(summaries, func(a, b DiagramSummary) int {
-			return cmp.Compare(a.Slug, b.Slug)
-		})
-	}
-	return diagrams, summaries
 }
 
 // RequirementEdges returns deterministic sorted [fromID, toID] dependency edges for rf.

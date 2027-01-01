@@ -110,7 +110,7 @@ func TestArchSystemBoundaries(t *testing.T) {
 					c.Fatalf("version exit %d out=%q stderr=%q", code, verOut, stderr)
 				}
 				schemaOut, stderr, code := runCLICmd(c, c.TempDir(), "schema")
-				if code != 0 || !strings.Contains(schemaOut, `"title": "go-claims v4 report"`) {
+				if code != 0 || !strings.Contains(schemaOut, `"title": "go-claims v5 report"`) {
 					c.Fatalf("schema exit %d out=%q stderr=%q", code, schemaOut, stderr)
 				}
 			}),

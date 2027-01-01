@@ -15,6 +15,28 @@ Repository confinement via `os.Root`, tampered index rejection, Markdown safety,
 | [implemented] | [SEC-MARKDOWN](#sec-markdown-markdown-neutralizes-active-html-links-and-renderer-fences)     | Markdown neutralizes active HTML, links, and renderer fences      | [`claim_security_test.go`](../claim_security_test.go) (`TestSecMarkdownSafety`)              |
 | [implemented] | [SEC-PARTIAL](#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims)    | Filtered or partial runs fail closed without modifying claims     | [`claim_security_test.go`](../claim_security_test.go) (`TestSecPartialRunGuards`)            |
 
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Security Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  SEC_CONFINE["SEC-CONFINE"]
+  SEC_HYGIENE["SEC-HYGIENE"]
+  SEC_MARKDOWN["SEC-MARKDOWN"]
+  SEC_PARTIAL["SEC-PARTIAL"]
+  subgraph ext_architecture["Architecture"]
+    ARCH_BOUNDARIES(["ARCH-BOUNDARIES"])
+  end
+  subgraph ext_privacy["Privacy"]
+    PRIV_REDACT(["PRIV-REDACT"])
+  end
+  SEC_HYGIENE --> SEC_PARTIAL
+  SEC_CONFINE -.-> ARCH_BOUNDARIES
+  SEC_MARKDOWN -.-> PRIV_REDACT
+  SEC_PARTIAL -.-> ARCH_BOUNDARIES
+```
+
 ## SEC-CONFINE: Storage stays confined via os.Root and rejects tampering
 
 All file operations run through `os.Root` with `Lstat` checks, failing closed on escaping `-dir` paths, symlinks, unowned files, and path-traversal index entries.

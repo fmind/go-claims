@@ -24,6 +24,7 @@ const (
 	IndexJSONRel      = "json/index.json"
 	IndexJSONBase     = "index.json"
 	JSONSubdir        = "json"
+	RequirementsMDRel = "diagrams/requirements.md"
 	MaxDiffLines      = 40
 	MaxIndexJSONBytes = 1 << 20 // 1 MiB
 )
@@ -342,7 +343,7 @@ func validateGeneratedFilename(name string, seenFolded map[string]struct{}) erro
 		return fmt.Errorf("generated claims filename %q exceeds %d bytes", name, sanitize.MaxGeneratedBaseLen)
 	}
 	stem := strings.ToLower(strings.TrimSuffix(base, path.Ext(base)))
-	if sanitize.IsReservedSlug(stem) && name != IndexMDRel && name != IndexJSONRel && name != DiagramsJSONRel {
+	if sanitize.IsReservedSlug(stem) && name != IndexMDRel && name != IndexJSONRel && name != DiagramsJSONRel && name != RequirementsMDRel {
 		return fmt.Errorf("reserved claims filename %q", name)
 	}
 	folded := strings.ToLower(name)

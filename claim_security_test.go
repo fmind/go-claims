@@ -72,7 +72,7 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(tamperedPath), 0o755); err != nil {
 					c.Fatal(err)
 				}
-				tampered := `{"schema_version":4,"markdown":true,"modules":[{"slug":"../bad","json":"json/../bad.json"}]}`
+				tampered := `{"schema_version":5,"markdown":true,"modules":[{"slug":"../bad","json":"json/../bad.json"}]}`
 				if err := os.WriteFile(tamperedPath, []byte(tampered), 0o644); err != nil {
 					c.Fatal(err)
 				}

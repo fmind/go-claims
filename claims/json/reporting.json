@@ -80,14 +80,14 @@
           "records": [
             {
               "key": "schema_version",
-              "value": 4
+              "value": 5
             }
           ],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Generate paired Markdown and Schema v4 JSON reports while excluding plain unit tests"
+              "title": "Generate paired Markdown and JSON reports while excluding plain unit tests"
             },
             {
               "status": "passed",
@@ -110,7 +110,7 @@
         "path": "claim_reporting_test.go"
       },
       "status": "implemented",
-      "summary": "Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md`, `json/index.json`, and `diagrams/requirements.md`, excluding plain unit tests, while `check` detects drift without mutating disk.",
+      "summary": "Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, omitting `diagrams/` when zero semantic views or `Requires` links exist, while `check` detects drift without mutating disk.",
       "tags": [
         "cli",
         "reporting"
@@ -234,7 +234,7 @@
     "total": 6
   },
   "description": "Deterministic Markdown and JSON claim generation, semantic diffing, and drift verification across packages and shuffled runs.",
-  "schema_version": 4,
+  "schema_version": 5,
   "slug": "reporting",
   "title": "Reporting"
 }

@@ -18,7 +18,7 @@ type DiagramRef struct {
 }
 
 // ComputeClaimDiagrams maps moduleSlug -> claimID -> deterministically ordered diagram groups
-// proven by that claim (excluding pure requirements-overview groups to avoid repeating on every claim).
+// proven by that claim.
 func ComputeClaimDiagrams(diagrams *model.DiagramsReport) map[string]map[string][]DiagramRef {
 	if diagrams == nil || len(diagrams.Groups) == 0 {
 		return nil
@@ -28,9 +28,7 @@ func ComputeClaimDiagrams(diagrams *model.DiagramsReport) map[string]map[string]
 		if len(g.Boundaries) == 0 && len(g.Packages) == 0 && len(g.Entities) == 0 && len(g.States) == 0 && len(g.Sequences) == 0 {
 			continue
 		}
-		gCopy := g
-		gCopy.Requirements = nil
-		_, prov := summarizeDiagramGroup(gCopy)
+		_, prov := summarizeDiagramGroup(g)
 		ref := DiagramRef{Slug: g.Slug, Title: g.Title}
 		for _, p := range prov {
 			if out[p.ModuleSlug] == nil {
@@ -110,19 +108,6 @@ func summarizeDiagramGroup(g model.DiagramGroup) (summary string, prov []model.P
 		parts = append(parts, s)
 		prov = mergeGroupProvenance(prov, pf.Provenance)
 	}
-	if g.Requirements != nil {
-		rf := *g.Requirements
-		s := pluralize(len(rf.Requirements), "claim", "claims") + ", " + pluralize(len(rf.Modules), "module", "modules")
-		if deps := len(model.RequirementEdges(rf)); deps > 0 {
-			s += ", " + pluralize(deps, "dependency", "dependencies")
-		}
-		parts = append(parts, s)
-		reqProv := make([]model.Provenance, len(rf.Requirements))
-		for i, r := range rf.Requirements {
-			reqProv[i] = model.Provenance{ClaimID: r.ID, ModuleSlug: r.ModuleSlug, Source: r.Source}
-		}
-		prov = mergeGroupProvenance(prov, reqProv)
-	}
 	if len(g.Boundaries) > 0 {
 		parts = append(parts, pluralize(len(g.Boundaries), "boundary", "boundaries"))
 		for _, bf := range g.Boundaries {
@@ -184,20 +169,52 @@ func formatKindsSpans(kinds []string) string {
 	return strings.Join(spans, ", ")
 }
 
-func renderIndexDiagramsSection(diagrams *model.DiagramsReport) []string {
-	if diagrams == nil || len(diagrams.Groups) == 0 {
+func renderIndexDiagramsSection(diagrams *model.DiagramsReport, reqFact *model.RequirementsFact) []string {
+	type indexDiagRow struct {
+		slug  string
+		cells []string
+	}
+	var entries []indexDiagRow
+	if diagrams != nil {
+		for _, g := range diagrams.Groups {
+			summary, prov := summarizeDiagramGroup(g)
+			target := EncodeMDLinkPath("diagrams/" + g.Slug + ".md")
+			entries = append(entries, indexDiagRow{
+				slug: g.Slug,
+				cells: []string{
+					"[" + EscapeMDHeading(g.Title, true) + "](" + target + ")",
+					formatKindsSpans(g.Kinds),
+					summary,
+					strconv.Itoa(len(prov)),
+				},
+			})
+		}
+	}
+	if reqFact != nil {
+		rf := *reqFact
+		summary := pluralize(len(rf.Requirements), "claim", "claims") + ", " + pluralize(len(rf.Modules), "module", "modules")
+		if deps := len(model.RequirementEdges(rf)); deps > 0 {
+			summary += ", " + pluralize(deps, "dependency", "dependencies")
+		}
+		entries = append(entries, indexDiagRow{
+			slug: "requirements",
+			cells: []string{
+				"[Requirements](" + EncodeMDLinkPath(model.RequirementsMarkdownRel) + ")",
+				FormatCodeSpan("requirements", true),
+				summary,
+				strconv.Itoa(len(rf.Requirements)),
+			},
+		})
+	}
+	if len(entries) == 0 {
 		return nil
 	}
-	rows := make([][]string, len(diagrams.Groups))
-	for i, g := range diagrams.Groups {
-		summary, prov := summarizeDiagramGroup(g)
-		target := EncodeMDLinkPath("diagrams/" + g.Slug + ".md")
-		rows[i] = []string{
-			"[" + EscapeMDHeading(g.Title, true) + "](" + target + ")",
-			formatKindsSpans(g.Kinds),
-			summary,
-			strconv.Itoa(len(prov)),
-		}
+	slices.SortFunc(entries, func(a, b indexDiagRow) int {
+		return cmp.Compare(a.slug, b.slug)
+	})
+	rows := make([][]string, len(entries))
+	for i, e := range entries {
+		rows[i] = e.cells
 	}
 	table := renderTable([]string{"Group", "Kinds", "Summary", "Claims"}, rows, map[int]bool{3: true})
 	lines := make([]string, 0, len(table)+5)
@@ -209,6 +226,21 @@ func renderIndexDiagramsSection(diagrams *model.DiagramsReport) []string {
 		"",
 	)
 	return append(lines, table...)
+}
+
+// RenderRequirementsMarkdown renders claims/diagrams/requirements.md directly from an in-memory
+// RequirementsFact compiled from loaded module reports.
+func RenderRequirementsMarkdown(rf model.RequirementsFact, anchorsByModule map[string]map[string]string, hasContext bool) string {
+	lines := make([]string, 0, 16)
+	lines = append(lines, "# Requirements")
+	nav := "See [Claims](../README.md)"
+	if hasContext {
+		nav += " and [CONTEXT.md](../CONTEXT.md)"
+	}
+	nav += "."
+	lines = append(lines, "", nav)
+	lines = append(lines, renderRequirementsSection(rf, anchorsByModule)...)
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // RenderDiagramGroupMarkdown renders one focused claims/diagrams/<slug>.md page with depth-2 relative
@@ -228,7 +260,6 @@ func RenderDiagramGroupMarkdown(g model.DiagramGroup, rootPath, claimsDir string
 	lines = append(lines, "", nav)
 	lines = append(lines, renderGroupBoundariesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
 	lines = append(lines, renderGroupPackagesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
-	lines = append(lines, renderGroupRequirementsMarkdown(g, anchorsByModule)...)
 	lines = append(lines, renderGroupEntitiesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
 	lines = append(lines, renderGroupStatesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
 	lines = append(lines, renderGroupSequencesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
@@ -397,11 +428,7 @@ func formatRequirementClaimLink(id, moduleSlug string, anchorsByModule map[strin
 	return "[" + EscapeMDHeading(id, true) + "](" + target + ")"
 }
 
-func renderGroupRequirementsMarkdown(g model.DiagramGroup, anchorsByModule map[string]map[string]string) []string {
-	if g.Requirements == nil {
-		return nil
-	}
-	rf := *g.Requirements
+func renderRequirementsSection(rf model.RequirementsFact, anchorsByModule map[string]map[string]string) []string {
 	edges := model.RequirementEdges(rf)
 
 	statuses := make([]model.ClaimStatus, len(rf.Requirements))
@@ -442,7 +469,11 @@ func renderGroupRequirementsMarkdown(g model.DiagramGroup, anchorsByModule map[s
 	}
 	lines := []string{"", "## " + EscapeMDHeading(rf.Title, false), ""}
 	lines = append(lines, renderMetadataBlock(meta)...)
-	lines = append(lines, wrapMermaidFence(renderRequirementsMermaid(rf))...)
+	overviewSrc, overviewNote := renderRequirementsOverviewMermaid(rf)
+	if overviewNote != "" {
+		lines = append(lines, "", overviewNote)
+	}
+	lines = append(lines, wrapMermaidFence(overviewSrc)...)
 
 	requiredBy := make(map[string][]string)
 	for _, edge := range edges {

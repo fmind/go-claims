@@ -120,7 +120,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "accept: compile cross-module Requires DAGs with dashed todo items and clickable traceability links"
+              "title": "accept: compile module overview and per-module Requires zoom diagrams with clickable traceability links"
             },
             {
               "status": "passed",
@@ -143,7 +143,7 @@
         "path": "claim_views_test.go"
       },
       "status": "implemented",
-      "summary": "Declaring `Spec.Requires` compiles a deterministic Mermaid `requirementDiagram` in `claims/diagrams/requirements.md` with module containment, `derives` edges, dashed open items, and clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.",
+      "summary": "Declaring `Spec.Requires` compiles a compact module-level dependency `flowchart LR` in `claims/diagrams/requirements.md` and per-module `## Dependencies` zoom diagrams in `claims/<module>.md` with clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.",
       "tags": [
         "diagrams",
         "reporting",
@@ -263,7 +263,7 @@
     "total": 6
   },
   "description": "Grounded Mermaid diagram compilation across boundaries, packages, requirements, entities, states, and sequences.",
-  "schema_version": 4,
+  "schema_version": 5,
   "slug": "views",
   "title": "Diagram Views"
 }

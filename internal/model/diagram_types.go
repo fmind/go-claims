@@ -17,12 +17,11 @@ const (
 	KeyUK = "UK"
 	KeyFK = "FK"
 
-	KindBoundaries   = "boundaries"
-	KindEntities     = "entities"
-	KindPackages     = "packages"
-	KindRequirements = "requirements"
-	KindSequences    = "sequences"
-	KindStates       = "states"
+	KindBoundaries = "boundaries"
+	KindEntities   = "entities"
+	KindPackages   = "packages"
+	KindSequences  = "sequences"
+	KindStates     = "states"
 )
 
 // SemanticSink bridges internal sibling packages (such as packages/) to a *claims.C collector
@@ -191,29 +190,6 @@ type PackagesFact struct {
 	Title           string        `json:"title"`
 }
 
-// RequirementModule describes one module element grouping claims in a requirements diagram.
-type RequirementModule struct {
-	Slug  string `json:"slug"`
-	Title string `json:"title"`
-}
-
-// RequirementNode describes one claim specification node and its verified dependencies.
-type RequirementNode struct {
-	ID         string          `json:"id"`
-	ModuleSlug string          `json:"module_slug"`
-	Requires   []string        `json:"requires,omitzero"`
-	Source     *SourceLocation `json:"source,omitzero"`
-	Status     ClaimStatus     `json:"status"`
-	Title      string          `json:"title"`
-}
-
-// RequirementsFact captures all claims, their owning modules, and verified requirement dependencies.
-type RequirementsFact struct {
-	Modules      []RequirementModule `json:"modules"`
-	Requirements []RequirementNode   `json:"requirements"`
-	Title        string              `json:"title"`
-}
-
 // WireBoundary carries one boundary fact plus wire-only grouping and system name metadata.
 type WireBoundary struct {
 	Boundary BoundaryFact `json:"boundary"`
@@ -257,16 +233,15 @@ type EventSemantics struct {
 
 // DiagramGroup aggregates all grounded semantic facts sharing one group slug.
 type DiagramGroup struct {
-	Boundaries   []BoundaryFact    `json:"boundaries,omitzero"`
-	Entities     []EntityFact      `json:"entities,omitzero"`
-	Kinds        []string          `json:"kinds"`
-	Packages     []PackagesFact    `json:"packages,omitzero"`
-	Requirements *RequirementsFact `json:"requirements,omitzero"`
-	Sequences    []SequenceFact    `json:"sequences,omitzero"`
-	Slug         string            `json:"slug"`
-	States       []StateFact       `json:"states,omitzero"`
-	System       string            `json:"system,omitzero"`
-	Title        string            `json:"title"`
+	Boundaries []BoundaryFact `json:"boundaries,omitzero"`
+	Entities   []EntityFact   `json:"entities,omitzero"`
+	Kinds      []string       `json:"kinds"`
+	Packages   []PackagesFact `json:"packages,omitzero"`
+	Sequences  []SequenceFact `json:"sequences,omitzero"`
+	Slug       string         `json:"slug"`
+	States     []StateFact    `json:"states,omitzero"`
+	System     string         `json:"system,omitzero"`
+	Title      string         `json:"title"`
 }
 
 // DiagramsReport is the root payload for claims/json/diagrams.json.

@@ -17,6 +17,37 @@ Grounded Mermaid diagram compilation across boundaries, packages, requirements, 
 | [implemented] | [VIEW-SDK](#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants)                               | Authoring structs enforce slug, ID, and parameter invariants               | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsAuthoringEntitiesAndConstraints`)    |
 | [implemented] | [VIEW-STATES](#view-states-state-machines-verify-terminal-exits-unreached-states-and-closed-sets)              | State machines verify terminal exits, unreached states, and closed sets    | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsStateMachineGuardsAndTerminal`)      |
 
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Diagram Views Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  VIEW_ENTITY_REL["VIEW-ENTITY-REL"]
+  VIEW_GROUNDED["VIEW-GROUNDED"]
+  VIEW_HTTPSEQ["VIEW-HTTPSEQ"]
+  VIEW_REQUIRES["VIEW-REQUIRES"]
+  VIEW_SDK["VIEW-SDK"]
+  VIEW_STATES["VIEW-STATES"]
+  subgraph ext_lifecycle["Lifecycle"]
+    LIFE_STATES(["LIFE-STATES"])
+  end
+  subgraph ext_privacy["Privacy"]
+    PRIV_REDACT(["PRIV-REDACT"])
+  end
+  subgraph ext_reporting["Reporting"]
+    RPT_PAIRED(["RPT-PAIRED"])
+  end
+  VIEW_ENTITY_REL --> VIEW_GROUNDED
+  VIEW_HTTPSEQ --> VIEW_GROUNDED
+  VIEW_REQUIRES --> VIEW_SDK
+  VIEW_STATES --> VIEW_GROUNDED
+  VIEW_GROUNDED -.-> LIFE_STATES
+  VIEW_HTTPSEQ -.-> PRIV_REDACT
+  VIEW_REQUIRES -.-> LIFE_STATES
+  VIEW_REQUIRES -.-> RPT_PAIRED
+```
+
 ## VIEW-ENTITY-REL: Entity descriptors verify keys and render accurate foreign-key cardinality
 
 Verified `claims.Rel[T]` foreign keys earn `FK` badges and emit many-to-one (`}o..||` or `}o..o|`), slice many-to-many (`}o..o{`), or strict zero-or-one (`|o..||` / `|o..o|`) cardinality for single-field unique keys (`PK`/`UK`), while composite-key FKs stay many-to-one and invalid declarations fail closed.
@@ -66,11 +97,11 @@ Metadata:
 
 ## VIEW-REQUIRES: Spec.Requires validates claim DAGs and emits requirements diagrams
 
-Declaring `Spec.Requires` compiles a deterministic Mermaid `requirementDiagram` in `claims/diagrams/requirements.md` with module containment, `derives` edges, dashed open items, and clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.
+Declaring `Spec.Requires` compiles a compact module-level dependency `flowchart LR` in `claims/diagrams/requirements.md` and per-module `## Dependencies` zoom diagrams in `claims/<module>.md` with clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.
 
 Steps:
 
-- [x] accept: compile cross-module Requires DAGs with dashed todo items and clickable traceability links
+- [x] accept: compile module overview and per-module Requires zoom diagrams with clickable traceability links
 - [x] reject: unknown targets, dependency cycles, and implemented claims requiring todo specs
 
 Metadata:

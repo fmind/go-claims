@@ -173,8 +173,7 @@ func BuildReportsWithDiagrams(events []WireEvent, opts BuildOptions) ([]ModuleRe
 		}
 	}
 
-	reqFact, err := ValidateAndBuildRequirements(modules, opts)
-	if err != nil {
+	if err := ValidateRequirements(modules, opts); err != nil {
 		return nil, IndexReport{}, nil, err
 	}
 
@@ -182,8 +181,11 @@ func BuildReportsWithDiagrams(events []WireEvent, opts BuildOptions) ([]ModuleRe
 	if err != nil {
 		return nil, IndexReport{}, nil, err
 	}
-	diagrams, diagramSummaries = attachRequirementsDiagram(diagrams, diagramSummaries, reqFact, opts.Markdown)
-	index := buildIndexReport(modules, diagramSummaries, opts.Markdown)
+	reqMD := ""
+	if opts.Markdown && HasResolvedRequirementEdges(modules) {
+		reqMD = RequirementsMarkdownRel
+	}
+	index := buildIndexReport(modules, diagramSummaries, reqMD, opts.Markdown)
 	return modules, index, diagrams, nil
 }
 
@@ -433,7 +435,7 @@ func findOpenItemReason(cl ClaimRecord) *string {
 	return nil
 }
 
-func buildIndexReport(modules []ModuleReport, diagrams []DiagramSummary, includeMD bool) IndexReport {
+func buildIndexReport(modules []ModuleReport, diagrams []DiagramSummary, requirementsMD string, includeMD bool) IndexReport {
 	var allStatuses []ClaimStatus
 	modSummaries := make([]ModuleSummary, 0, len(modules))
 	openItems := make([]OpenItem, 0)
@@ -497,14 +499,15 @@ func buildIndexReport(modules []ModuleReport, diagrams []DiagramSummary, include
 	}
 
 	return IndexReport{
-		Counts:        CountStatuses(allStatuses),
-		Diagrams:      diagrams,
-		DiagramsJSON:  diagJSON,
-		Markdown:      includeMD,
-		Modules:       modSummaries,
-		OpenItems:     openItems,
-		SchemaVersion: SchemaVersion,
-		Tags:          tags,
+		Counts:               CountStatuses(allStatuses),
+		Diagrams:             diagrams,
+		DiagramsJSON:         diagJSON,
+		Markdown:             includeMD,
+		Modules:              modSummaries,
+		OpenItems:            openItems,
+		RequirementsMarkdown: requirementsMD,
+		SchemaVersion:        SchemaVersion,
+		Tags:                 tags,
 	}
 }
 

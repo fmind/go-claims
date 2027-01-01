@@ -15,7 +15,7 @@ const (
 	ModulePath = "github.com/fmind/go-claims"
 
 	// SchemaVersion identifies the emitted JSON report schema version.
-	SchemaVersion = 4
+	SchemaVersion = 5
 
 	// MaxCasesPerClaim bounds how many cases appear in a single claim report.
 	MaxCasesPerClaim = 100
@@ -131,7 +131,7 @@ type RecordEntry struct {
 	Value any    `json:"-"`
 }
 
-// MarshalJSONTo emits either {"key":...,"value":...} or {"text":...} matching report/schemas/v4.json.
+// MarshalJSONTo emits either {"key":...,"value":...} or {"text":...} matching report/schemas/v5.json.
 func (r RecordEntry) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if r.Key != "" {
 		return json.MarshalEncode(enc, struct {
@@ -412,14 +412,15 @@ type TagSummary struct {
 
 // IndexReport is the root index payload for claims/json/index.json.
 type IndexReport struct {
-	Counts        StatusCounts     `json:"counts"`
-	Diagrams      []DiagramSummary `json:"diagrams,omitzero"`
-	DiagramsJSON  string           `json:"diagrams_json,omitzero"`
-	Markdown      bool             `json:"markdown"`
-	Modules       []ModuleSummary  `json:"modules"`
-	OpenItems     []OpenItem       `json:"open_items"`
-	SchemaVersion int              `json:"schema_version"`
-	Tags          []TagSummary     `json:"tags"`
+	Counts               StatusCounts     `json:"counts"`
+	Diagrams             []DiagramSummary `json:"diagrams,omitzero"`
+	DiagramsJSON         string           `json:"diagrams_json,omitzero"`
+	Markdown             bool             `json:"markdown"`
+	Modules              []ModuleSummary  `json:"modules"`
+	OpenItems            []OpenItem       `json:"open_items"`
+	RequirementsMarkdown string           `json:"requirements_markdown,omitzero"`
+	SchemaVersion        int              `json:"schema_version"`
+	Tags                 []TagSummary     `json:"tags"`
 }
 
 // WireEvent is the single-line sanitized payload emitted via testing.TB.Attr.

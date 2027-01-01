@@ -212,10 +212,12 @@ func renderMetadataBlock(items []string) []string {
 	return out
 }
 
-// ClaimRef identifies a claim's owning module and heading anchor for cross-module Requires links.
+// ClaimRef identifies a claim's owning module, status, and heading anchor for cross-module Requires links and dependency diagrams.
 type ClaimRef struct {
-	Anchor     string
-	ModuleSlug string
+	Anchor      string
+	ModuleSlug  string
+	ModuleTitle string
+	Status      model.ClaimStatus
 }
 
 // ComputeClaimRefs maps claimID -> ClaimRef across all modules in the suite.
@@ -225,8 +227,10 @@ func ComputeClaimRefs(mods []model.ModuleReport, anchorsByModule map[string]map[
 		modAnchors := anchorsByModule[mod.Slug]
 		for _, cl := range mod.Claims {
 			refs[cl.ID] = ClaimRef{
-				Anchor:     modAnchors[cl.ID],
-				ModuleSlug: mod.Slug,
+				Anchor:      modAnchors[cl.ID],
+				ModuleSlug:  mod.Slug,
+				ModuleTitle: mod.Title,
+				Status:      cl.Status,
 			}
 		}
 	}
@@ -518,6 +522,18 @@ func RenderModuleMarkdownWithDiagrams(report model.ModuleReport, rootPath, claim
 	return RenderModuleMarkdownWithLinks(report, rootPath, claimsDir, anchors, claimDiagrams, nil)
 }
 
+func renderModuleDepsSection(report model.ModuleReport, claimRefs map[string]ClaimRef) []string {
+	src, note := renderModuleDepsMermaid(report, claimRefs)
+	if src == "" && note == "" {
+		return nil
+	}
+	lines := []string{"", "## Dependencies"}
+	if note != "" {
+		lines = append(lines, "", note)
+	}
+	return append(lines, wrapMermaidFence(src)...)
+}
+
 // RenderModuleMarkdownWithLinks renders deterministic GFM for a single module report with diagram links
 // and cross-module Requires claim links.
 func RenderModuleMarkdownWithLinks(report model.ModuleReport, rootPath, claimsDir string, anchors map[string]string, claimDiagrams map[string][]DiagramRef, claimRefs map[string]ClaimRef) string {
@@ -538,6 +554,9 @@ func RenderModuleMarkdownWithLinks(report model.ModuleReport, rootPath, claimsDi
 	if len(report.Claims) > 0 {
 		lines = append(lines, "")
 		lines = append(lines, renderOverviewTable(report.Claims, anchors, rootPath, claimsDir)...)
+	}
+	if deps := renderModuleDepsSection(report, claimRefs); len(deps) > 0 {
+		lines = append(lines, deps...)
 	}
 
 	unsectioned, sectionOrder, sectionClaims, sectionDescs := model.GroupModuleSections(report.Claims)
@@ -560,12 +579,12 @@ func RenderModuleMarkdownWithLinks(report model.ModuleReport, rootPath, claimsDi
 
 // RenderIndexMarkdown renders deterministic GFM for claims/README.md without diagram sections.
 func RenderIndexMarkdown(report model.IndexReport, anchorsByModule map[string]map[string]string, hasContext bool) string {
-	return RenderIndexMarkdownWithDiagrams(report, nil, anchorsByModule, hasContext, "")
+	return RenderIndexMarkdownWithDiagrams(report, nil, nil, anchorsByModule, hasContext, "")
 }
 
 // RenderIndexMarkdownWithDiagrams renders deterministic GFM for claims/README.md with optional
-// CONTEXT.md lead summary and integrated diagram links and tables.
-func RenderIndexMarkdownWithDiagrams(report model.IndexReport, diagrams *model.DiagramsReport, anchorsByModule map[string]map[string]string, hasContext bool, contextSummary string) string {
+// CONTEXT.md lead summary, semantic diagram groups, and requirement overview links.
+func RenderIndexMarkdownWithDiagrams(report model.IndexReport, diagrams *model.DiagramsReport, reqFact *model.RequirementsFact, anchorsByModule map[string]map[string]string, hasContext bool, contextSummary string) string {
 	lines := []string{
 		"# Claims",
 	}
@@ -579,7 +598,7 @@ func RenderIndexMarkdownWithDiagrams(report model.IndexReport, diagrams *model.D
 	lines = append(lines, renderCountsTable(report.Counts)...)
 	lines = append(lines, renderIndexModulesTable(report.Modules)...)
 	lines = append(lines, renderIndexOpenItemsTable(report.OpenItems, anchorsByModule)...)
-	lines = append(lines, renderIndexDiagramsSection(diagrams)...)
+	lines = append(lines, renderIndexDiagramsSection(diagrams, reqFact)...)
 	lines = append(lines, renderIndexTagsTable(report.Tags)...)
 	return strings.Join(lines, "\n") + "\n"
 }

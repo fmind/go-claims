@@ -22,5 +22,5 @@ func Example_schema() {
 		return
 	}
 	fmt.Println(doc.Title)
-	// Output: go-claims v4 report
+	// Output: go-claims v5 report
 }

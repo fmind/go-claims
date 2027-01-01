@@ -97,7 +97,7 @@ func resanitizeReportRecords(records []RecordEntry, scrubber *sanitize.PathScrub
 	return out
 }
 
-// ValidateAndSanitizeIndexReport validates a decoded claims/json/index.json payload against Schema v4
+// ValidateAndSanitizeIndexReport validates a decoded claims/json/index.json payload against schema
 // invariants and re-sanitizes all strings canonically.
 func ValidateAndSanitizeIndexReport(idx IndexReport) (IndexReport, error) {
 	if idx.SchemaVersion != SchemaVersion {
@@ -157,6 +157,11 @@ func ValidateAndSanitizeIndexReport(idx IndexReport) (IndexReport, error) {
 		}
 	} else if idx.DiagramsJSON != "json/diagrams.json" {
 		return IndexReport{}, fmt.Errorf("tampered diagrams_json entry %q in json/index.json", idx.DiagramsJSON)
+	}
+	if idx.RequirementsMarkdown != "" {
+		if !idx.Markdown || idx.RequirementsMarkdown != RequirementsMarkdownRel {
+			return IndexReport{}, fmt.Errorf("tampered requirements_markdown entry %q in json/index.json", idx.RequirementsMarkdown)
+		}
 	}
 
 	seenDiag := make(map[string]struct{}, len(idx.Diagrams))
@@ -246,7 +251,7 @@ func ValidateAndSanitizeIndexReport(idx IndexReport) (IndexReport, error) {
 	return idx, nil
 }
 
-// ValidateAndSanitizeModuleReport validates a decoded claims/json/<slug>.json payload against Schema v4
+// ValidateAndSanitizeModuleReport validates a decoded claims/json/<slug>.json payload against schema
 // invariants and re-sanitizes all strings using the exact same rules as ValidateAndSanitizeWireEvent.
 func ValidateAndSanitizeModuleReport(mod ModuleReport, expectedSlug string) (ModuleReport, error) {
 	if mod.SchemaVersion != SchemaVersion {

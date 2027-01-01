@@ -40,16 +40,16 @@ flowchart TB
   internal_model --> internal_sanitize
 ```
 
-| Layer                | Package             | Description                                                                                                                                                                       |
-| -------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| L5 (CLI Entrypoint)  | `cmd/go-claims`     | Command go-claims runs Go black-box acceptance tests and emits deterministic, redacted Markdown and JSON living specifications.                                                   |
-| L4 (CLI Frontend)    | `internal/cli`      | Package cli implements the thin command-line frontend for go-claims.                                                                                                              |
-| L3 (Public Adapters) | `httpseq`           | Package httpseq wraps net/http handlers and transports to record execution-grounded sequence diagrams on top of `claims.Sequence.Call`.                                           |
-| L3 (Public Adapters) | `packages`          | Package packages verifies Go production package dependency DAGs, layers, direct/transitive import bans, and external dependency boundaries with zero external dependencies.       |
-| L3 (Public Adapters) | `report`            | Package report runs Go test suites (or parses go test -json streams) and generates, verifies, diffs, or previews deterministic Schema v4 JSON and Markdown living specifications. |
-| L2 (SDK and Engines) | `.`                 | Package claims turns ordinary Go black-box acceptance tests into deterministic, redacted Markdown and JSON living specifications.                                                 |
-| L2 (SDK and Engines) | `internal/render`   | Package render implements pure deterministic Markdown and JSON report renderers.                                                                                                  |
-| L2 (SDK and Engines) | `internal/runner`   | Package runner executes go test -json, extracts claim attributes, and enforces full-run safety.                                                                                   |
-| L2 (SDK and Engines) | `internal/storage`  | Package storage provides os.Root-confined atomic writes, ownership pruning, and drift checking.                                                                                   |
-| L1 (Data Model)      | `internal/model`    | Package model defines deterministic data structures and aggregation for go-claims reports.                                                                                        |
-| L0 (Sanitization)    | `internal/sanitize` | Package sanitize provides eager secret redaction, path scrubbing, Unicode stripping, and value normalization.                                                                     |
+| Layer                | Package             | Description                                                                                                                                                                 |
+| -------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L5 (CLI Entrypoint)  | `cmd/go-claims`     | Command go-claims runs Go black-box acceptance tests and emits deterministic, redacted Markdown and JSON living specifications.                                             |
+| L4 (CLI Frontend)    | `internal/cli`      | Package cli implements the thin command-line frontend for go-claims.                                                                                                        |
+| L3 (Public Adapters) | `httpseq`           | Package httpseq wraps net/http handlers and transports to record execution-grounded sequence diagrams on top of `claims.Sequence.Call`.                                     |
+| L3 (Public Adapters) | `packages`          | Package packages verifies Go production package dependency DAGs, layers, direct/transitive import bans, and external dependency boundaries with zero external dependencies. |
+| L3 (Public Adapters) | `report`            | Package report runs Go test suites (or parses go test -json streams) and generates, verifies, diffs, or previews deterministic JSON and Markdown living specifications.     |
+| L2 (SDK and Engines) | `.`                 | Package claims turns ordinary Go black-box acceptance tests into deterministic, redacted Markdown and JSON living specifications.                                           |
+| L2 (SDK and Engines) | `internal/render`   | Package render implements pure deterministic Markdown and JSON report renderers.                                                                                            |
+| L2 (SDK and Engines) | `internal/runner`   | Package runner executes go test -json, extracts claim attributes, and enforces full-run safety.                                                                             |
+| L2 (SDK and Engines) | `internal/storage`  | Package storage provides os.Root-confined atomic writes, ownership pruning, and drift checking.                                                                             |
+| L1 (Data Model)      | `internal/model`    | Package model defines deterministic data structures and aggregation for go-claims reports.                                                                                  |
+| L0 (Sanitization)    | `internal/sanitize` | Package sanitize provides eager secret redaction, path scrubbing, Unicode stripping, and value normalization.                                                               |

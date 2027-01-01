@@ -2004,12 +2004,19 @@ func TestRangeShadowClosureOK(t *testing.T) {
 		byName := map[string]struct{ t int }{"a": {t: 1}}
 		type namedBox struct{ t int }
 		nb := namedBox{t: 2}
+		type item struct{ t string }
+		items := func(xs []item) int { return len(xs) }
+		_ = items([]item{{t: "ok"}})
+		type list[T any] []T
+		genericItems := list[item]{{t: "ok"}}
+		type box[T any] struct{ t T }
+		genericBoxes := []box[int]{{t: 1}}
 		buf := make([]struct{ t int }, 1)
 		var checker any = struct{}{}
 		_, _ = checker.(interface{ M(t int) })
 		var fn func(t int)
 		_ = fn
-		if checkTags() != 2 || namedRet() != "ok" || cfg.t != "ok" || preRows() != 1 || len(cases) != 1 || byName["a"].t != 1 || nb.t != 2 || len(buf) != 1 {
+		if checkTags() != 2 || namedRet() != "ok" || cfg.t != "ok" || preRows() != 1 || len(cases) != 1 || byName["a"].t != 1 || nb.t != 2 || len(genericItems) != 1 || len(genericBoxes) != 1 || len(buf) != 1 {
 			c.Fatal("unexpected")
 		}
 	})
@@ -2088,6 +2095,45 @@ func TestElidedMapKeyInsideClaim(t *testing.T) {
 		for k := range ([]map[*testing.T]int{{t: 1}})[0] {
 			k.Log("raw")
 		}
+	})
+}
+`,
+					wantErr: "outer t reference",
+				},
+				{
+					name: "elided generic map slice key inside claim",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+type gm[K comparable, V any] map[K]V
+func TestElidedGenericMapSliceKey(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-GMAP1", Title: "Bad"}, func(c *claims.C) {
+		_ = []gm[*testing.T, string]{{t: "raw"}}
+	})
+}
+`,
+					wantErr: "outer t reference",
+				},
+				{
+					name: "elided generic slice of map key inside claim",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+type list[T any] []T
+func TestElidedGenericSliceMapKey(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-GMAP2", Title: "Bad"}, func(c *claims.C) {
+		_ = list[map[*testing.T]int]{{t: 1}}
+	})
+}
+`,
+					wantErr: "outer t reference",
+				},
+				{
+					name: "direct generic map key inside claim",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+type gm[K comparable, V any] map[K]V
+func TestDirectGenericMapKey(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-GMAP3", Title: "Bad"}, func(c *claims.C) {
+		_ = gm[*testing.T, int]{t: 1}
 	})
 }
 `,

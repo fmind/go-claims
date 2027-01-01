@@ -11,7 +11,7 @@
 //	check           Verify committed claims/ reports match test execution
 //	diff            Show semantic intent changes between committed claims/ and live tests, or two dirs
 //	preview         Print rendered Markdown or JSON to stdout without writing to disk
-//	schema          Print the embedded Draft 2020-12 JSON Schema v4
+//	schema          Print the embedded Draft 2020-12 JSON Schema
 //	version         Print the go-claims version
 //	help            Show this help message (supports help <command>)
 //

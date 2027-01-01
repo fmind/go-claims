@@ -14,6 +14,17 @@ System I/O boundaries, zero-dependency package layers, and confined runtime exec
 | [implemented] | [ARCH-LAYERS](#arch-layers-packages-follow-a-one-way-stdlib-only-layer-dag)                                    | Packages follow a one-way stdlib-only layer DAG                              | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackageLayersAndPolicy`) |
 | [implemented] | [ARCH-PKG-POLICY](#arch-pkg-policy-package-checks-reject-layer-violations-forbidden-deps-and-external-imports) | Package checks reject layer violations, forbidden deps, and external imports | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackagesPolicyGuards`)   |
 
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Architecture Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  ARCH_LAYERS["ARCH-LAYERS"]
+  ARCH_PKG_POLICY["ARCH-PKG-POLICY"]
+  ARCH_LAYERS --> ARCH_PKG_POLICY
+```
+
 ## ARCH-BOUNDARIES: CLI, Go toolchain, and storage boundaries enforce contracts
 
 Every inbound, outbound, and storage boundary of `go-claims` is proved through live accept and reject rules against real temp repositories.

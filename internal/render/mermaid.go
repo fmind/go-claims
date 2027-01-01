@@ -3,6 +3,7 @@ package render
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -260,85 +261,212 @@ func renderPackagesMermaid(pf model.PackagesFact) string {
 	return b.String()
 }
 
-func renderRequirementsMermaid(rf model.RequirementsFact) string {
-	if len(rf.Requirements) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("requirementDiagram\n")
-	b.WriteString("  direction LR\n")
-	fmt.Fprintf(&b, "  accTitle: %s\n", safeMermaidLabel(rf.Title, 100, "Claim Requirements"))
-	b.WriteString("  accDescr: Claim specifications grouped by module and connected by verified requirement dependencies.\n")
+const (
+	maxOverviewModules = 20
+	maxModuleDepNodes  = 32
+)
 
-	usedNames := make(map[string]struct{}, len(rf.Requirements)+len(rf.Modules))
-	allocName := func(base string) string {
-		candidate := base
-		for n := 2; ; n++ {
-			low := strings.ToLower(candidate)
-			if _, taken := usedNames[low]; !taken {
-				usedNames[low] = struct{}{}
-				return candidate
-			}
-			candidate = base + " " + strconv.Itoa(n)
-		}
-	}
-
-	claimNames := make(map[string]string, len(rf.Requirements))
+// renderRequirementsOverviewMermaid renders a compact module-level dependency flowchart LR
+// from cross-module requirement edges, omitting disconnected modules and returning an optional note.
+func renderRequirementsOverviewMermaid(rf model.RequirementsFact) (src, note string) {
+	nodeMod := make(map[string]string, len(rf.Requirements))
 	for _, req := range rf.Requirements {
-		claimNames[req.ID] = allocName(safeMermaidLabel(req.ID, 64, "req"))
+		nodeMod[req.ID] = req.ModuleSlug
 	}
-
-	modNames := make(map[string]string, len(rf.Modules))
+	modTitle := make(map[string]string, len(rf.Modules))
 	for _, mod := range rf.Modules {
-		base := safeMermaidLabel(mod.Title, 48, mod.Slug)
-		if _, collides := usedNames[strings.ToLower(base)]; collides {
-			base = safeMermaidLabel(mod.Title+" ("+mod.Slug+")", 48, mod.Slug)
-		}
-		modNames[mod.Slug] = allocName(base)
+		modTitle[mod.Slug] = mod.Title
 	}
 
-	for _, mod := range rf.Modules {
-		fmt.Fprintf(&b, "  element \"%s\" {\n", modNames[mod.Slug])
-		b.WriteString("    type: \"module\"\n")
-		fmt.Fprintf(&b, "    docref: \"../%s.md\"\n", mod.Slug)
-		b.WriteString("  }\n")
-	}
-
-	var openNames []string
-	for _, req := range rf.Requirements {
-		name := claimNames[req.ID]
-		idLabel := safeMermaidLabel(req.ID, 64, name)
-		rawText := req.Title
-		if req.Status != model.StatusImplemented {
-			rawText = "[" + string(req.Status) + "] " + rawText
-			openNames = append(openNames, name)
-		}
-		textLabel := safeMermaidLabel(rawText, 80, idLabel)
-		fmt.Fprintf(&b, "  requirement \"%s\" {\n", name)
-		fmt.Fprintf(&b, "    id: \"%s\"\n", idLabel)
-		fmt.Fprintf(&b, "    text: \"%s\"\n", textLabel)
-		if req.Status == model.StatusImplemented {
-			b.WriteString("    verifymethod: test\n")
-		}
-		b.WriteString("  }\n")
-	}
-
-	for _, req := range rf.Requirements {
-		if modName, ok := modNames[req.ModuleSlug]; ok {
-			fmt.Fprintf(&b, "  \"%s\" - contains -> \"%s\"\n", modName, claimNames[req.ID])
-		}
-	}
+	pairCounts := make(map[[2]string]int)
+	connected := make(map[string]struct{})
 	for _, edge := range model.RequirementEdges(rf) {
-		fromName, okFrom := claimNames[edge[0]]
-		toName, okTo := claimNames[edge[1]]
-		if okFrom && okTo {
-			fmt.Fprintf(&b, "  \"%s\" - derives -> \"%s\"\n", fromName, toName)
+		fromMod, toMod := nodeMod[edge[0]], nodeMod[edge[1]]
+		if fromMod == "" || toMod == "" || fromMod == toMod {
+			continue
+		}
+		pairCounts[[2]string{fromMod, toMod}]++
+		connected[fromMod] = struct{}{}
+		connected[toMod] = struct{}{}
+	}
+	if len(connected) == 0 {
+		return "", ""
+	}
+	if len(connected) > maxOverviewModules {
+		return "", fmt.Sprintf("Module graph omitted (%d connected modules exceed %d-module diagram limit).", len(connected), maxOverviewModules)
+	}
+
+	sortedMods := slices.Sorted(maps.Keys(connected))
+	if len(sortedMods) < len(rf.Modules) {
+		note = fmt.Sprintf("Showing %d of %d modules with cross-module dependencies.", len(sortedMods), len(rf.Modules))
+	}
+
+	var b strings.Builder
+	b.WriteString("flowchart LR\n")
+	fmt.Fprintf(&b, "  accTitle: %s\n", safeMermaidLabel(rf.Title, 100, "Module Dependencies"))
+	b.WriteString("  accDescr: Cross-module requirement dependencies aggregated by module.\n")
+
+	ids := newMermaidIDAllocator()
+	modIDs := make(map[string]string, len(sortedMods))
+	for _, slug := range sortedMods {
+		nodeID := ids.id("mod:"+slug, sanitize.MermaidID(slug))
+		modIDs[slug] = nodeID
+		title := modTitle[slug]
+		if title == "" {
+			title = slug
+		}
+		fmt.Fprintf(&b, "  %s[\"%s\"]\n", nodeID, safeMermaidLabel(title, 48, slug))
+	}
+
+	pairs := slices.SortedFunc(maps.Keys(pairCounts), func(a, b [2]string) int {
+		if c := cmp.Compare(a[0], b[0]); c != 0 {
+			return c
+		}
+		return cmp.Compare(a[1], b[1])
+	})
+	for _, pair := range pairs {
+		fmt.Fprintf(&b, "  %s -->|\"%d\"| %s\n", modIDs[pair[0]], pairCounts[pair], modIDs[pair[1]])
+	}
+	return b.String(), note
+}
+
+func formatDepClaimLabel(id string, status model.ClaimStatus) string {
+	if status != "" && status != model.StatusImplemented {
+		return "[" + string(status) + "] " + id
+	}
+	return id
+}
+
+func collectModuleDepGraph(report model.ModuleReport, claimRefs map[string]ClaimRef) (localClaims map[string]model.ClaimRecord, extGroups map[string][]string, extMeta map[string]ClaimRef, intraEdges, crossEdges [][2]string) {
+	byID := make(map[string]model.ClaimRecord, len(report.Claims))
+	for _, cl := range report.Claims {
+		byID[cl.ID] = cl
+	}
+	localClaims = make(map[string]model.ClaimRecord)
+	extGroups = make(map[string][]string)
+	extMeta = make(map[string]ClaimRef)
+	extSeen := make(map[string]struct{})
+	seenEdge := make(map[[2]string]struct{})
+
+	for _, cl := range report.Claims {
+		for _, reqID := range cl.Requires {
+			edge := [2]string{cl.ID, reqID}
+			if _, dup := seenEdge[edge]; dup {
+				continue
+			}
+			seenEdge[edge] = struct{}{}
+			localClaims[cl.ID] = cl
+			if target, ok := byID[reqID]; ok {
+				localClaims[reqID] = target
+				intraEdges = append(intraEdges, edge)
+				continue
+			}
+			crossEdges = append(crossEdges, edge)
+			if _, seen := extSeen[reqID]; seen {
+				continue
+			}
+			extSeen[reqID] = struct{}{}
+			ref, ok := claimRefs[reqID]
+			groupKey := ""
+			if ok {
+				groupKey = ref.ModuleSlug
+				extMeta[reqID] = ref
+			}
+			extGroups[groupKey] = append(extGroups[groupKey], reqID)
 		}
 	}
-	for _, name := range openNames {
-		fmt.Fprintf(&b, "  style \"%s\" fill:none,stroke-dasharray:5\n", name)
+	return localClaims, extGroups, extMeta, intraEdges, crossEdges
+}
+
+func sortDepEdges(edges [][2]string) {
+	slices.SortFunc(edges, func(a, b [2]string) int {
+		if c := cmp.Compare(a[0], b[0]); c != 0 {
+			return c
+		}
+		return cmp.Compare(a[1], b[1])
+	})
+}
+
+// renderModuleDepsMermaid renders a focused flowchart LR for one module's claims that participate
+// in local or outgoing Requires edges, grouping direct external prerequisites by owning module.
+func renderModuleDepsMermaid(report model.ModuleReport, claimRefs map[string]ClaimRef) (src, note string) {
+	localClaims, extGroups, extMeta, intraEdges, crossEdges := collectModuleDepGraph(report, claimRefs)
+	if len(intraEdges) == 0 && len(crossEdges) == 0 {
+		return "", ""
 	}
-	return b.String()
+	extCount := 0
+	for _, list := range extGroups {
+		extCount += len(list)
+	}
+	totalNodes := len(localClaims) + extCount
+	if totalNodes > maxModuleDepNodes {
+		return "", fmt.Sprintf("Dependency graph omitted (%d nodes exceed %d-node diagram limit).", totalNodes, maxModuleDepNodes)
+	}
+
+	var b strings.Builder
+	b.WriteString("flowchart LR\n")
+	fmt.Fprintf(&b, "  accTitle: %s Dependencies\n", safeMermaidLabel(report.Title, 80, report.Slug))
+	b.WriteString("  accDescr: Local claim dependencies and direct external prerequisites.\n")
+
+	ids := newMermaidIDAllocator()
+	nodeIDs := make(map[string]string, totalNodes)
+	var openIDs []string
+
+	for _, id := range slices.Sorted(maps.Keys(localClaims)) {
+		cl := localClaims[id]
+		nodeID := ids.id("claim:"+id, sanitize.MermaidID(id))
+		nodeIDs[id] = nodeID
+		fmt.Fprintf(&b, "  %s[\"%s\"]\n", nodeID, safeMermaidLabel(formatDepClaimLabel(id, cl.Status), 64, nodeID))
+		if cl.Status != model.StatusImplemented {
+			openIDs = append(openIDs, nodeID)
+		}
+	}
+
+	extModTitle := make(map[string]string, len(extGroups))
+	for _, ref := range extMeta {
+		if ref.ModuleSlug != "" && ref.ModuleTitle != "" {
+			extModTitle[ref.ModuleSlug] = ref.ModuleTitle
+		}
+	}
+	for _, modSlug := range slices.Sorted(maps.Keys(extGroups)) {
+		subTitle := "External"
+		subKey := "ext_unresolved"
+		if modSlug != "" {
+			subKey = "ext_" + modSlug
+			if t := extModTitle[modSlug]; t != "" {
+				subTitle = t
+			} else {
+				subTitle = modSlug
+			}
+		}
+		subID := ids.id("sub:"+modSlug, sanitize.MermaidID(subKey))
+		fmt.Fprintf(&b, "  subgraph %s[\"%s\"]\n", subID, safeMermaidLabel(subTitle, 48, subID))
+		reqIDs := extGroups[modSlug]
+		slices.Sort(reqIDs)
+		for _, reqID := range reqIDs {
+			nodeID := ids.id("claim:"+reqID, sanitize.MermaidID(reqID))
+			nodeIDs[reqID] = nodeID
+			status := extMeta[reqID].Status
+			fmt.Fprintf(&b, "    %s([\"%s\"])\n", nodeID, safeMermaidLabel(formatDepClaimLabel(reqID, status), 64, nodeID))
+			if status != "" && status != model.StatusImplemented {
+				openIDs = append(openIDs, nodeID)
+			}
+		}
+		b.WriteString("  end\n")
+	}
+
+	sortDepEdges(intraEdges)
+	sortDepEdges(crossEdges)
+	for _, edge := range intraEdges {
+		fmt.Fprintf(&b, "  %s --> %s\n", nodeIDs[edge[0]], nodeIDs[edge[1]])
+	}
+	for _, edge := range crossEdges {
+		fmt.Fprintf(&b, "  %s -.-> %s\n", nodeIDs[edge[0]], nodeIDs[edge[1]])
+	}
+	for _, id := range openIDs {
+		fmt.Fprintf(&b, "  style %s fill:none,stroke-dasharray:5 3\n", id)
+	}
+	return b.String(), ""
 }
 
 func isUniqueEntityField(e model.EntityFact, fieldName string) bool {

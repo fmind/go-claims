@@ -88,6 +88,11 @@ func collectOwnedFilesFromIndex(idx model.IndexReport) (map[string]struct{}, err
 			}
 		}
 	}
+	if idx.RequirementsMarkdown != "" {
+		if err := addOwned(idx.RequirementsMarkdown); err != nil {
+			return nil, err
+		}
+	}
 	return owned, nil
 }
 

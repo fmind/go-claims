@@ -296,7 +296,7 @@
     "total": 6
   },
   "description": "Spec-first lifecycle transitions, strict todo execution, parameterized cases, nested steps, and parallel safety.",
-  "schema_version": 4,
+  "schema_version": 5,
   "slug": "lifecycle",
   "title": "Lifecycle"
 }

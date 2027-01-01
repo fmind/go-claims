@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -141,6 +142,9 @@ func ComputeModuleClaimAnchors(report model.ModuleReport) map[string]string {
 	sl.slug(report.Title)
 	if len(report.Claims) > 0 {
 		sl.slug("Overview")
+	}
+	if slices.ContainsFunc(report.Claims, func(cl model.ClaimRecord) bool { return len(cl.Requires) > 0 }) {
+		sl.slug("Dependencies")
 	}
 	unsectioned, sectionOrder, sectionClaims, _ := model.GroupModuleSections(report.Claims)
 	anchors := make(map[string]string, len(report.Claims))

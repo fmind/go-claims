@@ -149,7 +149,7 @@ func loadSnapshotFromClaimsRoot(claimsRoot *os.Root) (model.ReportSnapshot, erro
 		diag = &parsedDiag
 	}
 
-	if err := model.ValidateSnapshotConsistency(modules, diag); err != nil {
+	if err := model.ValidateSnapshotConsistency(modules, idx); err != nil {
 		return model.ReportSnapshot{}, err
 	}
 

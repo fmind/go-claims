@@ -17,15 +17,6 @@
       "title": "Packages"
     },
     {
-      "claims": 27,
-      "kinds": [
-        "requirements"
-      ],
-      "markdown": "diagrams/requirements.md",
-      "slug": "requirements",
-      "title": "Requirements"
-    },
-    {
       "claims": 3,
       "kinds": [
         "entities",
@@ -134,7 +125,8 @@
     }
   ],
   "open_items": [],
-  "schema_version": 4,
+  "requirements_markdown": "diagrams/requirements.md",
+  "schema_version": 5,
   "tags": [
     {
       "counts": {

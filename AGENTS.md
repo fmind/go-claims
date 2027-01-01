@@ -1,30 +1,30 @@
 # AGENTS.md
 
-`go-claims` turns Go black-box acceptance tests into deterministic, redacted living specifications, grounded Mermaid diagrams, and Schema v4 JSON.
+go-claims turns Go black-box acceptance tests into deterministic living specifications, grounded Mermaid diagrams, and JSON reports.
 
-Code is for details and `claims/` is for high-level understanding, so inspect [claims/README.md](claims/README.md) and [claims/CONTEXT.md](claims/CONTEXT.md) before reading source code.
+Code holds details and `claims/` holds high-level intent, so read [claims/README.md](claims/README.md) and [claims/CONTEXT.md](claims/CONTEXT.md) before inspecting source code.
 
 ## Principles
 
-- **Claims first, edit sources only**: Everything under `claims/` is generated mechanically except hand-written [claims/CONTEXT.md](claims/CONTEXT.md). Change tests or `CONTEXT.md`, never generated reports, and verify via `mise run test`.
-- **Small composable core, zero transitive baggage**: Keep the root SDK tiny and pure so callers build domain helpers in plain Go, isolate protocol or toolchain adapters in subpackages, and keep root `go.mod` strictly stdlib-only (`CGO_ENABLED=0`).
-- **Grounded proof over ceremony**: Every spec, diagram, and planned `todo` must reflect real runtime execution rather than aspirational docs or boilerplate, failing closed whenever proof is incomplete or untrusted.
-- **Safe and deterministic by default**: Treat test evidence as sensitive and reports as committed code, scrubbing secrets and host noise early so outputs stay safe to publish and byte-identical in Git.
-- **Black-box specs, fast offline tests**: Model and verify only the public API in `claim_<domain>_test.go` (`package <pkg>_test`) without exposing `internal/` types just for diagrams, and keep fast unit tests in `<domain>_test.go`, running fully offline with scanner-safe synthetic fixtures.
+- **Claims first, edit sources only**: Edit tests or [claims/CONTEXT.md](claims/CONTEXT.md), never generated files under `claims/`, and verify with `mise run test`.
+- **Small stdlib-only core**: Keep the root SDK tiny and dependency-free (`CGO_ENABLED=0`) while isolating adapters in subpackages.
+- **Grounded proof over ceremony**: Every spec, diagram, and planned todo must reflect real test execution and fail closed when proof is incomplete.
+- **Scalable diagrams**: Keep diagrams small, legible, and compatible with grouping and zooming by module.
+- **Safe and deterministic**: Scrub secrets and host paths before emission so generated reports stay safe to commit and byte-identical in Git.
+- **Black-box specs, fast offline tests**: Verify only public APIs in `claim_<domain>_test.go` (`package <pkg>_test`) and keep fast offline unit tests in `<domain>_test.go`.
 
 ## Commands
 
-- **Full CI gate**: `mise run all` (runs `check`, `test`, `build`). List tasks via `mise tasks`.
+- **Full CI gate**: `mise run all` (`check`, `test`, `build`).
 - **Install & format**: `mise run install` and `mise run format`.
-- **Test & drift check**: `mise run test` (offline `-race -shuffle=on -cover` suite and `claims/` drift check).
+- **Test & drift check**: `mise run test` (offline `-race -shuffle=on -cover` plus `claims/` drift check).
 - **Focused test**: `TZ=UTC go test -race -count=1 -run TestName ./...`.
-- **Regenerate claims**: `mise run claims`.
-- **Semantic diff**: `go run ./cmd/go-claims diff ./...` (or `-base` / `-head`).
+- **Regenerate & diff**: `mise run claims` and `TZ=UTC go run ./cmd/go-claims diff ./...` (or `-base` / `-head`).
 - **Pre-release**: Run `mise run all` and `mise run secure` before tagging.
 
 ## Layout
 
-- **Living specs & architecture**: Committed specs and diagram index in [claims/README.md](claims/README.md) (including [requirements](claims/diagrams/requirements.md), [system](claims/diagrams/system.md), and [packages](claims/diagrams/packages.md)), and rationale in [claims/CONTEXT.md](claims/CONTEXT.md).
-- **Code surface**: Public root SDK, optional subpackage adapters, and thin CLI under `cmd/go-claims/`, backed by private packages under `internal/`.
-- **Tests, fixtures, & skill**: Dogfood `claim_*_test.go` specs, fast `*_test.go` unit suites, offline `testdata/` modules, and authoring guide in [SKILL.md](skills/go-claims/SKILL.md).
-- **Config & docs**: `go.mod`, `.golangci.yml`, `tools/govulncheck.mod`, `mise.toml`, and [README.md](README.md) (community defaults inherit from `fmind/.github`).
+- **Living specs**: Committed specs and diagrams in [claims/README.md](claims/README.md) ([requirements](claims/diagrams/requirements.md), [system](claims/diagrams/system.md), [packages](claims/diagrams/packages.md)) and [claims/CONTEXT.md](claims/CONTEXT.md).
+- **Code surface**: Root SDK, subpackage adapters (`report`, `packages`, `httpseq`), CLI in `cmd/go-claims/`, and private packages in `internal/`.
+- **Tests & skill**: Dogfood `claim_*_test.go` specs, unit `*_test.go` suites, offline `testdata/` fixtures, and consumer skill in [SKILL.md](skills/go-claims/SKILL.md).
+- **Config & docs**: `go.mod`, `.golangci.yml`, `tools/govulncheck.mod`, `mise.toml`, and [README.md](README.md) (org defaults inherit from `fmind/.github`).

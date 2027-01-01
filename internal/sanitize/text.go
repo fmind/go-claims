@@ -42,8 +42,6 @@ const (
 	MaxExternalDeps         = 128
 	MaxPackageExceptions    = 64
 	MaxRequiresPerClaim     = 32
-	MaxRequirementNodes     = 256
-	MaxRequirementEdges     = 512
 	MaxDiagramGroupLen      = 64
 	MaxGeneratedBaseLen     = 180
 )
@@ -53,10 +51,11 @@ var (
 	ValidSlugRe = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 	reservedSlugs = map[string]struct{}{
-		"context":  {},
-		"diagrams": {},
-		"index":    {},
-		"readme":   {},
+		"context":      {},
+		"diagrams":     {},
+		"index":        {},
+		"readme":       {},
+		"requirements": {},
 	}
 
 	mermaidReservedIDs = map[string]struct{}{

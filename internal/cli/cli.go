@@ -29,7 +29,7 @@ Commands:
   check           Verify committed claims/ reports match test execution
   diff            Show semantic intent changes between committed claims/ and live tests, or two dirs
   preview         Print rendered Markdown or JSON to stdout without writing to disk
-  schema          Print the embedded Draft 2020-12 JSON Schema v4
+  schema          Print the embedded Draft 2020-12 JSON Schema
   version         Print the go-claims version
   help            Show this help message (supports help <command>)
 
@@ -87,7 +87,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "version", "-v", "--version":
 		return runVersionCmd(rest, stdout, stderr)
 	case "schema":
-		if code, handled := handleZeroArgMeta("schema", "Print the embedded Draft 2020-12 JSON Schema v4", rest, stdout, stderr); handled {
+		if code, handled := handleZeroArgMeta("schema", "Print the embedded Draft 2020-12 JSON Schema", rest, stdout, stderr); handled {
 			return code
 		}
 		if _, err := stdout.Write(report.Schema()); err != nil {

@@ -17,6 +17,41 @@ Deterministic Markdown and JSON claim generation, semantic diffing, and drift ve
 | [implemented] | [RPT-PRUNE](#rpt-prune-regeneration-prunes-removed-modules-while-preserving-unowned-files)   | Regeneration prunes removed modules while preserving unowned files | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPrunePreservesContextAndUnowned`) |
 | [implemented] | [RPT-DETERM](#rpt-determ-generated-reports-stay-byte-identical-across-shuffled-test-runs)    | Generated reports stay byte-identical across shuffled test runs    | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptDeterminismAcrossShuffle`)        |
 
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Reporting Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  RPT_DETERM["RPT-DETERM"]
+  RPT_DIFF["RPT-DIFF"]
+  RPT_MULTIPKG["RPT-MULTIPKG"]
+  RPT_PAIRED["RPT-PAIRED"]
+  RPT_PREVIEW["RPT-PREVIEW"]
+  RPT_PRUNE["RPT-PRUNE"]
+  subgraph ext_architecture["Architecture"]
+    ARCH_BOUNDARIES(["ARCH-BOUNDARIES"])
+  end
+  subgraph ext_lifecycle["Lifecycle"]
+    LIFE_STATES(["LIFE-STATES"])
+  end
+  subgraph ext_privacy["Privacy"]
+    PRIV_REDACT(["PRIV-REDACT"])
+  end
+  subgraph ext_security["Security"]
+    SEC_CONFINE(["SEC-CONFINE"])
+  end
+  RPT_DETERM --> RPT_PAIRED
+  RPT_DIFF --> RPT_PAIRED
+  RPT_MULTIPKG --> RPT_PAIRED
+  RPT_PREVIEW --> RPT_PAIRED
+  RPT_PRUNE --> RPT_PAIRED
+  RPT_PAIRED -.-> ARCH_BOUNDARIES
+  RPT_PAIRED -.-> LIFE_STATES
+  RPT_PAIRED -.-> PRIV_REDACT
+  RPT_PRUNE -.-> SEC_CONFINE
+```
+
 ## RPT-DIFF: Semantic diff reports claim and diagram deltas offline
 
 Diffing compares committed `claims/json/` against live tests or two explicit report directories in Markdown or JSON without invoking git subprocesses.
@@ -50,16 +85,16 @@ Metadata:
 
 ## RPT-PAIRED: Generate writes paired Markdown and JSON while check detects drift
 
-Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md`, `json/index.json`, and `diagrams/requirements.md`, excluding plain unit tests, while `check` detects drift without mutating disk.
+Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, omitting `diagrams/` when zero semantic views or `Requires` links exist, while `check` detects drift without mutating disk.
 
 Steps:
 
-- [x] Generate paired Markdown and Schema v4 JSON reports while excluding plain unit tests
+- [x] Generate paired Markdown and JSON reports while excluding plain unit tests
 - [x] Verify check passes in sync and reports unified diffs on drift without modifying disk
 
 Records:
 
-- `schema_version`: `4`
+- `schema_version`: `5`
 
 Metadata:
 

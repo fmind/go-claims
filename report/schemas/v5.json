@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/fmind/go-claims/blob/main/report/schemas/v4.json",
-  "title": "go-claims v4 report",
-  "description": "Language-neutral schema for deterministic claims/json/index.json, claims/json/diagrams.json, and claims/json/<slug>.json reports emitted by go-claims (schema_version 4).",
+  "$id": "https://github.com/fmind/go-claims/blob/main/report/schemas/v5.json",
+  "title": "go-claims v5 report",
+  "description": "Language-neutral schema for deterministic claims/json/index.json, claims/json/diagrams.json, and claims/json/<slug>.json reports emitted by go-claims (schema_version 5).",
   "oneOf": [
     { "$ref": "#/$defs/index_report" },
     { "$ref": "#/$defs/module_report" },
@@ -185,7 +185,7 @@
     },
     "diagram_kind": {
       "type": "string",
-      "enum": ["boundaries", "entities", "packages", "requirements", "sequences", "states"]
+      "enum": ["boundaries", "entities", "packages", "sequences", "states"]
     },
     "diagram_summary": {
       "type": "object",
@@ -472,50 +472,6 @@
         "title": { "type": "string", "minLength": 1 }
       }
     },
-    "requirement_module": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["slug", "title"],
-      "properties": {
-        "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
-        "title": { "type": "string", "minLength": 1 }
-      }
-    },
-    "requirement_node": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["id", "module_slug", "status", "title"],
-      "properties": {
-        "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
-        "module_slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
-        "requires": {
-          "type": "array",
-          "minItems": 1,
-          "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" }
-        },
-        "source": { "$ref": "#/$defs/source_location" },
-        "status": { "$ref": "#/$defs/claim_status" },
-        "title": { "type": "string", "minLength": 1 }
-      }
-    },
-    "requirements_fact": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["modules", "requirements", "title"],
-      "properties": {
-        "modules": {
-          "type": "array",
-          "minItems": 1,
-          "items": { "$ref": "#/$defs/requirement_module" }
-        },
-        "requirements": {
-          "type": "array",
-          "minItems": 1,
-          "items": { "$ref": "#/$defs/requirement_node" }
-        },
-        "title": { "type": "string", "minLength": 1 }
-      }
-    },
     "diagram_group": {
       "type": "object",
       "additionalProperties": false,
@@ -538,7 +494,6 @@
           "type": "array",
           "items": { "$ref": "#/$defs/packages_fact" }
         },
-        "requirements": { "$ref": "#/$defs/requirements_fact" },
         "sequences": {
           "type": "array",
           "items": { "$ref": "#/$defs/sequence_fact" }
@@ -562,7 +517,7 @@
           "minItems": 1,
           "items": { "$ref": "#/$defs/diagram_group" }
         },
-        "schema_version": { "const": 4 }
+        "schema_version": { "const": 5 }
       }
     },
     "index_report": {
@@ -585,7 +540,8 @@
           "type": "array",
           "items": { "$ref": "#/$defs/open_item" }
         },
-        "schema_version": { "const": 4 },
+        "requirements_markdown": { "type": "string", "const": "diagrams/requirements.md" },
+        "schema_version": { "const": 5 },
         "tags": {
           "type": "array",
           "items": { "$ref": "#/$defs/tag_summary" }
@@ -603,7 +559,7 @@
         },
         "counts": { "$ref": "#/$defs/status_counts" },
         "description": { "type": "string" },
-        "schema_version": { "const": 4 },
+        "schema_version": { "const": 5 },
         "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
         "title": { "type": "string", "minLength": 1 }
       }

@@ -6,19 +6,17 @@
 
 [![CI](https://github.com/fmind/go-claims/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/go-claims/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/go-claims.svg)](https://pkg.go.dev/github.com/fmind/go-claims) [![Release](https://img.shields.io/github/v/release/fmind/go-claims)](https://github.com/fmind/go-claims/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/go-claims)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
 
-Turn Go black-box acceptance tests into execution-grounded living specifications and high-level diagrams that never go stale.
-
-Code is for details and `claims/` is for high-level understanding. Ordinary `go test` suites produce verified behavioral specs, Schema v4 JSON contracts, and GitHub-safe Mermaid diagrams without `TestMain` boilerplate.
+Turn Go acceptance tests into grounded living specifications and high-level diagrams that never go stale.
 
 ## Features
 
-- **Zero declarative theater**: Every system boundary, package layer, entity key, state transition, and sequence message must execute and pass before entering `claims/`.
-- **Requirements traceability**: Link claims across modules with `Spec.Requires` to validate acyclic grounded prerequisites and compile `claims/diagrams/requirements.md` automatically.
-- **Small composable core**: Derive domain helpers in plain Go from pure positive and negative rules plus reusable view descriptors, with optional `packages` and `httpseq` adapters.
-- **Strict spec-first lifecycle**: Track `implemented`, `todo`, `skipped`, and `broken` contracts, failing loudly the moment a planned `todo` spec unexpectedly passes.
-- **Deterministic and stdlib-only**: Emit byte-identical Markdown, Mermaid, and [Schema v4 JSON](report/schemas/v4.json) with zero external dependencies (`CGO_ENABLED=0`), eager secret scrubbing, and `os.Root`-confined writes.
+- **Small composable core**: Build helpers in plain Go on top of rules, view descriptors, and optional adapters.
+- **Execution-grounded specs**: Every boundary, package layer, entity, state, and sequence must run and pass.
+- **Spec-first lifecycle**: Track implemented, todo, skipped, and broken contracts, failing when a todo starts passing.
+- **Requirements traceability**: Link claims across modules to validate acyclic prerequisites and dependency graphs.
+- **Deterministic and dependency-free**: Emit byte-identical Markdown, Mermaid, and [JSON reports](report/schemas/) with stdlib only.
 
-Browse live dogfood output in [claims/README.md](claims/README.md) (including [requirements](claims/diagrams/requirements.md), [system](claims/diagrams/system.md), [packages](claims/diagrams/packages.md), and [SDK](claims/diagrams/sdk.md)) and [claims/CONTEXT.md](claims/CONTEXT.md).
+Browse live output in [claims/README.md](claims/README.md) ([requirements](claims/diagrams/requirements.md), [system](claims/diagrams/system.md), [packages](claims/diagrams/packages.md), [SDK](claims/diagrams/sdk.md)) and [claims/CONTEXT.md](claims/CONTEXT.md).
 
 ## Install
 
@@ -29,16 +27,10 @@ go get github.com/fmind/go-claims
 go get -tool github.com/fmind/go-claims/cmd/go-claims
 ```
 
-Run the CLI directly without adding a tool dependency:
+Or run the CLI directly without adding a tool dependency:
 
 ```bash
 go run github.com/fmind/go-claims/cmd/go-claims check ./...
-```
-
-Install the bundled authoring skill for coding agents via GitHub CLI (see [skills/go-claims/SKILL.md](skills/go-claims/SKILL.md)):
-
-```bash
-gh skill install fmind/go-claims go-claims
 ```
 
 ## Usage
@@ -47,7 +39,7 @@ gh skill install fmind/go-claims go-claims
 
 ### 1. Write black-box specs
 
-Place acceptance tests in `claim_<domain>_test.go` (`package <pkg>_test`), pairing happy paths with refusals and masking secrets eagerly:
+Write acceptance tests in `claim_<domain>_test.go` files using external test packages:
 
 ```go
 // claim_auth_test.go
@@ -95,8 +87,6 @@ func TestAdminAssignsRole(t *testing.T) {
 }
 ```
 
-Mark planned behavior with `Status: claims.Todo` (or `claims.Skipped` for deferred work) so open specs stay green while failing and roll up under **Open Items** in `claims/README.md`.
-
 ### 2. Generate, diff, preview, and verify
 
 ```bash
@@ -109,15 +99,17 @@ go tool go-claims preview -run TestAdminAssignsRole ./...
 go tool go-claims check -race ./... -- -shuffle=on -cover
 ```
 
-Put `go-claims` flags before `--` and extra `go test` flags after `--`. Run `go tool go-claims help` (or `help <command>`) for the full command, flag, and exit-code reference.
+Pass CLI flags before `--` and extra test flags after `--`.
 
-Generated layout under `claims/` (everything is mechanical except hand-written `claims/CONTEXT.md`):
+Run `go tool go-claims help` for the full command and exit-code reference.
 
-- `claims/README.md`: Zero-Mermaid index with lead summary from `CONTEXT.md`, status counts, modules, **Open Items**, diagram groups, and tags.
-- `claims/<slug>.md` and `claims/json/<slug>.json`: Per-module behavioral specs matching [Draft 2020-12 JSON Schema v4](report/schemas/v4.json).
-- `claims/diagrams/<group>.md`: Focused Mermaid diagram pages (boundaries, packages, requirements, entities, states, and sequences) linked back to claims.
+Generated layout under `claims/` (all files are generated except hand-written [claims/CONTEXT.md](claims/CONTEXT.md)):
 
-See [pkg.go.dev](https://pkg.go.dev/github.com/fmind/go-claims) for the Go SDK (including programmatic `report`, `packages`, and `httpseq` subpackages) and [skills/go-claims/SKILL.md](skills/go-claims/SKILL.md) for view recipes, plain Go helper patterns, and authoring rules.
+- `claims/README.md`: Overview index with summary, status counts, modules, open items, diagrams, and tags.
+- `claims/<slug>.md` and `claims/json/*.json`: Per-module Markdown specs and [JSON reports](report/schemas/).
+- `claims/diagrams/<group>.md`: High-level Mermaid diagrams for visualizing the project.
+
+See the [Go reference](https://pkg.go.dev/github.com/fmind/go-claims) for API docs and the [authoring skill](skills/go-claims/SKILL.md) for view recipes and helper patterns.
 
 ## Development
 
@@ -130,9 +122,15 @@ See [pkg.go.dev](https://pkg.go.dev/github.com/fmind/go-claims) for the Go SDK (
 | `mise run all`     | Run checks, tests with coverage and claims verification, and build        |
 | `mise run secure`  | Run online security, link, and vulnerability audits                       |
 
+## AI Agents
+
+- **Skill**: Install the repository [skills/go-claims/SKILL.md](skills/go-claims/SKILL.md) via `gh skill install fmind/go-claims go-claims`.
+- **CLI and SDK**: Use `go tool go-claims help` or `go doc github.com/fmind/go-claims` ([pkg.go.dev](https://pkg.go.dev/github.com/fmind/go-claims)).
+- **Specs and rules**: Read [claims/README.md](claims/README.md), [claims/CONTEXT.md](claims/CONTEXT.md), and contributor [AGENTS.md](AGENTS.md).
+
 ## Security
 
-Writes stay confined via `os.Root`, active Markdown renderer fences downgrade to `text`, and secrets (including unexported credential fields and URL credentials), host paths, and HTML comments are scrubbed eagerly before emission.
+Output writes stay confined to the target directory, active Markdown code fences downgrade to plain text, and secrets, URL credentials, host paths, and HTML comments are scrubbed before emission.
 
 Report vulnerabilities via the [security policy](https://github.com/fmind/go-claims/security/policy).
 

@@ -1,6 +1,6 @@
 # Claims
 
-`go-claims` turns ordinary Go black-box acceptance tests into deterministic Markdown specifications, grounded Mermaid diagrams, and Schema v4 JSON.
+`go-claims` turns ordinary Go black-box acceptance tests into deterministic Markdown specifications, grounded Mermaid diagrams, and JSON reports.
 
 See [CONTEXT.md](CONTEXT.md) for background context and agreed assumptions.
 

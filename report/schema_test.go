@@ -33,15 +33,15 @@ func TestSchemaReturnsDefensiveCopy(t *testing.T) {
 	if second[0] != '{' {
 		t.Error("mutating Schema() return slice mutated embedded schema")
 	}
-	if report.SchemaVersion != 4 {
-		t.Errorf("SchemaVersion = %d, want 4", report.SchemaVersion)
+	if report.SchemaVersion != 5 {
+		t.Errorf("SchemaVersion = %d, want 5", report.SchemaVersion)
 	}
 	if strings.TrimSpace(report.Version()) == "" || strings.HasPrefix(report.Version(), "v") {
 		t.Errorf("Version() = %q, want non-empty string without leading v", report.Version())
 	}
 }
 
-func TestCommittedReportsValidateAgainstSchemaV4(t *testing.T) {
+func TestCommittedReportsValidateAgainstSchemaV5(t *testing.T) {
 	t.Parallel()
 
 	var schema map[string]any
@@ -159,7 +159,7 @@ func TestEdgeSuite(t *testing.T) {
 func TestEdgeDiagramsAllSchemaFields(t *testing.T) {
 	modEdge.Test(t, claims.Spec{
 		ID:    "EDGE-DIAG",
-		Title: "Exercises all optional diagram fields for Schema v4 validation",
+		Title: "Exercises all optional diagram fields for JSON Schema validation",
 		Tags:  []string{"schema"},
 	}, func(c *claims.C) {
 		sys := claims.System{Group: "core", Name: "EdgeApp"}
@@ -245,7 +245,7 @@ func TestEdgeDiagramsAllSchemaFields(t *testing.T) {
 			t.Fatalf("diagrams.json missing preserved FK from_field:\n%s", raw)
 		}
 		if name == "index.json" && strings.Contains(string(raw), `"anchor"`) {
-			t.Fatalf("index.json should not emit anchor in Schema v4:\n%s", raw)
+			t.Fatalf("index.json should not emit anchor:\n%s", raw)
 		}
 	}
 	readmeRaw, err := os.ReadFile(filepath.Join(repo, "claims", "README.md"))

@@ -17,6 +17,24 @@ Spec-first lifecycle transitions, strict todo execution, parameterized cases, ne
 | [implemented] | [LIFE-STEPS](#life-steps-nested-steps-notes-and-records-emit-structured-evidence)                      | Nested steps, notes, and records emit structured evidence            | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStepsAndNestedRecording`)   |
 | [implemented] | [LIFE-TODO](#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)                    | Planned todo claims enforce expected failure until promoted          | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeTodoStrictExpectedFailure`) |
 
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Lifecycle Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  LIFE_CASE_GUARD["LIFE-CASE-GUARD"]
+  LIFE_CASES["LIFE-CASES"]
+  LIFE_PARALLEL["LIFE-PARALLEL"]
+  LIFE_STATES["LIFE-STATES"]
+  LIFE_STEPS["LIFE-STEPS"]
+  LIFE_TODO["LIFE-TODO"]
+  LIFE_CASE_GUARD --> LIFE_CASES
+  LIFE_CASES --> LIFE_STATES
+  LIFE_PARALLEL --> LIFE_STEPS
+  LIFE_TODO --> LIFE_STATES
+```
+
 ## LIFE-CASE-GUARD: Parameterized claims reject evidence recorded on the parent handle
 
 Calling `Step`, `Note`, `Record`, or view helpers on the parent `*claims.C` handle before or after `c.Case` fails closed so all sub-case evidence stays isolated on `sub`.

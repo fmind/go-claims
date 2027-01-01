@@ -12,7 +12,8 @@
 // single-branch sequence diagrams under claims/diagrams/<group>.md using
 // reusable [System]/[Boundary], [Entity], and [StateMachine] descriptors plus
 // [C.Sequence], and link claim prerequisites via [Spec.Requires] to compile a
-// suite-wide Mermaid requirementDiagram in claims/diagrams/requirements.md.
+// suite-wide module dependency flowchart in claims/diagrams/requirements.md
+// plus per-module zoom diagrams under claims/<module>.md.
 // Verify Go package dependency DAGs with package
 // [github.com/fmind/go-claims/packages] and wrap net/http flows with package
 // [github.com/fmind/go-claims/httpseq]. Execution diagrams include only passing

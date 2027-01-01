@@ -110,20 +110,22 @@ func (s *hygieneScope) lookup(name string) (outerVar, bool) {
 }
 
 type hygieneAliases struct {
-	claimsC  map[string]bool
-	tVal     map[string]bool
-	tPtr     map[string]bool
-	tb       map[string]bool
-	typeDefs map[string]ast.Expr
+	claimsC    map[string]bool
+	tVal       map[string]bool
+	tPtr       map[string]bool
+	tb         map[string]bool
+	typeDefs   map[string]ast.Expr
+	typeParams map[string][]string
 }
 
 func newHygieneAliases() *hygieneAliases {
 	return &hygieneAliases{
-		claimsC:  make(map[string]bool),
-		tVal:     make(map[string]bool),
-		tPtr:     make(map[string]bool),
-		tb:       make(map[string]bool),
-		typeDefs: make(map[string]ast.Expr),
+		claimsC:    make(map[string]bool),
+		tVal:       make(map[string]bool),
+		tPtr:       make(map[string]bool),
+		tb:         make(map[string]bool),
+		typeDefs:   make(map[string]ast.Expr),
+		typeParams: make(map[string][]string),
 	}
 }
 
@@ -350,6 +352,18 @@ func (hf *hygieneFile) recordTypeAlias(ts *ast.TypeSpec, aliases *hygieneAliases
 	if rhs != nil {
 		if prev, exists := aliases.typeDefs[name]; !exists || prev != rhs {
 			aliases.typeDefs[name] = rhs
+			changed = true
+		}
+	}
+	if ts.TypeParams != nil {
+		var params []string
+		for _, f := range ts.TypeParams.List {
+			for _, p := range f.Names {
+				params = append(params, p.Name)
+			}
+		}
+		if len(params) > 0 && !slices.Equal(aliases.typeParams[name], params) {
+			aliases.typeParams[name] = params
 			changed = true
 		}
 	}
@@ -756,11 +770,12 @@ func (hf *hygieneFile) formatPos(pos token.Pos) (string, int) {
 
 func (a *hygieneAliases) clone() *hygieneAliases {
 	return &hygieneAliases{
-		claimsC:  maps.Clone(a.claimsC),
-		tVal:     maps.Clone(a.tVal),
-		tPtr:     maps.Clone(a.tPtr),
-		tb:       maps.Clone(a.tb),
-		typeDefs: maps.Clone(a.typeDefs),
+		claimsC:    maps.Clone(a.claimsC),
+		tVal:       maps.Clone(a.tVal),
+		tPtr:       maps.Clone(a.tPtr),
+		tb:         maps.Clone(a.tb),
+		typeDefs:   maps.Clone(a.typeDefs),
+		typeParams: maps.Clone(a.typeParams),
 	}
 }
 
@@ -1088,41 +1103,95 @@ func (hf *hygieneFile) walkFuncLit(lit *ast.FuncLit, inClaim bool, scope *hygien
 	return hf.walkBlock(lit.Body, nextInClaim, sub, subAliases)
 }
 
+func unwrapTypeInst(expr ast.Expr) (base ast.Expr, args []ast.Expr) {
+	switch e := expr.(type) {
+	case *ast.IndexExpr:
+		return e.X, []ast.Expr{e.Index}
+	case *ast.IndexListExpr:
+		return e.X, e.Indices
+	default:
+		return expr, nil
+	}
+}
+
 func resolveCompositeType(expr ast.Expr, aliases *hygieneAliases) ast.Expr {
+	resolved, _ := resolveCompositeTypeWithArgs(expr, aliases)
+	return resolved
+}
+
+func resolveCompositeTypeWithArgs(expr ast.Expr, aliases *hygieneAliases) (ast.Expr, map[string]ast.Expr) {
+	var env map[string]ast.Expr
 	for range 8 {
 		if expr == nil {
-			return nil
+			return nil, env
 		}
 		expr = unwrapExprParens(expr)
 		if star, ok := expr.(*ast.StarExpr); ok {
 			expr = unwrapExprParens(star.X)
 			continue
 		}
-		id, ok := expr.(*ast.Ident)
+		if id, ok := expr.(*ast.Ident); ok && env != nil {
+			if bound, found := env[id.Name]; found {
+				expr = bound
+				env = nil
+				continue
+			}
+		}
+		base, args := unwrapTypeInst(expr)
+		id, ok := unwrapExprParens(base).(*ast.Ident)
 		if !ok || aliases == nil {
-			return expr
+			return base, env
 		}
 		next, found := aliases.typeDefs[id.Name]
 		if !found || next == nil {
-			return expr
+			return base, env
+		}
+		if len(args) > 0 {
+			params := aliases.typeParams[id.Name]
+			if len(params) == len(args) {
+				nextEnv := make(map[string]ast.Expr, len(params))
+				for i, p := range params {
+					arg := unwrapExprParens(args[i])
+					if argID, isID := arg.(*ast.Ident); isID && env != nil {
+						if bound, ok := env[argID.Name]; ok {
+							arg = bound
+						}
+					}
+					nextEnv[p] = arg
+				}
+				env = nextEnv
+			} else {
+				env = nil
+			}
+		} else {
+			env = nil
 		}
 		expr = next
 	}
-	return expr
+	return expr, env
 }
 
 func compositeEltType(parentType ast.Expr, isMapKey bool, aliases *hygieneAliases) ast.Expr {
-	switch t := resolveCompositeType(parentType, aliases).(type) {
+	resolved, env := resolveCompositeTypeWithArgs(parentType, aliases)
+	var elt ast.Expr
+	switch t := resolved.(type) {
 	case *ast.ArrayType:
-		return t.Elt
+		elt = t.Elt
 	case *ast.MapType:
 		if isMapKey {
-			return t.Key
+			elt = t.Key
+		} else {
+			elt = t.Value
 		}
-		return t.Value
 	default:
 		return nil
 	}
+	if id, ok := unwrapExprParens(elt).(*ast.Ident); ok && env != nil {
+		if bound, found := env[id.Name]; found {
+			return bound
+		}
+	}
+	return elt
 }
 
 func shouldWalkCompositeKey(effectiveType, kvKey ast.Expr, aliases *hygieneAliases) bool {

@@ -24,13 +24,13 @@ func TestRptPairedMarkdownAndJSON(t *testing.T) {
 	modReporting.Test(t, claims.Spec{
 		ID:          "RPT-PAIRED",
 		Title:       "Generate writes paired Markdown and JSON while check detects drift",
-		Description: "Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md`, `json/index.json`, and `diagrams/requirements.md`, excluding plain unit tests, while `check` detects drift without mutating disk.",
+		Description: "Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, omitting `diagrams/` when zero semantic views or `Requires` links exist, while `check` detects drift without mutating disk.",
 		Tags:        []string{"cli", "reporting"},
 		Requires:    []string{"ARCH-BOUNDARIES", "LIFE-STATES", "PRIV-REDACT"},
 	}, func(c *claims.C) {
 		repo := writeFixtureModule(c, "reporting_paired", nil)
 
-		c.Step("Generate paired Markdown and Schema v4 JSON reports while excluding plain unit tests", func() {
+		c.Step("Generate paired Markdown and JSON reports while excluding plain unit tests", func() {
 			rawStream, code := runGoTestCmd(c, repo, "-json", "-count=1", "./...")
 			if code != 0 {
 				c.Fatalf("go test failed: exit %d", code)
@@ -48,7 +48,7 @@ func TestRptPairedMarkdownAndJSON(t *testing.T) {
 			}
 
 			tree := readDirTree(c, filepath.Join(repo, "claims"))
-			wantFiles := []string{"README.md", "alpha.md", "diagrams/requirements.md", "json/alpha.json", "json/diagrams.json", "json/index.json"}
+			wantFiles := []string{"README.md", "alpha.md", "json/alpha.json", "json/index.json"}
 			if got := slices.Sorted(maps.Keys(tree)); !slices.Equal(wantFiles, got) {
 				c.Fatalf("generated file list mismatch: got %v, want %v", got, wantFiles)
 			}
@@ -136,7 +136,7 @@ func TestRptPreviewAndFormats(t *testing.T) {
 			if code != 0 {
 				c.Fatalf("preview -format json failed: %s", stderr)
 			}
-			if !strings.Contains(jsonOut, "--- preview: json/fmt.json ---") || !strings.Contains(jsonOut, `"schema_version": 4`) || !strings.Contains(jsonOut, `"id": "FMT-1"`) || strings.Contains(jsonOut, `"id": "FMT-2"`) {
+			if !strings.Contains(jsonOut, "--- preview: json/fmt.json ---") || !strings.Contains(jsonOut, `"schema_version": 5`) || !strings.Contains(jsonOut, `"id": "FMT-1"`) || strings.Contains(jsonOut, `"id": "FMT-2"`) {
 				c.Fatalf("preview -format json mismatch:\n%s", jsonOut)
 			}
 			if _, err := os.Stat(filepath.Join(repo, "claims")); !os.IsNotExist(err) {
@@ -148,7 +148,7 @@ func TestRptPreviewAndFormats(t *testing.T) {
 				c.Fatalf("json-only generate failed: %s", stderr)
 			}
 			tree := readDirTree(c, filepath.Join(repo, "claims"))
-			wantJSON := []string{"json/diagrams.json", "json/fmt.json", "json/index.json"}
+			wantJSON := []string{"json/fmt.json", "json/index.json"}
 			if got := slices.Sorted(maps.Keys(tree)); !slices.Equal(wantJSON, got) {
 				c.Fatalf("json-only files mismatch: got %v, want %v", got, wantJSON)
 			}
@@ -343,7 +343,7 @@ func TestRptPrunePreservesContextAndUnowned(t *testing.T) {
 				c.Fatalf("second generate failed: %s", stderr)
 			}
 			tree := readDirTree(c, filepath.Join(repo, "claims"))
-			want := []string{"CONTEXT.md", "NOTES.md", "README.md", "diagrams/requirements.md", "json/diagrams.json", "json/index.json", "json/keep.json", "keep.md"}
+			want := []string{"CONTEXT.md", "NOTES.md", "README.md", "json/index.json", "json/keep.json", "keep.md"}
 			if got := slices.Sorted(maps.Keys(tree)); !slices.Equal(want, got) {
 				c.Fatalf("files after prune mismatch: got %v, want %v", got, want)
 			}

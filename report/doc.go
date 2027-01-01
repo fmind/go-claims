@@ -1,5 +1,5 @@
 // Package report runs Go test suites (or parses go test -json streams) and
-// generates, verifies, diffs, or previews deterministic Schema v4 JSON and
+// generates, verifies, diffs, or previews deterministic JSON and
 // Markdown living specifications.
 //
 // Separating report execution from the root [github.com/fmind/go-claims]

@@ -28,7 +28,7 @@ func isValidBoundaryKind(kind string) bool {
 
 func isValidDiagramKind(kind string) bool {
 	switch kind {
-	case KindBoundaries, KindEntities, KindPackages, KindRequirements, KindSequences, KindStates:
+	case KindBoundaries, KindEntities, KindPackages, KindSequences, KindStates:
 		return true
 	default:
 		return false
@@ -74,7 +74,7 @@ func SanitizeEventSemantics(sem *EventSemantics, modSlug string, scrubber *sanit
 }
 
 // ValidateAndSanitizeDiagramsReport validates a decoded claims/json/diagrams.json report against
-// Schema v4 invariants and re-sanitizes all strings.
+// schema invariants and re-sanitizes all strings.
 func ValidateAndSanitizeDiagramsReport(diag DiagramsReport) (DiagramsReport, error) {
 	if diag.SchemaVersion != SchemaVersion {
 		return DiagramsReport{}, fmt.Errorf("diagrams.json has schema_version %d, want %d", diag.SchemaVersion, SchemaVersion)
@@ -146,13 +146,6 @@ func sanitizeReportDiagramGroup(g DiagramGroup, seenGroups map[string]struct{}) 
 	if err != nil {
 		return DiagramGroup{}, fmt.Errorf("diagrams.json group %q: %w", g.Slug, err)
 	}
-	if g.Requirements != nil && g.Slug != RequirementsGroupSlug {
-		return DiagramGroup{}, fmt.Errorf("diagrams.json group %q cannot contain requirements (reserved for group %q)", g.Slug, RequirementsGroupSlug)
-	}
-	reqs, err := sanitizeReportRequirements(g.Requirements)
-	if err != nil {
-		return DiagramGroup{}, fmt.Errorf("diagrams.json group %q: %w", g.Slug, err)
-	}
 
 	var expectedKinds []string
 	if len(boundaries) > 0 {
@@ -163,9 +156,6 @@ func sanitizeReportDiagramGroup(g DiagramGroup, seenGroups map[string]struct{}) 
 	}
 	if len(pkgs) > 0 {
 		expectedKinds = append(expectedKinds, KindPackages)
-	}
-	if reqs != nil {
-		expectedKinds = append(expectedKinds, KindRequirements)
 	}
 	if len(sequences) > 0 {
 		expectedKinds = append(expectedKinds, KindSequences)
@@ -188,16 +178,15 @@ func sanitizeReportDiagramGroup(g DiagramGroup, seenGroups map[string]struct{}) 
 	}
 
 	return DiagramGroup{
-		Boundaries:   boundaries,
-		Entities:     entities,
-		Kinds:        gotKinds,
-		Packages:     pkgs,
-		Requirements: reqs,
-		Sequences:    sequences,
-		Slug:         g.Slug,
-		States:       states,
-		System:       sysName,
-		Title:        title,
+		Boundaries: boundaries,
+		Entities:   entities,
+		Kinds:      gotKinds,
+		Packages:   pkgs,
+		Sequences:  sequences,
+		Slug:       g.Slug,
+		States:     states,
+		System:     sysName,
+		Title:      title,
 	}, nil
 }
 
