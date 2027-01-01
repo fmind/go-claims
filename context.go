@@ -18,9 +18,13 @@ import (
 
 const maxCaseSubtestNameLen = 128
 
+// testingTB hides the embedded testing.TB field from external packages so c.TB
+// is a compile-time error while *C still satisfies testing.TB and promotes all methods.
+type testingTB = testing.TB
+
 // C is the testing.TB-compatible handle passed to claim test callbacks.
 type C struct {
-	testing.TB
+	testingTB
 
 	t              *testing.T
 	col            *collector
@@ -44,38 +48,48 @@ type C struct {
 	outWriter      *sanitize.ScrubbingWriter
 }
 
+func (c *C) harvestArgs(args ...any) {
+	for _, arg := range args {
+		c.col.harvestEntry("", arg)
+	}
+}
+
 // Log records a scrubbed message to the underlying testing.TB.
 func (c *C) Log(args ...any) {
 	c.Helper()
-	c.TB.Log(c.scrubTestMessage(fmt.Sprint(args...)))
+	c.harvestArgs(args...)
+	c.testingTB.Log(c.scrubTestMessage(fmt.Sprint(args...)))
 }
 
 // Logf records a scrubbed formatted message to the underlying testing.TB.
 func (c *C) Logf(format string, args ...any) {
 	c.Helper()
-	c.TB.Log(c.scrubTestMessage(fmt.Sprintf(format, args...)))
+	c.harvestArgs(args...)
+	c.testingTB.Log(c.scrubTestMessage(fmt.Sprintf(format, args...)))
 }
 
 // Error marks the claim as failed and logs args.
 func (c *C) Error(args ...any) {
 	c.Helper()
+	c.harvestArgs(args...)
 	msg := fmt.Sprint(args...)
 	c.recordFailMsg(msg)
 	if c.todoMode() {
 		return
 	}
-	c.TB.Error(c.scrubTestMessage(msg))
+	c.testingTB.Error(c.scrubTestMessage(msg))
 }
 
 // Errorf marks the claim as failed and logs the formatted message.
 func (c *C) Errorf(format string, args ...any) {
 	c.Helper()
+	c.harvestArgs(args...)
 	msg := fmt.Sprintf(format, args...)
 	c.recordFailMsg(msg)
 	if c.todoMode() {
 		return
 	}
-	c.TB.Error(c.scrubTestMessage(msg))
+	c.testingTB.Error(c.scrubTestMessage(msg))
 }
 
 // Fail marks the claim as failed.
@@ -85,7 +99,7 @@ func (c *C) Fail() {
 	if c.todoMode() {
 		return
 	}
-	c.TB.Fail()
+	c.testingTB.Fail()
 }
 
 // FailNow marks the claim as failed and aborts execution of the current claim goroutine.
@@ -95,29 +109,31 @@ func (c *C) FailNow() {
 	if c.todoMode() {
 		runtime.Goexit()
 	}
-	c.TB.FailNow()
+	c.testingTB.FailNow()
 }
 
 // Fatal marks the claim as failed, logs args, and aborts execution.
 func (c *C) Fatal(args ...any) {
 	c.Helper()
+	c.harvestArgs(args...)
 	msg := fmt.Sprint(args...)
 	c.recordFailMsg(msg)
 	if c.todoMode() {
 		runtime.Goexit()
 	}
-	c.TB.Fatal(c.scrubTestMessage(msg))
+	c.testingTB.Fatal(c.scrubTestMessage(msg))
 }
 
 // Fatalf marks the claim as failed, logs the formatted message, and aborts execution.
 func (c *C) Fatalf(format string, args ...any) {
 	c.Helper()
+	c.harvestArgs(args...)
 	msg := fmt.Sprintf(format, args...)
 	c.recordFailMsg(msg)
 	if c.todoMode() {
 		runtime.Goexit()
 	}
-	c.TB.Fatal(c.scrubTestMessage(msg))
+	c.testingTB.Fatal(c.scrubTestMessage(msg))
 }
 
 // Failed reports whether the claim has failed.
@@ -127,29 +143,31 @@ func (c *C) Failed() bool {
 		defer c.todoMu.Unlock()
 		return c.todoFailed
 	}
-	return c.TB.Failed()
+	return c.testingTB.Failed()
 }
 
 // Skip marks the claim as skipped, logs args, and aborts execution.
 func (c *C) Skip(args ...any) {
 	c.Helper()
+	c.harvestArgs(args...)
 	msg := fmt.Sprint(args...)
 	c.recordSkipMsg(msg)
 	if c.todoMode() {
 		runtime.Goexit()
 	}
-	c.TB.Skip(c.scrubTestMessage(msg))
+	c.testingTB.Skip(c.scrubTestMessage(msg))
 }
 
 // Skipf marks the claim as skipped, logs the formatted message, and aborts execution.
 func (c *C) Skipf(format string, args ...any) {
 	c.Helper()
+	c.harvestArgs(args...)
 	msg := fmt.Sprintf(format, args...)
 	c.recordSkipMsg(msg)
 	if c.todoMode() {
 		runtime.Goexit()
 	}
-	c.TB.Skip(c.scrubTestMessage(msg))
+	c.testingTB.Skip(c.scrubTestMessage(msg))
 }
 
 // SkipNow marks the claim as skipped and aborts execution.
@@ -159,7 +177,7 @@ func (c *C) SkipNow() {
 	if c.todoMode() {
 		runtime.Goexit()
 	}
-	c.TB.SkipNow()
+	c.testingTB.SkipNow()
 }
 
 // Skipped reports whether the claim has been skipped.
@@ -169,7 +187,7 @@ func (c *C) Skipped() bool {
 		defer c.todoMu.Unlock()
 		return c.todoSkipped
 	}
-	return c.TB.Skipped()
+	return c.testingTB.Skipped()
 }
 
 // Cleanup registers a function to run when the claim completes (LIFO order).
@@ -180,35 +198,82 @@ func (c *C) Cleanup(f func()) {
 		c.todoMu.Unlock()
 		return
 	}
-	c.TB.Cleanup(func() {
+	c.testingTB.Cleanup(func() {
 		defer func() {
 			if r := recover(); r != nil {
+				c.col.harvestEntry("", r)
 				msg := fmt.Sprint(r)
 				c.col.recordError("panic: " + msg)
-				c.TB.Fatalf("panic: %s\n%s", c.scrubTestMessage(msg), c.scrubTestMessage(string(debug.Stack())))
+				c.testingTB.Fatalf("panic: %s\n%s", c.scrubTestMessage(msg), c.scrubTestMessage(string(debug.Stack())))
 			}
 		}()
 		f()
 	})
 }
 
-// Context returns a context canceled before cleanups run, including in Todo mode.
+type claimSink struct {
+	c *C
+}
+
+func (s claimSink) AddPackages(pf model.WirePackages) bool {
+	return s.c.col.addPackages(pf)
+}
+
+func (s claimSink) FatalMisuse(msg string) {
+	s.c.Helper()
+	s.c.fatalMisuse(msg)
+}
+
+func (s claimSink) IsParentAfterCase() bool {
+	return !s.c.isCase && s.c.hasCases.Load()
+}
+
+func (s claimSink) ModuleSlug() string {
+	return s.c.meta.moduleSlug
+}
+
+func (s claimSink) RepoRoot() string {
+	return s.c.meta.repoRoot
+}
+
+// Context returns a pure cancellation context canceled before cleanups run, including in Todo mode.
 func (c *C) Context() context.Context {
 	if c.todoMode() {
 		c.todoMu.Lock()
-		ctx := c.todoCtx
+		base := c.todoCtx
 		c.todoMu.Unlock()
-		if ctx != nil {
-			return ctx
+		if base != nil {
+			return base
 		}
 	}
-	return c.TB.Context()
+	return c.testingTB.Context()
+}
+
+// recordGoroutineSafeMisuse records a fail-closed misuse failure safely from any goroutine
+// (including HTTP handler goroutines where calling runtime.Goexit/T.FailNow is invalid).
+func (c *C) recordGoroutineSafeMisuse(msg string) {
+	c.col.recordError(msg)
+	if c.todoMode() {
+		c.todoMu.Lock()
+		c.todoFailed = true
+		if c.todoMisuse == "" {
+			c.todoMisuse = msg
+		}
+		c.todoMu.Unlock()
+		return
+	}
+	c.testingTB.Error(c.scrubTestMessage(msg))
 }
 
 // Attr records a scrubbed test attribute while rejecting reserved go-claims keys.
+// Sensitive keys mask to "***" and embedded credentials are harvested into the claim collector.
 func (c *C) Attr(key, value string) {
 	c.Helper()
 	cleanKey := c.scrubTestMessage(key)
+	c.col.harvestEntry(key, value)
+	if cleanKey != key {
+		c.col.harvestEntry(cleanKey, value)
+	}
 	if key == model.AttrName || key == model.AttrPartName || cleanKey == model.AttrName || cleanKey == model.AttrPartName {
 		badKey := key
 		if cleanKey == model.AttrName || cleanKey == model.AttrPartName {
@@ -217,7 +282,11 @@ func (c *C) Attr(key, value string) {
 		c.fatalMisuse("claims.Attr: reserved attribute key " + badKey)
 		return
 	}
-	c.TB.Attr(cleanKey, c.scrubTestMessage(value))
+	if sanitize.ShouldMaskEntry(key, value, nil) || sanitize.ShouldMaskEntry(cleanKey, value, nil) {
+		c.testingTB.Attr(cleanKey, sanitize.RedactedPlaceholder)
+		return
+	}
+	c.testingTB.Attr(cleanKey, c.scrubTestMessage(value))
 }
 
 // Chdir changes the working directory for the test, failing loudly as misuse inside Todo claims.
@@ -227,7 +296,7 @@ func (c *C) Chdir(dir string) {
 		c.fatalMisuse("claims.Chdir: cannot call Chdir inside a Todo claim")
 		return
 	}
-	c.TB.Chdir(dir)
+	c.testingTB.Chdir(dir)
 }
 
 // Setenv sets an environment variable for the test, failing loudly as misuse inside Todo claims.
@@ -237,7 +306,7 @@ func (c *C) Setenv(key, value string) {
 		c.fatalMisuse("claims.Setenv: cannot call Setenv inside a Todo claim")
 		return
 	}
-	c.TB.Setenv(key, value)
+	c.testingTB.Setenv(key, value)
 }
 
 // Parallel signals that this claim can run in parallel with other parallel tests.
@@ -251,7 +320,7 @@ func (c *C) Parallel() {
 // TempDir returns a temporary directory for the test and registers it for deterministic path scrubbing.
 func (c *C) TempDir() string {
 	c.Helper()
-	dir := c.TB.TempDir()
+	dir := c.testingTB.TempDir()
 	c.col.scrubber.AddTempDir(dir)
 	return dir
 }
@@ -259,7 +328,7 @@ func (c *C) TempDir() string {
 // ArtifactDir returns a per-test artifact directory and registers it for deterministic path scrubbing.
 func (c *C) ArtifactDir() string {
 	c.Helper()
-	dir := c.TB.ArtifactDir()
+	dir := c.testingTB.ArtifactDir()
 	c.col.scrubber.AddTempDir(dir)
 	return dir
 }
@@ -269,7 +338,7 @@ func (c *C) Output() io.Writer {
 	c.outMu.Lock()
 	defer c.outMu.Unlock()
 	if c.outWriter == nil {
-		w := sanitize.NewScrubbingWriter(c.TB.Output(), c.col.scrubber, c.col.snapshotSecrets)
+		w := sanitize.NewScrubbingWriter(c.testingTB.Output(), c.col.scrubber, c.col.snapshotSecrets)
 		c.outWriter = w
 		c.Cleanup(w.Flush)
 	}
@@ -414,7 +483,7 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 		c.Fatal("claims.Case: cannot call Case after parent Step, Note, or Record; record evidence on sub-cases or use c.Redact for shared secrets")
 	}
 
-	caseStatus := c.declaredStatus
+	caseStatus := model.DeclaredImplemented
 	if cs.Status != "" {
 		st, err := normalizeDeclaredStatus(cs.Status)
 		if err != nil {
@@ -455,7 +524,7 @@ func (c *C) Case(cs Case, fn func(sub *C)) {
 		subT.Helper()
 		subCol := newCollector(c.col.scrubber.Clone(), mergedSecrets)
 		sub := &C{
-			TB:             subT,
+			testingTB:      subT,
 			t:              subT,
 			col:            subCol,
 			meta:           c.meta,

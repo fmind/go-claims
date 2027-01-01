@@ -43,7 +43,7 @@ func TestGenerateCheckAndPreviewFromStdin(t *testing.T) {
 		t.Fatalf("Preview() created claims/ directory: %v", err)
 	}
 
-	// JSON preview renders Schema v2 JSON without touching disk.
+	// JSON preview renders Schema v3 JSON without touching disk.
 	var previewJSONBuf bytes.Buffer
 	jres, err := report.Preview(t.Context(), report.Options{
 		Root:  repo,
@@ -53,7 +53,7 @@ func TestGenerateCheckAndPreviewFromStdin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Preview(JSON) error: %v", err)
 	}
-	if jres.Total != 1 || !strings.Contains(previewJSONBuf.String(), "--- preview: json/demo.json ---") || !strings.Contains(previewJSONBuf.String(), `"schema_version": 2`) {
+	if jres.Total != 1 || !strings.Contains(previewJSONBuf.String(), "--- preview: json/demo.json ---") || !strings.Contains(previewJSONBuf.String(), `"schema_version": 3`) {
 		t.Fatalf("unexpected JSON preview result=%+v out=%q", jres, previewJSONBuf.String())
 	}
 
@@ -118,7 +118,7 @@ func TestGenerateCheckAndPreviewFromStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(idxRaw), `"markdown": false`) || !strings.Contains(string(idxRaw), `"schema_version": 2`) {
+	if !strings.Contains(string(idxRaw), `"markdown": false`) || !strings.Contains(string(idxRaw), `"schema_version": 3`) {
 		t.Fatalf("unexpected NoMarkdown index.json:\n%s", idxRaw)
 	}
 	if _, err := report.Check(t.Context(), report.Options{
@@ -779,4 +779,182 @@ func TestStdinContextCancellationIncompatibleOptionsAndSubdirRoot(t *testing.T) 
 			t.Fatalf("Preview(subdir Root) err = %v, want ErrInvalidOptions inside Go module", err)
 		}
 	})
+}
+
+func TestDiffCommittedVsLiveAndBaseHead(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_auth_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var (
+	modAuth = claims.Module{Title: "Auth"}
+	authAPI = claims.Boundary{
+		Group:     "auth",
+		Kind:      claims.Inbound,
+		Name:      "Auth API",
+		Peer:      "Client",
+		Transport: "HTTP",
+	}
+)
+
+func TestAuthOne(t *testing.T) {
+	modAuth.Test(t, claims.Spec{ID: "AUTH-1", Title: "Issues token"}, func(c *claims.C) {
+		authAPI.Verify(c, claims.Accept("issues token", func() {}))
+	})
+}
+`,
+	})
+
+	// Diff against missing claims/ treats base as empty and reports added claim + boundary.
+	firstDiff, err := report.Diff(t.Context(), report.Options{Root: repo})
+	if err != nil {
+		t.Fatalf("Diff(initial) error: %v", err)
+	}
+	if !firstDiff.HasChanges || len(firstDiff.ClaimsAdded) != 1 || len(firstDiff.DiagramChanges) != 1 {
+		t.Fatalf("unexpected initial Diff: %+v", firstDiff)
+	}
+
+	// Generate v1 baseline and copy to baseDir.
+	if _, err := report.Generate(t.Context(), report.Options{Root: repo}); err != nil {
+		t.Fatalf("Generate(v1) error: %v", err)
+	}
+	noDiff, err := report.Diff(t.Context(), report.Options{Root: repo})
+	if err != nil {
+		t.Fatalf("Diff(synced) error: %v", err)
+	}
+	if noDiff.HasChanges || !strings.Contains(noDiff.Markdown, "No semantic changes detected.") {
+		t.Fatalf("expected clean synced diff, got %+v", noDiff)
+	}
+
+	// Generate v2 in a separate directory and compare via BaseDir / HeadDir.
+	repoV2 := writeTempModule(t, map[string]string{
+		"claim_auth_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var (
+	modAuth = claims.Module{Title: "Auth"}
+	authAPI = claims.Boundary{
+		Group:     "auth",
+		Kind:      claims.Inbound,
+		Name:      "Auth API",
+		Peer:      "Client",
+		Transport: "HTTP",
+	}
+)
+
+func TestAuthOne(t *testing.T) {
+	modAuth.Test(t, claims.Spec{ID: "AUTH-1", Title: "Issues token"}, func(c *claims.C) {
+		authAPI.Verify(c, claims.Accept("issues token", func() {}))
+	})
+}
+
+func TestAuthTwo(t *testing.T) {
+	modAuth.Test(t, claims.Spec{ID: "AUTH-2", Title: "Revokes token"}, func(c *claims.C) {
+		c.Note("revoked")
+	})
+}
+`,
+	})
+	if _, err := report.Generate(t.Context(), report.Options{Root: repoV2}); err != nil {
+		t.Fatalf("Generate(v2) error: %v", err)
+	}
+	dirDiff, err := report.DiffDirs(filepath.Join(repo, "claims"), filepath.Join(repoV2, "claims"))
+	if err != nil {
+		t.Fatalf("DiffDirs error: %v", err)
+	}
+	if !dirDiff.HasChanges || len(dirDiff.ClaimsAdded) != 1 || dirDiff.ClaimsAdded[0].ID != "AUTH-2" {
+		t.Fatalf("unexpected directory diff: %+v", dirDiff)
+	}
+	if !strings.Contains(dirDiff.Markdown, "AUTH-2") {
+		t.Fatalf("dirDiff Markdown missing AUTH-2:\n%s", dirDiff.Markdown)
+	}
+
+	// Missing directory argument fails closed with ErrInvalidOptions.
+	if _, err := report.DiffDirs(filepath.Join(repo, "claims"), ""); !errors.Is(err, report.ErrInvalidOptions) {
+		t.Fatalf("DiffDirs(empty headDir) err = %v, want ErrInvalidOptions", err)
+	}
+	if _, err := report.DiffDirs("", filepath.Join(repoV2, "claims")); !errors.Is(err, report.ErrInvalidOptions) {
+		t.Fatalf("DiffDirs(empty baseDir) err = %v, want ErrInvalidOptions", err)
+	}
+}
+
+func TestDiffCleanOnLongMultilineDescriptionAndLargeParams(t *testing.T) {
+	t.Parallel()
+
+	longDescA := "Paragraph one.\n\n" + strings.Repeat("alpha ", 90) + "TAIL-A"
+	longDescB := "Paragraph one.\n\n" + strings.Repeat("alpha ", 90) + "TAIL-B"
+	makeTestSrc := func(desc string) string {
+		return `package demo_test
+
+import (
+	"fmt"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var modLong = claims.Module{
+	Title:       "Long",
+	Description: "Line one.\n\n` + strings.Repeat("module ", 80) + `end.",
+}
+
+func TestLongDescAndParams(t *testing.T) {
+	modLong.Test(t, claims.Spec{
+		ID:          "LONG-1",
+		Title:       "Long multiline description and wide params stay diff-clean",
+		Description: ` + "`" + desc + "`" + `,
+	}, func(c *claims.C) {
+		bigSlice := make([]int, 40)
+		bigMap := make(map[string]any, 40)
+		for i := range 40 {
+			bigSlice[i] = i
+			bigMap[fmt.Sprintf("k%02d", i)] = i
+		}
+		c.Case(claims.Case{
+			Name:   "wide",
+			Params: claims.Params{"items": bigSlice, "table": bigMap},
+		}, func(sub *claims.C) {
+			sub.Note("ok")
+		})
+	})
+}
+`
+	}
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_long_test.go": makeTestSrc(longDescA),
+	})
+	if _, err := report.Generate(t.Context(), report.Options{Root: repo}); err != nil {
+		t.Fatalf("Generate(long) error: %v", err)
+	}
+
+	// Clean live diff must report HasChanges == false (preserving multiline >400-byte Description and 33rd truncation sentinel).
+	liveDiff, err := report.Diff(t.Context(), report.Options{Root: repo})
+	if err != nil {
+		t.Fatalf("Diff(live clean) error: %v", err)
+	}
+	if liveDiff.HasChanges {
+		t.Fatalf("expected clean live diff on long multiline description and >32-item params, got:\n%s", liveDiff.Markdown)
+	}
+
+	// Editing past byte 400 in Spec.Description must be detected cleanly in both live and BaseDir/HeadDir diff.
+	if err := os.WriteFile(filepath.Join(repo, "claim_long_test.go"), []byte(makeTestSrc(longDescB)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editedDiff, err := report.Diff(t.Context(), report.Options{Root: repo})
+	if err != nil {
+		t.Fatalf("Diff(edited past 400 bytes) error: %v", err)
+	}
+	if !editedDiff.HasChanges || len(editedDiff.ClaimsChanged) != 1 || !strings.Contains(editedDiff.ClaimsChanged[0].Detail, "summary") {
+		t.Fatalf("expected edit past byte 400 to trigger summary change, got: %+v", editedDiff)
+	}
 }

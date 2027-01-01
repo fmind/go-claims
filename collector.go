@@ -1,6 +1,7 @@
 package claims
 
 import (
+	"fmt"
 	"maps"
 	"strings"
 	"sync"
@@ -42,6 +43,14 @@ type pendingRecord struct {
 	rawVal any
 }
 
+type mutableState struct {
+	group          string
+	name           string
+	namespace      string
+	declaredStates []string
+	transitions    []*model.StateTransition
+}
+
 type collector struct {
 	mu               sync.Mutex
 	scrubber         *sanitize.PathScrubber
@@ -52,6 +61,11 @@ type collector struct {
 	records          []pendingRecord
 	recordsTruncated bool
 	recordedEvidence bool
+	boundaries       []model.WireBoundary
+	entities         []model.WireEntity
+	states           []*mutableState
+	sequences        []*Sequence
+	packages         []model.WirePackages
 	secrets          map[string]struct{}
 	firstErr         string
 	firstSkip        string
@@ -117,6 +131,21 @@ func (col *collector) redact(values ...any) bool {
 	return truncated
 }
 
+func (col *collector) harvestStrict(values ...any) bool {
+	if len(values) == 0 {
+		return false
+	}
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	truncated := false
+	for _, v := range values {
+		if sanitize.HarvestSecretsStrict(v, col.secrets, "", unwrapMaskedValue) {
+			truncated = true
+		}
+	}
+	return truncated
+}
+
 func (col *collector) hasEvidence() bool {
 	col.mu.Lock()
 	defer col.mu.Unlock()
@@ -174,6 +203,139 @@ func (col *collector) addRecord(key string, value any) error {
 	}
 	col.records = append(col.records, pendingRecord{kind: "kw", rawKey: cleanKey, rawVal: norm})
 	return nil
+}
+
+func (col *collector) addBoundary(b model.WireBoundary) bool {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	col.recordedEvidence = true
+	if len(col.boundaries) >= sanitize.MaxBoundariesPerCase {
+		return false
+	}
+	col.boundaries = append(col.boundaries, b)
+	return true
+}
+
+func (col *collector) addEntity(e model.WireEntity) bool {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	col.recordedEvidence = true
+	if len(col.entities) >= sanitize.MaxEntitiesPerCase {
+		return false
+	}
+	col.entities = append(col.entities, e)
+	return true
+}
+
+func (col *collector) addState(sm *mutableState) bool {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	col.recordedEvidence = true
+	if len(col.states) >= sanitize.MaxStatesPerCase {
+		return false
+	}
+	col.states = append(col.states, sm)
+	return true
+}
+
+func (col *collector) addTransition(sm *mutableState, tr *model.StateTransition) bool {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	col.recordedEvidence = true
+	if len(sm.transitions) >= sanitize.MaxTransitionsPerCase {
+		return false
+	}
+	sm.transitions = append(sm.transitions, tr)
+	return true
+}
+
+func (col *collector) addSequence(seq *Sequence) bool {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	col.recordedEvidence = true
+	if len(col.sequences) >= sanitize.MaxSequencesPerCase {
+		return false
+	}
+	col.sequences = append(col.sequences, seq)
+	return true
+}
+
+func (col *collector) addPackages(pf model.WirePackages) bool {
+	col.mu.Lock()
+	defer col.mu.Unlock()
+	col.recordedEvidence = true
+	if len(col.packages) >= sanitize.MaxPackagesPerCase {
+		return false
+	}
+	col.packages = append(col.packages, pf)
+	return true
+}
+
+func (col *collector) freezeSemantics(modSlug string, requireNonEmpty bool) (sem *model.EventSemantics, hasSemantics bool, err error) {
+	col.mu.Lock()
+	boundaries := append([]model.WireBoundary(nil), col.boundaries...)
+	entities := append([]model.WireEntity(nil), col.entities...)
+	states := make([]model.WireState, 0, len(col.states))
+	var emptyStateName string
+	for _, sm := range col.states {
+		if len(sm.transitions) == 0 {
+			if requireNonEmpty && emptyStateName == "" {
+				emptyStateName = sm.name
+			}
+			continue
+		}
+		trs := make([]model.StateTransition, len(sm.transitions))
+		for i, tr := range sm.transitions {
+			trs[i] = *tr
+		}
+		states = append(states, model.WireState{
+			DeclaredStates: append([]string(nil), sm.declaredStates...),
+			Group:          sm.group,
+			State: model.StateFact{
+				Name:        sm.name,
+				Namespace:   sm.namespace,
+				Transitions: trs,
+			},
+		})
+	}
+	sequences := append([]*Sequence(nil), col.sequences...)
+	pkgs := append([]model.WirePackages(nil), col.packages...)
+	secrets := maps.Clone(col.secrets)
+	scrubber := col.scrubber
+	col.mu.Unlock()
+
+	if emptyStateName != "" {
+		return nil, false, fmt.Errorf("state %q recorded zero transitions (unused state diagrams are forbidden on passing claims)", emptyStateName)
+	}
+
+	var outSeqs []model.WireSequence
+	for _, seq := range sequences {
+		snap := seq.snapshot(scrubber, secrets)
+		if len(snap.Sequence.Messages) == 0 {
+			if requireNonEmpty {
+				return nil, false, fmt.Errorf("sequence %q recorded zero messages (unused sequences are forbidden on passing claims)", snap.Sequence.Title)
+			}
+			continue
+		}
+		outSeqs = append(outSeqs, snap)
+	}
+
+	if len(boundaries) == 0 && len(entities) == 0 && len(states) == 0 && len(outSeqs) == 0 && len(pkgs) == 0 {
+		return nil, false, nil
+	}
+
+	raw := &model.EventSemantics{
+		Boundaries: boundaries,
+		Entities:   entities,
+		Packages:   pkgs,
+		Sequences:  outSeqs,
+		States:     states,
+	}
+	clean, serr := model.SanitizeEventSemantics(raw, modSlug, scrubber, secrets)
+	if serr != nil {
+		return nil, false, serr
+	}
+	return clean, clean != nil, nil
 }
 
 func (col *collector) freezeSteps() []model.StepRecord {

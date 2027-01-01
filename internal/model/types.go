@@ -15,7 +15,7 @@ const (
 	ModulePath = "github.com/fmind/go-claims"
 
 	// SchemaVersion identifies the emitted JSON report schema version.
-	SchemaVersion = 2
+	SchemaVersion = 3
 
 	// MaxCasesPerClaim bounds how many cases appear in a single claim report.
 	MaxCasesPerClaim = 100
@@ -131,7 +131,7 @@ type RecordEntry struct {
 	Value any    `json:"-"`
 }
 
-// MarshalJSONTo emits either {"key":...,"value":...} or {"text":...} matching report/schemas/v2.json.
+// MarshalJSONTo emits either {"key":...,"value":...} or {"text":...} matching report/schemas/v3.json.
 func (r RecordEntry) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if r.Key != "" {
 		return json.MarshalEncode(enc, struct {
@@ -257,28 +257,86 @@ func decodeExactJSONObject(dec *jsontext.Decoder, depth int) (map[string]any, er
 
 // UnmarshalJSONFrom decodes either {"key":...,"value":...} or {"text":...}.
 func (r *RecordEntry) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	var raw struct {
-		Key   *string `json:"key"`
-		Text  *string `json:"text"`
-		Value any     `json:"value"`
+	if dec.PeekKind() != '{' {
+		return fmt.Errorf("record entry must be a JSON object, got %s", dec.PeekKind())
 	}
-	if err := json.UnmarshalDecode(dec, &raw, json.RejectUnknownMembers(true), json.WithUnmarshalers(ExactNumberUnmarshalers())); err != nil {
+	if _, err := dec.ReadToken(); err != nil {
 		return err
 	}
-	if raw.Key != nil && raw.Text != nil {
+	var (
+		hasKey, hasText, hasValue bool
+		key, text                 string
+		val                       any
+	)
+	for dec.PeekKind() != '}' {
+		kTok, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		switch kTok.String() {
+		case "key":
+			if hasKey {
+				return errors.New("duplicate 'key' field in record entry")
+			}
+			vTok, err := dec.ReadToken()
+			if err != nil {
+				return err
+			}
+			if vTok.Kind() != '"' {
+				return errors.New("record entry 'key' must be a string")
+			}
+			key = vTok.String()
+			hasKey = true
+		case "text":
+			if hasText {
+				return errors.New("duplicate 'text' field in record entry")
+			}
+			vTok, err := dec.ReadToken()
+			if err != nil {
+				return err
+			}
+			if vTok.Kind() != '"' {
+				return errors.New("record entry 'text' must be a string")
+			}
+			text = vTok.String()
+			hasText = true
+		case "value":
+			if hasValue {
+				return errors.New("duplicate 'value' field in record entry")
+			}
+			v, err := decodeExactJSONValue(dec, 0)
+			if err != nil {
+				return err
+			}
+			val = v
+			hasValue = true
+		default:
+			return fmt.Errorf("unknown record entry field %q", kTok.String())
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	if hasKey && hasText {
 		return errors.New("record entry must contain either 'text' or 'key', not both")
 	}
-	if raw.Key != nil {
-		if *raw.Key == "" {
+	if hasKey {
+		if key == "" {
 			return errors.New("record entry key must not be empty")
 		}
-		r.Key = *raw.Key
-		r.Value = raw.Value
+		if !hasValue {
+			return errors.New("keyed record entry requires a 'value' field")
+		}
+		r.Key = key
+		r.Value = val
 		r.Text = ""
 		return nil
 	}
-	if raw.Text != nil {
-		r.Text = *raw.Text
+	if hasText {
+		if hasValue {
+			return errors.New("text record entry must not contain a 'value' field")
+		}
+		r.Text = text
 		r.Key = ""
 		r.Value = nil
 		return nil
@@ -302,7 +360,7 @@ type ClaimRecord struct {
 	DeclaredStatus     DeclaredStatus  `json:"declared_status"`
 	ID                 string          `json:"id"`
 	IDExplicit         bool            `json:"id_explicit"`
-	IsParametrized     bool            `json:"-"`
+	IsParameterized    bool            `json:"-"`
 	OmittedCases       int             `json:"omitted_cases,omitzero"`
 	Qualname           string          `json:"qualname"`
 	Section            *string         `json:"section"`
@@ -334,7 +392,7 @@ type ModuleSummary struct {
 	Title    string       `json:"title"`
 }
 
-// OpenItem identifies a broken or todo claim in index.json.
+// OpenItem identifies a broken, todo, or skipped claim in index.json.
 type OpenItem struct {
 	ID          string      `json:"id"`
 	IDExplicit  bool        `json:"id_explicit"`
@@ -353,12 +411,14 @@ type TagSummary struct {
 
 // IndexReport is the root index payload for claims/json/index.json.
 type IndexReport struct {
-	Counts        StatusCounts    `json:"counts"`
-	Markdown      bool            `json:"markdown"`
-	Modules       []ModuleSummary `json:"modules"`
-	OpenItems     []OpenItem      `json:"open_items"`
-	SchemaVersion int             `json:"schema_version"`
-	Tags          []TagSummary    `json:"tags"`
+	Counts        StatusCounts     `json:"counts"`
+	Diagrams      []DiagramSummary `json:"diagrams,omitzero"`
+	DiagramsJSON  string           `json:"diagrams_json,omitzero"`
+	Markdown      bool             `json:"markdown"`
+	Modules       []ModuleSummary  `json:"modules"`
+	OpenItems     []OpenItem       `json:"open_items"`
+	SchemaVersion int              `json:"schema_version"`
+	Tags          []TagSummary     `json:"tags"`
 }
 
 // WireEvent is the single-line sanitized payload emitted via testing.TB.Attr.
@@ -368,7 +428,7 @@ type WireEvent struct {
 	ClaimID            string          `json:"claim_id"`
 	DeclaredStatus     DeclaredStatus  `json:"declared_status"`
 	IDExplicit         bool            `json:"id_explicit"`
-	IsParametrized     bool            `json:"is_parametrized"`
+	IsParameterized    bool            `json:"is_parameterized"`
 	ModuleDescription  string          `json:"module_description"`
 	ModuleSlug         string          `json:"module_slug"`
 	ModuleTitle        string          `json:"module_title"`
@@ -378,6 +438,7 @@ type WireEvent struct {
 	Records            []RecordEntry   `json:"records"`
 	Section            *string         `json:"section"`
 	SectionDescription string          `json:"section_description,omitzero"`
+	Semantics          *EventSemantics `json:"semantics,omitzero"`
 	Source             *SourceLocation `json:"source"`
 	Status             ClaimStatus     `json:"status"`
 	Steps              []StepRecord    `json:"steps"`

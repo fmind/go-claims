@@ -225,7 +225,7 @@ func TestCLIStdinGenerateCheckPreviewAndFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = cli.Run(t.Context(), []string{"preview", "-format", "json", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
-	if code != 0 || !strings.Contains(out.String(), "--- preview: json/cli.json ---") || !strings.Contains(out.String(), `"schema_version": 2`) {
+	if code != 0 || !strings.Contains(out.String(), "--- preview: json/cli.json ---") || !strings.Contains(out.String(), `"schema_version": 3`) {
 		t.Fatalf("preview -format json -stdin code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
@@ -621,21 +621,29 @@ func TestCLIDriftAndDraftHints(t *testing.T) {
 		t.Fatalf("check drift plain got code=%d err=%q, want regenerate hint", code, errBuf.String())
 	}
 
-	// Schema v1 index emits schema_version_mismatch with a CONTEXT.md-preserving custom-dir hint.
-	v1Dir := filepath.Join(repo, "custom-claims", "json")
-	if err := os.MkdirAll(v1Dir, 0o755); err != nil {
+	// Schema v2 index emits schema_version_mismatch with a CONTEXT.md-preserving custom-dir hint.
+	v2Dir := filepath.Join(repo, "custom-claims", "json")
+	if err := os.MkdirAll(v2Dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(v1Dir, "index.json"), []byte(`{"schema_version":1,"formats":["json","markdown"],"modules":[]}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(v2Dir, "index.json"), []byte(`{"schema_version":2,"markdown":true,"modules":[]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
 	errBuf.Reset()
 	if code := cli.Run(t.Context(), []string{"check", "-json", "-dir", "custom-claims", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf); code != 1 ||
 		!strings.Contains(errBuf.String(), `"error_code":"schema_version_mismatch"`) ||
-		!strings.Contains(errBuf.String(), "custom-claims/json/") ||
+		!strings.Contains(errBuf.String(), "Remove generated *.md files, custom-claims/diagrams/, and custom-claims/json/") ||
 		!strings.Contains(errBuf.String(), "keep custom-claims/CONTEXT.md") {
-		t.Fatalf("check v1 json got code=%d err=%q, want schema_version_mismatch with safe custom-dir hint", code, errBuf.String())
+		t.Fatalf("check v2 json got code=%d err=%q, want schema_version_mismatch with safe custom-dir hint", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"check", "-dir", "custom-claims", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf); code != 1 ||
+		!strings.Contains(errBuf.String(), "remove generated *.md files, custom-claims/diagrams/, and custom-claims/json/") ||
+		!strings.Contains(errBuf.String(), "keep custom-claims/CONTEXT.md") ||
+		strings.Count(errBuf.String(), "CONTEXT.md") != 1 {
+		t.Fatalf("check v2 plain got code=%d err=%q, want single CONTEXT.md-preserving hint", code, errBuf.String())
 	}
 }
 
@@ -667,4 +675,57 @@ func TestCLIStdinIncompatibleFlagsAndTimeout(t *testing.T) {
 			t.Fatalf("check -json -stdin (expired ctx) code=%d out=%q err=%q, want timeout envelope", code, out.String(), errBuf.String())
 		}
 	})
+}
+
+func TestCLIDiffCommand(t *testing.T) {
+	t.Parallel()
+
+	makeSnapDir := func(t *testing.T, claimsJSON string) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "claims")
+		jsonDir := filepath.Join(dir, "json")
+		if err := os.MkdirAll(jsonDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		idx := `{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"markdown":false,"modules":[{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"json":"json/auth.json","slug":"auth","title":"Auth"}],"open_items":[],"schema_version":3,"tags":[]}` + "\n"
+		if err := os.WriteFile(filepath.Join(jsonDir, "index.json"), []byte(idx), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(jsonDir, "auth.json"), []byte(claimsJSON), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	baseDir := makeSnapDir(t, `{"claims":[{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-1","id_explicit":true,"qualname":"TestAuth","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"One"}],"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"description":"","schema_version":3,"slug":"auth","title":"Auth"}`+"\n")
+	headDir := makeSnapDir(t, `{"claims":[{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-1","id_explicit":true,"qualname":"TestAuth","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"One"},{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-2","id_explicit":true,"qualname":"TestAuthTwo","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"Two"}],"counts":{"broken":0,"implemented":2,"skipped":0,"todo":0,"total":2},"description":"","schema_version":3,"slug":"auth","title":"Auth"}`+"\n")
+
+	var out, errBuf bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"diff", "-base", baseDir, "-head", headDir}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("diff markdown failed: code=%d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "# Claims Diff") || !strings.Contains(out.String(), "AUTH-2") {
+		t.Fatalf("diff markdown missing expected entry:\n%s", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"diff", "-json", "-base", baseDir, "-head", headDir}, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("diff -json failed: code=%d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"has_changes":true`) || !strings.Contains(out.String(), `"id":"AUTH-2"`) {
+		t.Fatalf("diff -json missing expected fields:\n%s", out.String())
+	}
+
+	// Usage errors exit 2.
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"diff", "-base", baseDir}, nil, &out, &errBuf); code != 2 {
+		t.Fatalf("diff -base only code=%d, want 2", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(t.Context(), []string{"help", "diff"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "go-claims diff") {
+		t.Fatalf("help diff code=%d out=%q", code, out.String())
+	}
 }

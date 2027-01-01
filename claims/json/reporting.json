@@ -5,17 +5,47 @@
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "packages_aggregated",
-              "value": 2
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Generate claims across two separate packages in one module"
+              "title": "Report added, removed, status-changed, and edited claims plus diagram deltas against live tests"
+            },
+            {
+              "status": "passed",
+              "title": "Compare two explicit report directories offline via `-base` and `-head`"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-DIFF",
+      "id_explicit": true,
+      "qualname": "TestRptSemanticDiff",
+      "section": null,
+      "source": {
+        "path": "claim_reporting_test.go"
+      },
+      "status": "implemented",
+      "summary": "Diffing compares committed `claims/json/` against live tests or two explicit report directories in Markdown or JSON without invoking git subprocesses.",
+      "tags": [
+        "cli",
+        "reporting"
+      ],
+      "title": "Semantic diff reports claim and diagram deltas offline"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "accept: aggregate claims from separate packages into one index without TestMain"
             }
           ]
         }
@@ -34,7 +64,7 @@
         "cli",
         "reporting"
       ],
-      "title": "Cross-package `go test -json` streams aggregate into one deterministic repository report without `TestMain`"
+      "title": "Cross-package test streams aggregate cleanly without `TestMain`"
     },
     {
       "cases": [
@@ -44,14 +74,18 @@
           "records": [
             {
               "key": "schema_version",
-              "value": 2
+              "value": 3
             }
           ],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Generate reports for a project with both claim and plain unit tests"
+              "title": "Generate paired Markdown and Schema v3 JSON reports while excluding plain unit tests"
+            },
+            {
+              "status": "passed",
+              "title": "Verify `check` passes in sync and reports unified diffs on drift without modifying disk"
             }
           ]
         }
@@ -65,36 +99,28 @@
         "path": "claim_reporting_test.go"
       },
       "status": "implemented",
-      "summary": "Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, and `check` detects drift without mutating disk.",
+      "summary": "Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, excluding plain unit tests, while `check` detects drift without mutating disk.",
       "tags": [
         "cli",
         "reporting"
       ],
-      "title": "Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain tests"
+      "title": "Generate writes paired Markdown and JSON while check detects drift"
     },
     {
       "cases": [
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "preview_writes",
-              "value": 0
-            },
-            {
-              "key": "preview_formats",
-              "value": [
-                "markdown",
-                "json"
-              ]
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Verify filtered Markdown and JSON preview write zero files and `-no-markdown` emits JSON only"
+              "title": "reject: unsupported preview formats"
+            },
+            {
+              "status": "passed",
+              "title": "Render filtered Markdown or JSON previews without writes and generate JSON-only reports"
             }
           ]
         }
@@ -113,31 +139,19 @@
         "cli",
         "reporting"
       ],
-      "title": "`preview -run` renders Markdown or JSON without disk writes and `-no-markdown` emits JSON only"
+      "title": "`preview` avoids disk writes and `-no-markdown` emits JSON only"
     },
     {
       "cases": [
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "pruned",
-              "value": "drop"
-            },
-            {
-              "key": "preserved",
-              "value": [
-                "CONTEXT.md",
-                "NOTES.md"
-              ]
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Generate two modules alongside CONTEXT.md and NOTES.md, then drop one module"
+              "title": "accept: prune removed modules while preserving CONTEXT.md and custom files"
             }
           ]
         }
@@ -156,24 +170,19 @@
         "reporting",
         "storage"
       ],
-      "title": "Regenerating reports prunes removed modules while preserving `CONTEXT.md` and unowned files"
+      "title": "Regeneration prunes removed modules while preserving unowned files"
     },
     {
       "cases": [
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "seeds_compared",
-              "value": 3
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Generate reports under multiple shuffle seeds and assert byte equality"
+              "title": "accept: emit byte-identical Markdown and JSON across three -shuffle seeds"
             }
           ]
         }
@@ -193,18 +202,18 @@
         "determinism",
         "reporting"
       ],
-      "title": "Generated Markdown and JSON files are byte-identical across `-shuffle` seeds"
+      "title": "Generated reports are byte-identical across `-shuffle` seeds"
     }
   ],
   "counts": {
     "broken": 0,
-    "implemented": 5,
+    "implemented": 6,
     "skipped": 0,
     "todo": 0,
-    "total": 5
+    "total": 6
   },
-  "description": "Deterministic Markdown and JSON claim generation across packages, formats, and shuffled runs.",
-  "schema_version": 2,
+  "description": "Deterministic Markdown and JSON claim generation, semantic diffing, and drift verification across packages and shuffled runs.",
+  "schema_version": 3,
   "slug": "reporting",
   "title": "Reporting"
 }

@@ -2,6 +2,7 @@ package sanitize
 
 import (
 	"cmp"
+	"context"
 	"encoding"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -29,8 +30,10 @@ const (
 )
 
 var (
-	trailingDigitRe = regexp.MustCompile(`\d+$`)
-	dsnUserinfoRe   = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s/?#"<>\\` + "`" + `]+)@`)
+	trailingDigitRe  = regexp.MustCompile(`\d+$`)
+	safeIdentValueRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	dsnUserinfoRe    = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^\s/?#"<>\\` + "`" + `]+)@`)
+	urlTokenRe       = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://(?:<tmp>|[^\s"'<>` + "`" + `])+`)
 
 	strictSensitiveWords = map[string]struct{}{
 		"apikey":        {},
@@ -185,27 +188,27 @@ func IsSensitiveKey(name string) bool {
 	return sensitive
 }
 
-// ShouldMaskEntry reports whether a recorded key/value pair must be auto-redacted.
-func ShouldMaskEntry(name string, value any, unwrap MaskedUnwrapper) bool {
-	if _, ok := unwrapMasked(value, unwrap); ok {
+func isSafeIdentifierMetadataKey(words []string) bool {
+	n := len(words)
+	if n < 2 {
+		return false
+	}
+	if n == 2 && words[0] == "cookie" && words[1] == "name" {
 		return true
 	}
-	words := normalizeKeyWords(name)
-	sensitive, strict := classifyKeyWords(words)
-	if !sensitive {
-		return false
-	}
-	if isNumericValue(value) && slices.Contains(words, "token") && !strict {
-		return false
-	}
-	return true
+	prev, last := words[n-2], words[n-1]
+	return (prev == "header" && last == "name") || (prev == "env" && (last == "name" || last == "var"))
 }
 
-func isNumericValue(v any) bool {
-	if v == nil {
+func isSafeIdentifierReflectScalar(rv reflect.Value) bool {
+	if !rv.IsValid() || rv.Kind() != reflect.String {
 		return false
 	}
-	switch reflect.ValueOf(v).Kind() {
+	return safeIdentValueRe.MatchString(rv.String())
+}
+
+func isNumericReflectKind(k reflect.Kind) bool {
+	switch k {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
 		reflect.Float32, reflect.Float64:
@@ -213,6 +216,35 @@ func isNumericValue(v any) bool {
 	default:
 		return false
 	}
+}
+
+func shouldMaskReflectValue(name string, rv reflect.Value) bool {
+	words := normalizeKeyWords(name)
+	sensitive, strict := classifyKeyWords(words)
+	if !sensitive {
+		return false
+	}
+	if rv.IsValid() && rv.Kind() == reflect.Interface && !rv.IsNil() {
+		rv = rv.Elem()
+	}
+	if isSafeIdentifierMetadataKey(words) && isSafeIdentifierReflectScalar(rv) {
+		return false
+	}
+	if rv.IsValid() && isNumericReflectKind(rv.Kind()) && slices.Contains(words, "token") && !strict {
+		return false
+	}
+	return true
+}
+
+// ShouldMaskEntry reports whether a recorded key/value pair must be auto-redacted.
+func ShouldMaskEntry(name string, value any, unwrap MaskedUnwrapper) bool {
+	if _, ok := unwrapMasked(value, unwrap); ok {
+		return true
+	}
+	if value == nil {
+		return shouldMaskReflectValue(name, reflect.Value{})
+	}
+	return shouldMaskReflectValue(name, reflect.ValueOf(value))
 }
 
 // ScrubSecrets replaces non-trivial secret strings (and truncated prefixes >= 16 bytes) with "***".
@@ -342,11 +374,110 @@ func recordSecretText(raw string, sink map[string]struct{}) bool {
 }
 
 // ScrubDSNCredentials replaces embedded URL/DSN userinfo credentials (scheme://user:pass@) with scheme://***@.
+func splitURLTrailingPunct(raw string) (urlPart, tail string) {
+	end := len(raw)
+	for end > 0 {
+		switch raw[end-1] {
+		case '.', ',', ';', ':', ')', ']', '}':
+			end--
+		default:
+			return raw[:end], raw[end:]
+		}
+	}
+	return raw[:end], raw[end:]
+}
+
+func scrubURLQueryString(rawQuery string) string {
+	if rawQuery == "" {
+		return rawQuery
+	}
+	var b strings.Builder
+	b.Grow(len(rawQuery))
+	changed := false
+	for rest := rawQuery; rest != ""; {
+		sepIdx := strings.IndexAny(rest, "&;")
+		var part string
+		var sep byte
+		if sepIdx < 0 {
+			part = rest
+			rest = ""
+		} else {
+			part = rest[:sepIdx]
+			sep = rest[sepIdx]
+			rest = rest[sepIdx+1:]
+		}
+		if rawKey, rawVal, hasVal := strings.Cut(part, "="); hasVal && rawVal != "" && rawVal != RedactedPlaceholder {
+			decKey, err := url.QueryUnescape(rawKey)
+			if err != nil {
+				decKey = rawKey
+			}
+			decVal, err := url.QueryUnescape(rawVal)
+			if err != nil {
+				decVal = rawVal
+			}
+			if ShouldMaskEntry(rawKey, rawVal, nil) || ShouldMaskEntry(decKey, decVal, nil) {
+				b.WriteString(rawKey)
+				b.WriteByte('=')
+				b.WriteString(RedactedPlaceholder)
+				changed = true
+			} else {
+				b.WriteString(part)
+			}
+		} else {
+			b.WriteString(part)
+		}
+		if sep != 0 {
+			b.WriteByte(sep)
+		}
+	}
+	if !changed {
+		return rawQuery
+	}
+	return b.String()
+}
+
+// ScrubDSNCredentials replaces embedded URL/DSN userinfo credentials (scheme://user:pass@)
+// and sensitive URL query or fragment parameters (such as ?api_key=... or #access_token=...) with ***.
 func ScrubDSNCredentials(text string) string {
-	if !strings.Contains(text, "://") || !strings.Contains(text, "@") {
+	if !strings.Contains(text, "://") {
 		return text
 	}
-	return dsnUserinfoRe.ReplaceAllString(text, "${1}"+RedactedPlaceholder+"@")
+	out := text
+	if strings.Contains(out, "@") {
+		out = dsnUserinfoRe.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"@")
+	}
+	if !strings.ContainsAny(out, "?#") {
+		return out
+	}
+	return urlTokenRe.ReplaceAllStringFunc(out, func(tok string) string {
+		urlPart, tail := splitURLTrailingPunct(tok)
+		beforeFrag, rawFrag, hasFrag := strings.Cut(urlPart, "#")
+		beforeQ, rawQuery, hasQuery := strings.Cut(beforeFrag, "?")
+		scrubbedQuery := rawQuery
+		if hasQuery && rawQuery != "" {
+			scrubbedQuery = scrubURLQueryString(rawQuery)
+		}
+		scrubbedFrag := rawFrag
+		if hasFrag && rawFrag != "" && strings.Contains(rawFrag, "=") {
+			scrubbedFrag = scrubURLQueryString(rawFrag)
+		}
+		if scrubbedQuery == rawQuery && scrubbedFrag == rawFrag {
+			return tok
+		}
+		var b strings.Builder
+		b.Grow(len(tok))
+		b.WriteString(beforeQ)
+		if hasQuery {
+			b.WriteByte('?')
+			b.WriteString(scrubbedQuery)
+		}
+		if hasFrag {
+			b.WriteByte('#')
+			b.WriteString(scrubbedFrag)
+		}
+		b.WriteString(tail)
+		return b.String()
+	})
 }
 
 func recordEscapedSecret(raw string, sink map[string]struct{}) bool {
@@ -361,20 +492,37 @@ func recordEscapedSecret(raw string, sink map[string]struct{}) bool {
 }
 
 func extractDSNSecrets(raw string, sink map[string]struct{}) bool {
-	if sink == nil || !strings.Contains(raw, "://") || !strings.Contains(raw, "@") {
+	if sink == nil || !strings.Contains(raw, "://") {
 		return false
 	}
 	truncated := false
-	for _, match := range dsnUserinfoRe.FindAllStringSubmatch(raw, -1) {
-		userinfo := match[2]
-		if userinfo == "" || userinfo == RedactedPlaceholder {
-			continue
+	if strings.Contains(raw, "@") {
+		for _, match := range dsnUserinfoRe.FindAllStringSubmatch(raw, -1) {
+			userinfo := match[2]
+			if userinfo == "" || userinfo == RedactedPlaceholder {
+				continue
+			}
+			truncated = recordSecretText(userinfo, sink) || truncated
+			if user, pw, ok := strings.Cut(userinfo, ":"); ok && pw != "" {
+				truncated = recordEscapedSecret(pw, sink) || truncated
+				if len(pw) < MinTransientSecretLen && user != "" {
+					truncated = recordEscapedSecret(user, sink) || truncated
+				}
+			} else {
+				truncated = recordEscapedSecret(user, sink) || truncated
+			}
 		}
-		truncated = recordSecretText(userinfo, sink) || truncated
-		if user, pw, ok := strings.Cut(userinfo, ":"); ok && pw != "" {
-			truncated = recordEscapedSecret(pw, sink) || truncated
-		} else {
-			truncated = recordEscapedSecret(user, sink) || truncated
+	}
+	if strings.ContainsAny(raw, "?#") {
+		for _, tok := range urlTokenRe.FindAllString(raw, -1) {
+			urlPart, _ := splitURLTrailingPunct(tok)
+			beforeFrag, rawFrag, hasFrag := strings.Cut(urlPart, "#")
+			if _, rawQuery, hasQuery := strings.Cut(beforeFrag, "?"); hasQuery && rawQuery != "" {
+				truncated = recordURLQuerySecrets(rawQuery, sink) || truncated
+			}
+			if hasFrag && rawFrag != "" && strings.Contains(rawFrag, "=") {
+				truncated = recordURLQuerySecrets(rawFrag, sink) || truncated
+			}
 		}
 	}
 	return truncated
@@ -386,18 +534,179 @@ func recordSecretString(raw string, sink map[string]struct{}) bool {
 	return t1 || t2
 }
 
+var (
+	contextIfaceType = reflect.TypeFor[context.Context]()
+	urlStructType    = reflect.TypeFor[url.URL]()
+	urlUserinfoType  = reflect.TypeFor[url.Userinfo]()
+)
+
+func shouldSkipOpaqueRuntimeType(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+	if t.Implements(contextIfaceType) {
+		return true
+	}
+	if t.PkgPath() == "testing" {
+		return true
+	}
+	if t.Kind() == reflect.Pointer && t.Elem().PkgPath() == "testing" {
+		return true
+	}
+	return false
+}
+
 func recordURLUserinfo(user *url.Userinfo, sink map[string]struct{}) bool {
 	if user == nil {
 		return false
 	}
-	truncated := recordSecretText(user.String(), sink)
+	encoded := user.String()
+	truncated := recordSecretText(encoded, sink)
+	encUser, encPw, _ := strings.Cut(encoded, ":")
 	if pw, ok := user.Password(); ok && pw != "" {
-		return recordSecretText(pw, sink) || truncated
+		truncated = recordSecretText(pw, sink) || truncated
+		if encPw != "" && encPw != pw {
+			truncated = recordSecretText(encPw, sink) || truncated
+		}
+		if esc := url.PathEscape(pw); esc != "" && esc != pw {
+			truncated = recordSecretText(esc, sink) || truncated
+		}
+		if qesc := url.QueryEscape(pw); qesc != "" && qesc != pw {
+			truncated = recordSecretText(qesc, sink) || truncated
+		}
+		if len(pw) >= MinTransientSecretLen {
+			return truncated
+		}
 	}
 	if name := user.Username(); name != "" {
-		return recordSecretText(name, sink) || truncated
+		truncated = recordSecretText(name, sink) || truncated
+	}
+	if encUser != "" && encUser != encoded {
+		truncated = recordSecretText(encUser, sink) || truncated
 	}
 	return truncated
+}
+
+func reconstructUnexportedUserinfo(rv reflect.Value) *url.Userinfo {
+	if !rv.IsValid() || rv.Kind() != reflect.Struct || rv.Type() != urlUserinfoType {
+		return nil
+	}
+	uField := rv.FieldByName("username")
+	pField := rv.FieldByName("password")
+	setField := rv.FieldByName("passwordSet")
+	if !uField.IsValid() || uField.Kind() != reflect.String {
+		return nil
+	}
+	u := uField.String()
+	if setField.IsValid() && setField.Kind() == reflect.Bool && setField.Bool() && pField.IsValid() && pField.Kind() == reflect.String {
+		return url.UserPassword(u, pField.String())
+	}
+	if u != "" {
+		return url.User(u)
+	}
+	return nil
+}
+
+func reconstructUnexportedURL(rv reflect.Value) *url.URL {
+	if !rv.IsValid() || rv.Kind() != reflect.Struct || rv.Type() != urlStructType {
+		return nil
+	}
+	strField := func(name string) string {
+		if f := rv.FieldByName(name); f.IsValid() && f.Kind() == reflect.String {
+			return f.String()
+		}
+		return ""
+	}
+	boolField := func(name string) bool {
+		if f := rv.FieldByName(name); f.IsValid() && f.Kind() == reflect.Bool {
+			return f.Bool()
+		}
+		return false
+	}
+	var user *url.Userinfo
+	if uf := rv.FieldByName("User"); uf.IsValid() && uf.Kind() == reflect.Pointer && !uf.IsNil() {
+		user = reconstructUnexportedUserinfo(uf.Elem())
+	}
+	return &url.URL{
+		Scheme:      strField("Scheme"),
+		Opaque:      strField("Opaque"),
+		User:        user,
+		Host:        strField("Host"),
+		Path:        strField("Path"),
+		RawPath:     strField("RawPath"),
+		OmitHost:    boolField("OmitHost"),
+		ForceQuery:  boolField("ForceQuery"),
+		RawQuery:    strField("RawQuery"),
+		Fragment:    strField("Fragment"),
+		RawFragment: strField("RawFragment"),
+	}
+}
+
+func recordURLQuerySecrets(rawQuery string, sink map[string]struct{}) bool {
+	if rawQuery == "" || sink == nil {
+		return false
+	}
+	truncated := false
+	for part := range strings.FieldsFuncSeq(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		if part == "" {
+			continue
+		}
+		rawKey, rawVal, hasVal := strings.Cut(part, "=")
+		if !hasVal || rawVal == "" {
+			continue
+		}
+		decKey, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			decKey = rawKey
+		}
+		decVal, err := url.QueryUnescape(rawVal)
+		if err != nil {
+			decVal = rawVal
+		}
+		if !ShouldMaskEntry(rawKey, rawVal, nil) && !ShouldMaskEntry(decKey, decVal, nil) {
+			continue
+		}
+		if recordSecretString(rawVal, sink) {
+			truncated = true
+		}
+		if decVal != rawVal && recordSecretString(decVal, sink) {
+			truncated = true
+		}
+		if esc := url.QueryEscape(decVal); esc != "" && esc != rawVal && esc != decVal && recordSecretString(esc, sink) {
+			truncated = true
+		}
+		if pesc := url.PathEscape(decVal); pesc != "" && pesc != rawVal && pesc != decVal && recordSecretString(pesc, sink) {
+			truncated = true
+		}
+	}
+	return truncated
+}
+
+func recordURLFragmentSecrets(rawFrag string, sink map[string]struct{}) bool {
+	if rawFrag == "" || !strings.Contains(rawFrag, "=") {
+		return false
+	}
+	return recordURLQuerySecrets(rawFrag, sink)
+}
+
+func rawURLFragment(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.RawFragment != "" {
+		return u.RawFragment
+	}
+	return u.Fragment
+}
+
+func harvestURLParts(u *url.URL, sink map[string]struct{}) bool {
+	if u == nil {
+		return false
+	}
+	truncated := extractDSNSecrets(u.String(), sink)
+	truncated = recordURLUserinfo(u.User, sink) || truncated
+	truncated = recordURLQuerySecrets(u.RawQuery, sink) || truncated
+	return recordURLFragmentSecrets(rawURLFragment(u), sink) || truncated
 }
 
 func recordURLSecret(u *url.URL, sink map[string]struct{}) bool {
@@ -405,45 +714,132 @@ func recordURLSecret(u *url.URL, sink map[string]struct{}) bool {
 		return false
 	}
 	truncated := recordSecretString(u.String(), sink)
-	return recordURLUserinfo(u.User, sink) || truncated
+	truncated = recordURLUserinfo(u.User, sink) || truncated
+	for _, part := range []string{u.RawQuery, u.Opaque, u.Fragment, u.RawFragment} {
+		if part != "" && recordSecretString(part, sink) {
+			truncated = true
+		}
+	}
+	truncated = recordURLQuerySecrets(u.RawQuery, sink) || truncated
+	return recordURLFragmentSecrets(rawURLFragment(u), sink) || truncated
 }
 
 type secretWalker struct {
-	sink   map[string]struct{}
-	budget *int
-	unwrap MaskedUnwrapper
+	sink                       map[string]struct{}
+	budget                     *int
+	secretTruncated            *bool
+	unwrap                     MaskedUnwrapper
+	failClosedOnCompositeLimit bool
 }
 
 func newSecretWalker(sink map[string]struct{}, unwrap MaskedUnwrapper) secretWalker {
 	b := MaxSecretHarvestNodes
-	return secretWalker{sink: sink, budget: &b, unwrap: unwrap}
+	st := false
+	return secretWalker{sink: sink, budget: &b, secretTruncated: &st, unwrap: unwrap}
+}
+
+func newStrictTailWalker(sink map[string]struct{}, unwrap MaskedUnwrapper) secretWalker {
+	w := newSecretWalker(sink, unwrap)
+	w.failClosedOnCompositeLimit = true
+	return w
+}
+
+func canContainNestedSecret(rv reflect.Value) bool {
+	if !rv.IsValid() {
+		return false
+	}
+	k := rv.Kind()
+	if isBuiltinScalarKind(k) {
+		return false
+	}
+	if (k == reflect.Slice || k == reflect.Array) && rv.Type().Elem().PkgPath() == "" && rv.Type().Elem().Kind() != reflect.Uint8 && isBuiltinScalarKind(rv.Type().Elem().Kind()) {
+		return false
+	}
+	return true
+}
+
+func (w secretWalker) markSecretTruncated() {
+	if w.secretTruncated != nil {
+		*w.secretTruncated = true
+	}
 }
 
 func (w secretWalker) walk(value any, key string, depth int, forceAll bool) bool {
 	if w.sink == nil || value == nil {
 		return false
 	}
+	return w.walkValue(reflect.ValueOf(value), key, depth, forceAll)
+}
+
+func (w secretWalker) walkValue(rv reflect.Value, key string, depth int, forceAll bool) bool {
+	if w.sink == nil || !rv.IsValid() {
+		return false
+	}
+	if rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	if !forceAll && key == "" && isBuiltinScalarKind(rv.Kind()) {
+		return false
+	}
+	if shouldSkipOpaqueRuntimeType(rv.Type()) {
+		return false
+	}
 	if depth > MaxRecordDepth || *w.budget <= 0 {
+		if forceAll ||
+			(key != "" && shouldMaskReflectValue(key, rv)) ||
+			(rv.CanInterface() && func() bool { _, ok := unwrapMasked(rv.Interface(), w.unwrap); return ok }()) ||
+			(w.failClosedOnCompositeLimit && canContainNestedSecret(rv)) {
+			w.markSecretTruncated()
+		}
 		return true
 	}
 	*w.budget--
 
-	if inner, isMasked := unwrapMasked(value, w.unwrap); isMasked {
-		nextDepth := depth
-		if forceAll {
-			nextDepth = depth + 1
-		}
-		return w.walk(inner, "", nextDepth, true)
-	}
-	if !forceAll && key != "" && ShouldMaskEntry(key, value, w.unwrap) {
-		return w.walk(value, "", depth, true)
-	}
-	if forceAll {
-		if done, trunc := w.recordDirect(value); done {
+	canIface := rv.CanInterface()
+	var raw any
+	if canIface {
+		raw = rv.Interface()
+		if inner, isMasked := unwrapMasked(raw, w.unwrap); isMasked {
+			nextDepth := depth
+			if forceAll {
+				nextDepth = depth + 1
+			}
+			trunc := w.walk(inner, "", nextDepth, true)
+			if trunc {
+				w.markSecretTruncated()
+			}
 			return trunc
 		}
+		if !forceAll && key != "" && ShouldMaskEntry(key, raw, w.unwrap) {
+			trunc := w.walkValue(rv, "", depth, true)
+			if trunc {
+				w.markSecretTruncated()
+			}
+			return trunc
+		}
+		if forceAll {
+			if done, trunc := w.recordDirect(raw); done {
+				if trunc {
+					w.markSecretTruncated()
+				}
+				return trunc
+			}
+		}
+	} else if !forceAll && key != "" && shouldMaskReflectValue(key, rv) {
+		trunc := w.walkValue(rv, "", depth, true)
+		if trunc {
+			w.markSecretTruncated()
+		}
+		return trunc
 	}
-	return w.walkReflect(value, key, depth, forceAll)
+	trunc := w.walkReflect(rv, raw, canIface, key, depth, forceAll)
+	if trunc && forceAll {
+		w.markSecretTruncated()
+	}
+	return trunc
 }
 
 func (w secretWalker) recordDirect(raw any) (handled, truncated bool) {
@@ -465,46 +861,84 @@ func (w secretWalker) recordDirect(raw any) (handled, truncated bool) {
 	}
 }
 
-func (w secretWalker) walkReflect(raw any, key string, depth int, forceAll bool) bool {
-	rv := reflect.ValueOf(raw)
+func (w secretWalker) walkReflect(rv reflect.Value, raw any, canIface bool, key string, depth int, forceAll bool) bool {
 	if rv.Kind() == reflect.Pointer && rv.IsNil() {
 		return false
 	}
 	truncated := false
-	if forceAll {
-		truncated = recordSecretInterfaces(raw, w.sink)
-		if w.walkUnwrap(raw, depth) {
-			truncated = true
+	if canIface {
+		if forceAll {
+			truncated = recordSecretInterfaces(raw, w.sink)
+		} else {
+			switch v := raw.(type) {
+			case *url.URL:
+				if harvestURLParts(v, w.sink) {
+					w.markSecretTruncated()
+					truncated = true
+				}
+				return truncated
+			case url.URL:
+				if harvestURLParts(&v, w.sink) {
+					w.markSecretTruncated()
+					truncated = true
+				}
+				return truncated
+			case error:
+				if extractDSNSecrets(v.Error(), w.sink) {
+					w.markSecretTruncated()
+					truncated = true
+				}
+			}
 		}
-	} else {
-		switch v := raw.(type) {
-		case *url.URL:
-			extractDSNSecrets(v.String(), w.sink)
-			recordURLUserinfo(v.User, w.sink)
-			return truncated
-		case url.URL:
-			extractDSNSecrets(v.String(), w.sink)
-			recordURLUserinfo(v.User, w.sink)
-			return truncated
-		case error:
-			extractDSNSecrets(v.Error(), w.sink)
+		if w.walkUnwrap(raw, depth, forceAll) {
+			truncated = true
 		}
 	}
 
 	switch rv.Kind() {
 	case reflect.Pointer:
-		return w.walk(rv.Elem().Interface(), key, depth+1, forceAll) || truncated
+		return w.walkValue(rv.Elem(), key, depth+1, forceAll) || truncated
 	case reflect.String:
 		if forceAll {
 			return recordSecretString(rv.String(), w.sink) || truncated
 		}
-		extractDSNSecrets(rv.String(), w.sink)
+		if extractDSNSecrets(rv.String(), w.sink) {
+			w.markSecretTruncated()
+			truncated = true
+		}
 		return truncated
 	case reflect.Slice, reflect.Array:
 		return w.walkSeq(rv, depth+1, forceAll) || truncated
 	case reflect.Map:
 		return w.walkMap(rv, depth+1, forceAll) || truncated
 	case reflect.Struct:
+		if !canIface {
+			switch rv.Type() {
+			case urlStructType:
+				u := reconstructUnexportedURL(rv)
+				if u == nil {
+					return truncated
+				}
+				if forceAll {
+					if recordURLSecret(u, w.sink) {
+						w.markSecretTruncated()
+						truncated = true
+					}
+					return truncated
+				}
+				if harvestURLParts(u, w.sink) {
+					w.markSecretTruncated()
+					truncated = true
+				}
+				return truncated
+			case urlUserinfoType:
+				if recordURLUserinfo(reconstructUnexportedUserinfo(rv), w.sink) {
+					w.markSecretTruncated()
+					truncated = true
+				}
+				return truncated
+			}
+		}
 		return w.walkStruct(rv, depth+1, forceAll) || truncated
 	default:
 		return truncated
@@ -532,20 +966,23 @@ func recordSecretInterfaces(raw any, sink map[string]struct{}) bool {
 	return truncated
 }
 
-func (w secretWalker) walkUnwrap(raw any, depth int) bool {
+func (w secretWalker) walkUnwrap(raw any, depth int, forceAll bool) bool {
 	truncated := false
 	switch u := raw.(type) {
 	case interface{ Unwrap() error }:
 		if inner := u.Unwrap(); inner != nil {
-			truncated = w.walk(inner, "", depth+1, true) || truncated
+			truncated = w.walk(inner, "", depth+1, forceAll) || truncated
 		}
 	case interface{ Unwrap() []error }:
 		for _, inner := range u.Unwrap() {
 			if *w.budget <= 0 {
+				if w.failClosedOnCompositeLimit {
+					w.markSecretTruncated()
+				}
 				return true
 			}
 			if inner != nil {
-				truncated = w.walk(inner, "", depth+1, true) || truncated
+				truncated = w.walk(inner, "", depth+1, forceAll) || truncated
 			}
 		}
 	}
@@ -555,7 +992,7 @@ func (w secretWalker) walkUnwrap(raw any, depth int) bool {
 func readBoundedBytes(rv reflect.Value) (text string, overCap bool) {
 	n := min(rv.Len(), maxHarvestBytes)
 	overCap = rv.Len() > maxHarvestBytes
-	if rv.Kind() == reflect.Slice && rv.Type().Elem().PkgPath() == "" {
+	if rv.CanInterface() && rv.Kind() == reflect.Slice && rv.Type().Elem().PkgPath() == "" {
 		return string(rv.Bytes()[:n]), overCap
 	}
 	buf := make([]byte, n)
@@ -583,9 +1020,12 @@ func (w secretWalker) walkSeq(rv reflect.Value, depth int, forceAll bool) bool {
 	truncated := false
 	for i := range rv.Len() {
 		if *w.budget <= 0 {
+			if w.failClosedOnCompositeLimit {
+				w.markSecretTruncated()
+			}
 			return true
 		}
-		if w.walk(rv.Index(i).Interface(), "", depth, forceAll) {
+		if w.walkValue(rv.Index(i), "", depth, forceAll) {
 			truncated = true
 		}
 	}
@@ -597,13 +1037,16 @@ func (w secretWalker) walkMap(rv reflect.Value, depth int, forceAll bool) bool {
 	iter := rv.MapRange()
 	for iter.Next() {
 		if *w.budget <= 0 {
+			if w.failClosedOnCompositeLimit {
+				w.markSecretTruncated()
+			}
 			return true
 		}
 		childKey := ""
 		if !forceAll && iter.Key().Kind() == reflect.String {
 			childKey = iter.Key().String()
 		}
-		if w.walk(iter.Value().Interface(), childKey, depth, forceAll) {
+		if w.walkValue(iter.Value(), childKey, depth, forceAll) {
 			truncated = true
 		}
 	}
@@ -613,17 +1056,17 @@ func (w secretWalker) walkMap(rv reflect.Value, depth int, forceAll bool) bool {
 func (w secretWalker) walkStruct(rv reflect.Value, depth int, forceAll bool) bool {
 	truncated := false
 	for sf, f := range rv.Fields() {
-		if !f.CanInterface() {
-			continue
-		}
 		if *w.budget <= 0 {
+			if w.failClosedOnCompositeLimit {
+				w.markSecretTruncated()
+			}
 			return true
 		}
 		childKey := ""
 		if !forceAll {
 			childKey = sf.Name
 		}
-		if w.walk(f.Interface(), childKey, depth, forceAll) {
+		if w.walkValue(f, childKey, depth, forceAll) {
 			truncated = true
 		}
 	}
@@ -653,4 +1096,12 @@ func RecordSecret(raw any, sink map[string]struct{}, unwrap MaskedUnwrapper) boo
 // HarvestSecrets collects secrets from masked values and sensitive map entries up to a bounded node budget.
 func HarvestSecrets(value any, sink map[string]struct{}, key string, unwrap MaskedUnwrapper) {
 	newSecretWalker(sink, unwrap).walk(value, key, 0, false)
+}
+
+// HarvestSecretsStrict collects secrets from value and reports whether any masked, sensitive,
+// or uninspected composite tail/depth branch hit a harvesting depth, node, byte, or line limit.
+func HarvestSecretsStrict(value any, sink map[string]struct{}, key string, unwrap MaskedUnwrapper) bool {
+	w := newStrictTailWalker(sink, unwrap)
+	w.walk(value, key, 0, false)
+	return *w.secretTruncated
 }

@@ -1,0 +1,137 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "accept: exclude todo and runtime-skipped entities while compiling passing entities"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-GROUNDED",
+      "id_explicit": true,
+      "qualname": "TestViewsGroundedDiagramExclusion",
+      "section": null,
+      "source": {
+        "path": "claim_views_test.go"
+      },
+      "status": "implemented",
+      "summary": "Facts emitted inside `todo` or runtime-`skipped` claims never enter `diagrams.json` or `claims/diagrams/`, while passing `implemented` facts compile cleanly.",
+      "tags": [
+        "diagrams"
+      ],
+      "title": "Diagrams include only passing implemented claims"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "accept: capture client and server HTTP hops into grounded Mermaid sequences"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-HTTPSEQ",
+      "id_explicit": true,
+      "qualname": "TestViewsHTTPSeqComposition",
+      "section": null,
+      "source": {
+        "path": "claim_views_test.go"
+      },
+      "status": "implemented",
+      "summary": "Optional `httpseq.WrapHandler` and `httpseq.WrapTransport` adapters compose purely on `Sequence.Call` to capture live HTTP request and response flows without sharing one sequence across an async TCP hop.",
+      "tags": [
+        "diagrams",
+        "http"
+      ],
+      "title": "`httpseq` wraps HTTP handlers and transports on `Sequence.Call`"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "reject: reserved module slugs like readme or index"
+                }
+              ],
+              "status": "passed",
+              "title": "entity: Module"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "reject: duplicate claim ID"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: blank claim title"
+                }
+              ],
+              "status": "passed",
+              "title": "entity: Spec"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "reject: unsupported non-JSON struct params"
+                }
+              ],
+              "status": "passed",
+              "title": "entity: Case"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-SDK",
+      "id_explicit": true,
+      "qualname": "TestViewsAuthoringEntitiesAndConstraints",
+      "section": null,
+      "source": {
+        "path": "claim_views_test.go"
+      },
+      "status": "implemented",
+      "summary": "Public authoring types (`Module`, `Spec`, `Case`) project explicit domain fields and reject reserved slugs, duplicate claim IDs, blank titles, and non-JSON parameters.",
+      "tags": [
+        "diagrams",
+        "sdk"
+      ],
+      "title": "Authoring structs enforce slug, ID, and parameter invariants"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 3,
+    "skipped": 0,
+    "todo": 0,
+    "total": 3
+  },
+  "description": "Grounded Mermaid diagram compilation across boundaries, packages, entities, states, and sequences.",
+  "schema_version": 3,
+  "slug": "views",
+  "title": "Diagram Views"
+}

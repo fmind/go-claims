@@ -5,17 +5,16 @@
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "scrubbed_patterns",
-              "value": 5
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Run a claim suite with synthetic secrets, local paths, AI metrics, and hostile Unicode"
+              "title": "Scrub secrets, host paths, ANSI/bidi Unicode, and HTML comments before `testing.TB.Attr` emission"
+            },
+            {
+              "status": "passed",
+              "title": "Mask sensitive keys (`api_key`, `auth_header`, `claims.Mask`) while preserving safe identifiers and AI token counters"
             }
           ]
         }
@@ -29,37 +28,28 @@
         "path": "claim_privacy_test.go"
       },
       "status": "implemented",
-      "summary": "Redaction runs eagerly before `testing.TB.Attr` emission while preserving readable placeholders and non-secret AI metrics.",
+      "summary": "Redaction runs eagerly before `testing.TB.Attr` emission while preserving readable placeholders, safe identifier names, and non-secret AI token metrics.",
       "tags": [
         "privacy",
         "security"
       ],
-      "title": "Secrets, local paths, HTML comments, and unsafe Unicode never leak into reports"
+      "title": "Secrets, host paths, comments, and unsafe Unicode stay scrubbed"
     },
     {
       "cases": [
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "past_cap_harvested",
-              "value": true
-            },
-            {
-              "key": "sibling_params_scrubbed",
-              "value": true
-            },
-            {
-              "key": "error_scrubbed",
-              "value": true
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Run a failing todo case containing distinct masked secrets in sibling params and past record caps"
+              "title": "Scrub masked and truncated-record secrets from raw `testing.TB.Attr` streams, sibling params, and failure reasons"
+            },
+            {
+              "status": "passed",
+              "title": "Harvest structured credential secrets automatically from unredacted `panic` values"
             }
           ]
         }
@@ -67,18 +57,18 @@
       "declared_status": "implemented",
       "id": "PRIV-TRANSIENT",
       "id_explicit": true,
-      "qualname": "TestPrivTransientSecretsScrubErrorsAndParams",
+      "qualname": "TestPrivTransientSecretsScrubErrorsParamsAndPanics",
       "section": null,
       "source": {
         "path": "claim_privacy_test.go"
       },
       "status": "implemented",
-      "summary": "Masked secrets seen during execution are harvested even past record caps and scrubbed from failure reasons and sibling parameters before emission.",
+      "summary": "Masked secrets and structured credential errors (including unexported fields) are harvested eagerly across truncated records, `c.Fatalf`/`c.Logf`, and recovered panics before emission.",
       "tags": [
         "privacy",
         "security"
       ],
-      "title": "Transient runtime secrets scrub failure reasons, steps, sibling params, and values past record caps"
+      "title": "Transient secrets scrub failure reasons, sibling params, and panics"
     }
   ],
   "counts": {
@@ -88,8 +78,8 @@
     "todo": 0,
     "total": 2
   },
-  "description": "Eager secret redaction, path scrubbing, and hostile Unicode sanitization.",
-  "schema_version": 2,
+  "description": "Eager secret redaction, automatic panic and log secret harvesting, path scrubbing, and hostile Unicode sanitization.",
+  "schema_version": 3,
   "slug": "privacy",
   "title": "Privacy"
 }

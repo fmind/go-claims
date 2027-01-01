@@ -1,25 +1,105 @@
 {
   "counts": {
     "broken": 0,
-    "implemented": 14,
+    "implemented": 22,
     "skipped": 0,
     "todo": 0,
-    "total": 14
+    "total": 22
   },
+  "diagrams": [
+    {
+      "claims": 2,
+      "kinds": [
+        "states"
+      ],
+      "markdown": "diagrams/lifecycle.md",
+      "slug": "lifecycle",
+      "title": "Lifecycle"
+    },
+    {
+      "claims": 1,
+      "kinds": [
+        "packages"
+      ],
+      "markdown": "diagrams/packages.md",
+      "slug": "packages",
+      "title": "Packages"
+    },
+    {
+      "claims": 2,
+      "kinds": [
+        "sequences"
+      ],
+      "markdown": "diagrams/privacy.md",
+      "slug": "privacy",
+      "title": "Privacy"
+    },
+    {
+      "claims": 2,
+      "kinds": [
+        "sequences"
+      ],
+      "markdown": "diagrams/reporting.md",
+      "slug": "reporting",
+      "title": "Reporting"
+    },
+    {
+      "claims": 1,
+      "kinds": [
+        "entities"
+      ],
+      "markdown": "diagrams/sdk.md",
+      "slug": "sdk",
+      "title": "SDK"
+    },
+    {
+      "claims": 2,
+      "kinds": [
+        "sequences"
+      ],
+      "markdown": "diagrams/security.md",
+      "slug": "security",
+      "title": "Security"
+    },
+    {
+      "claims": 3,
+      "kinds": [
+        "boundaries"
+      ],
+      "markdown": "diagrams/system.md",
+      "slug": "system",
+      "title": "System"
+    }
+  ],
+  "diagrams_json": "json/diagrams.json",
   "markdown": true,
   "modules": [
     {
       "counts": {
         "broken": 0,
-        "implemented": 4,
+        "implemented": 2,
         "skipped": 0,
         "todo": 0,
-        "total": 4
+        "total": 2
+      },
+      "json": "json/architecture.json",
+      "markdown": "architecture.md",
+      "slug": "architecture",
+      "summary": "System I/O boundaries, zero-dependency package layers, and confined runtime execution.",
+      "title": "Architecture"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 5,
+        "skipped": 0,
+        "todo": 0,
+        "total": 5
       },
       "json": "json/lifecycle.json",
       "markdown": "lifecycle.md",
       "slug": "lifecycle",
-      "summary": "Spec-first lifecycle transitions, strict todo execution, nested steps, and parallel safety.",
+      "summary": "Spec-first lifecycle transitions, strict todo execution, parameterized cases, nested steps, and parallel safety.",
       "title": "Lifecycle"
     },
     {
@@ -33,22 +113,36 @@
       "json": "json/privacy.json",
       "markdown": "privacy.md",
       "slug": "privacy",
-      "summary": "Eager secret redaction, path scrubbing, and hostile Unicode sanitization.",
+      "summary": "Eager secret redaction, automatic panic and log secret harvesting, path scrubbing, and hostile Unicode sanitization.",
       "title": "Privacy"
     },
     {
       "counts": {
         "broken": 0,
-        "implemented": 5,
+        "implemented": 6,
         "skipped": 0,
         "todo": 0,
-        "total": 5
+        "total": 6
       },
       "json": "json/reporting.json",
       "markdown": "reporting.md",
       "slug": "reporting",
-      "summary": "Deterministic Markdown and JSON claim generation across packages, formats, and shuffled runs.",
+      "summary": "Deterministic Markdown and JSON claim generation, semantic diffing, and drift verification across packages and shuffled runs.",
       "title": "Reporting"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 4,
+        "skipped": 0,
+        "todo": 0,
+        "total": 4
+      },
+      "json": "json/security.json",
+      "markdown": "security.md",
+      "slug": "security",
+      "summary": "Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and compile-time plus AST hygiene gates.",
+      "title": "Security"
     },
     {
       "counts": {
@@ -58,23 +152,33 @@
         "todo": 0,
         "total": 3
       },
-      "json": "json/security.json",
-      "markdown": "security.md",
-      "slug": "security",
-      "summary": "Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and partial-run guards.",
-      "title": "Security"
+      "json": "json/views.json",
+      "markdown": "views.md",
+      "slug": "views",
+      "summary": "Grounded Mermaid diagram compilation across boundaries, packages, entities, states, and sequences.",
+      "title": "Diagram Views"
     }
   ],
   "open_items": [],
-  "schema_version": 2,
+  "schema_version": 3,
   "tags": [
     {
       "counts": {
         "broken": 0,
-        "implemented": 4,
+        "implemented": 2,
         "skipped": 0,
         "todo": 0,
-        "total": 4
+        "total": 2
+      },
+      "tag": "architecture"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 6,
+        "skipped": 0,
+        "todo": 0,
+        "total": 6
       },
       "tag": "cli"
     },
@@ -91,10 +195,30 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 4,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 4
+        "total": 3
+      },
+      "tag": "diagrams"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "http"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 6,
+        "skipped": 0,
+        "todo": 0,
+        "total": 6
       },
       "tag": "lifecycle"
     },
@@ -121,30 +245,40 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 6,
+        "implemented": 7,
         "skipped": 0,
         "todo": 0,
-        "total": 6
+        "total": 7
       },
       "tag": "reporting"
     },
     {
       "counts": {
         "broken": 0,
-        "implemented": 5,
+        "implemented": 1,
         "skipped": 0,
         "todo": 0,
-        "total": 5
+        "total": 1
+      },
+      "tag": "sdk"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 6,
+        "skipped": 0,
+        "todo": 0,
+        "total": 6
       },
       "tag": "security"
     },
     {
       "counts": {
         "broken": 0,
-        "implemented": 2,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 2
+        "total": 3
       },
       "tag": "storage"
     }

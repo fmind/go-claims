@@ -1,93 +1,115 @@
 # Reporting
 
-Deterministic Markdown and JSON claim generation across packages, formats, and shuffled runs.
+Deterministic Markdown and JSON claim generation, semantic diffing, and drift verification across packages and shuffled runs.
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
-|     5 |           5 |    0 |       0 |      0 |
+|     6 |           6 |    0 |       0 |      0 |
 
 ## Overview
 
-| Status        | ID                                                                                                                                    | Title                                                                                                       | Source                                                  |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| [implemented] | [RPT-MULTIPKG](#rpt-multipkg-cross-package-go-test--json-streams-aggregate-into-one-deterministic-repository-report-without-testmain) | Cross-package `go test -json` streams aggregate into one deterministic repository report without `TestMain` | [`claim_reporting_test.go`](../claim_reporting_test.go) |
-| [implemented] | [RPT-PAIRED](#rpt-paired-generating-claims-produces-markdown-in-claims-and-json-in-claimsjson-while-excluding-plain-tests)            | Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain tests     | [`claim_reporting_test.go`](../claim_reporting_test.go) |
-| [implemented] | [RPT-PREVIEW](#rpt-preview-preview--run-renders-markdown-or-json-without-disk-writes-and--no-markdown-emits-json-only)                | `preview -run` renders Markdown or JSON without disk writes and `-no-markdown` emits JSON only              | [`claim_reporting_test.go`](../claim_reporting_test.go) |
-| [implemented] | [RPT-PRUNE](#rpt-prune-regenerating-reports-prunes-removed-modules-while-preserving-contextmd-and-unowned-files)                      | Regenerating reports prunes removed modules while preserving `CONTEXT.md` and unowned files                 | [`claim_reporting_test.go`](../claim_reporting_test.go) |
-| [implemented] | [RPT-DETERM](#rpt-determ-generated-markdown-and-json-files-are-byte-identical-across--shuffle-seeds)                                  | Generated Markdown and JSON files are byte-identical across `-shuffle` seeds                                | [`claim_reporting_test.go`](../claim_reporting_test.go) |
+| Status        | ID                                                                                           | Title                                                              | Source                                                                                             |
+| ------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| [implemented] | [RPT-DIFF](#rpt-diff-semantic-diff-reports-claim-and-diagram-deltas-offline)                 | Semantic diff reports claim and diagram deltas offline             | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptSemanticDiff`)                    |
+| [implemented] | [RPT-MULTIPKG](#rpt-multipkg-cross-package-test-streams-aggregate-cleanly-without-testmain)  | Cross-package test streams aggregate cleanly without `TestMain`    | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptMultiPackageAggregation`)         |
+| [implemented] | [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift) | Generate writes paired Markdown and JSON while check detects drift | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPairedMarkdownAndJSON`)           |
+| [implemented] | [RPT-PREVIEW](#rpt-preview-preview-avoids-disk-writes-and--no-markdown-emits-json-only)      | `preview` avoids disk writes and `-no-markdown` emits JSON only    | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPreviewAndFormats`)               |
+| [implemented] | [RPT-PRUNE](#rpt-prune-regeneration-prunes-removed-modules-while-preserving-unowned-files)   | Regeneration prunes removed modules while preserving unowned files | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPrunePreservesContextAndUnowned`) |
+| [implemented] | [RPT-DETERM](#rpt-determ-generated-reports-are-byte-identical-across--shuffle-seeds)         | Generated reports are byte-identical across `-shuffle` seeds       | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptDeterminismAcrossShuffle`)        |
 
-## RPT-MULTIPKG: Cross-package `go test -json` streams aggregate into one deterministic repository report without `TestMain`
+## RPT-DIFF: Semantic diff reports claim and diagram deltas offline
+
+Diffing compares committed `claims/json/` against live tests or two explicit report directories in Markdown or JSON without invoking git subprocesses.
+
+Steps:
+
+- [x] Report added, removed, status-changed, and edited claims plus diagram deltas against live tests
+- [x] Compare two explicit report directories offline via `-base` and `-head`
+
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptSemanticDiff`)
+- Tags: `cli` `reporting`
+- Diagrams: [Reporting](diagrams/reporting.md)
+
+## RPT-MULTIPKG: Cross-package test streams aggregate cleanly without `TestMain`
 
 The CLI collects claim events from every package in a single `go test -json` stream, requiring no shared `TestMain` hook.
 
 Steps:
 
-- [x] Generate claims across two separate packages in one module
+- [x] accept: aggregate claims from separate packages into one index without TestMain
 
-Records:
+Metadata:
 
-- `packages_aggregated`: `2`
+- Status: [implemented]
+- Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptMultiPackageAggregation`)
+- Tags: `cli` `reporting`
 
-Status: [implemented] | Source: [`claim_reporting_test.go`](../claim_reporting_test.go) | Tags: `cli` `reporting`
+## RPT-PAIRED: Generate writes paired Markdown and JSON while check detects drift
 
-## RPT-PAIRED: Generating claims produces Markdown in `claims/` and JSON in `claims/json/` while excluding plain tests
-
-Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, and `check` detects drift without mutating disk.
+Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, excluding plain unit tests, while `check` detects drift without mutating disk.
 
 Steps:
 
-- [x] Generate reports for a project with both claim and plain unit tests
+- [x] Generate paired Markdown and Schema v3 JSON reports while excluding plain unit tests
+- [x] Verify `check` passes in sync and reports unified diffs on drift without modifying disk
 
 Records:
 
-- `schema_version`: `2`
+- `schema_version`: `3`
 
-Status: [implemented] | Source: [`claim_reporting_test.go`](../claim_reporting_test.go) | Tags: `cli` `reporting`
+Metadata:
 
-## RPT-PREVIEW: `preview -run` renders Markdown or JSON without disk writes and `-no-markdown` emits JSON only
+- Status: [implemented]
+- Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPairedMarkdownAndJSON`)
+- Tags: `cli` `reporting`
+- Diagrams: [Reporting](diagrams/reporting.md)
+
+## RPT-PREVIEW: `preview` avoids disk writes and `-no-markdown` emits JSON only
 
 Previewing a subset of tests prints rendered Markdown or JSON to stdout without touching `claims/`, and `-no-markdown` writes only `claims/json/` while keeping `json/index.json` ownership intact.
 
 Steps:
 
-- [x] Verify filtered Markdown and JSON preview write zero files and `-no-markdown` emits JSON only
+- [x] reject: unsupported preview formats
+- [x] Render filtered Markdown or JSON previews without writes and generate JSON-only reports
 
-Records:
+Metadata:
 
-- `preview_writes`: `0`
-- `preview_formats`: `["markdown","json"]`
+- Status: [implemented]
+- Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPreviewAndFormats`)
+- Tags: `cli` `reporting`
 
-Status: [implemented] | Source: [`claim_reporting_test.go`](../claim_reporting_test.go) | Tags: `cli` `reporting`
-
-## RPT-PRUNE: Regenerating reports prunes removed modules while preserving `CONTEXT.md` and unowned files
+## RPT-PRUNE: Regeneration prunes removed modules while preserving unowned files
 
 Removing a test file deletes only its previously owned report artifacts listed in `json/index.json`, leaving `CONTEXT.md` and custom notes intact.
 
 Steps:
 
-- [x] Generate two modules alongside CONTEXT.md and NOTES.md, then drop one module
+- [x] accept: prune removed modules while preserving CONTEXT.md and custom files
 
-Records:
+Metadata:
 
-- `pruned`: `drop`
-- `preserved`: `["CONTEXT.md","NOTES.md"]`
-
-Status: [implemented] | Source: [`claim_reporting_test.go`](../claim_reporting_test.go) | Tags: `reporting` `storage`
+- Status: [implemented]
+- Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPrunePreservesContextAndUnowned`)
+- Tags: `reporting` `storage`
 
 ## Determinism & Parallel Runs
 
 Verify byte-identical output across execution orders.
 
-### RPT-DETERM: Generated Markdown and JSON files are byte-identical across `-shuffle` seeds
+### RPT-DETERM: Generated reports are byte-identical across `-shuffle` seeds
 
 Reports sort modules, claims, tags, and keys deterministically and omit timestamps so different `-shuffle` seeds produce identical bytes.
 
 Steps:
 
-- [x] Generate reports under multiple shuffle seeds and assert byte equality
+- [x] accept: emit byte-identical Markdown and JSON across three -shuffle seeds
 
-Records:
+Metadata:
 
-- `seeds_compared`: `3`
-
-Status: [implemented] | Source: [`claim_reporting_test.go`](../claim_reporting_test.go) | Tags: `determinism` `reporting`
+- Status: [implemented]
+- Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptDeterminismAcrossShuffle`)
+- Tags: `determinism` `reporting`

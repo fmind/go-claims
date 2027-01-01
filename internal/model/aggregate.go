@@ -98,19 +98,25 @@ func compareCaseSortKey(a, b caseSortKey) int {
 
 // BuildReports aggregates validated, sanitized wire events into deterministic module and index reports.
 func BuildReports(events []WireEvent, opts BuildOptions) ([]ModuleReport, IndexReport, error) {
+	mods, idx, _, err := BuildReportsWithDiagrams(events, opts)
+	return mods, idx, err
+}
+
+// BuildReportsWithDiagrams aggregates validated wire events into module, index, and optional diagram reports.
+func BuildReportsWithDiagrams(events []WireEvent, opts BuildOptions) ([]ModuleReport, IndexReport, *DiagramsReport, error) {
 	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: opts.RepoRoot})
 	cleanEvents := make([]WireEvent, len(events))
 	for i, ev := range events {
 		clean, err := ValidateAndSanitizeWireEvent(ev, scrubber)
 		if err != nil {
-			return nil, IndexReport{}, fmt.Errorf("invalid claim event %q: %w", ev.ClaimID, err)
+			return nil, IndexReport{}, nil, fmt.Errorf("invalid claim event %q: %w", ev.ClaimID, err)
 		}
 		cleanEvents[i] = clean
 	}
 
 	grouped, err := groupEvents(cleanEvents)
 	if err != nil {
-		return nil, IndexReport{}, err
+		return nil, IndexReport{}, nil, err
 	}
 
 	keys := slices.Collect(maps.Keys(grouped))
@@ -127,13 +133,13 @@ func BuildReports(events []WireEvent, opts BuildOptions) ([]ModuleReport, IndexR
 	for _, ok := range keys {
 		slug, modTitle, modDesc, rec, err := buildClaimRecord(ok, grouped[ok], opts)
 		if err != nil {
-			return nil, IndexReport{}, err
+			return nil, IndexReport{}, nil, err
 		}
 		if err := mergeModuleMeta(moduleMeta, slug, modTitle, modDesc); err != nil {
-			return nil, IndexReport{}, err
+			return nil, IndexReport{}, nil, err
 		}
 		if err := mergeSectionMeta(sectionMeta, slug, rec.Section, rec.SectionDescription); err != nil {
-			return nil, IndexReport{}, err
+			return nil, IndexReport{}, nil, err
 		}
 		byModule[slug] = append(byModule[slug], rec)
 	}
@@ -158,8 +164,21 @@ func BuildReports(events []WireEvent, opts BuildOptions) ([]ModuleReport, IndexR
 		})
 	}
 
-	index := buildIndexReport(modules, opts.Markdown)
-	return modules, index, nil
+	implementedClaims := make(map[[2]string]bool)
+	for _, mod := range modules {
+		for _, cl := range mod.Claims {
+			if cl.Status == StatusImplemented {
+				implementedClaims[[2]string{mod.Slug, cl.ID}] = true
+			}
+		}
+	}
+
+	diagrams, diagramSummaries, err := buildDiagramsFromClean(cleanEvents, implementedClaims, opts)
+	if err != nil {
+		return nil, IndexReport{}, nil, err
+	}
+	index := buildIndexReport(modules, diagramSummaries, opts.Markdown)
+	return modules, index, diagrams, nil
 }
 
 func groupEvents(events []WireEvent) (map[ownerKey][]WireEvent, error) {
@@ -294,7 +313,7 @@ func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (slug,
 	secDesc := ""
 	for i, p := range items {
 		statuses[i] = p.c.Status
-		if p.ev.IsParametrized {
+		if p.ev.IsParameterized {
 			isParam = true
 		}
 		if p.ev.SectionDescription != "" {
@@ -338,7 +357,7 @@ func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (slug,
 		DeclaredStatus:     declared,
 		ID:                 first.ClaimID,
 		IDExplicit:         first.IDExplicit,
-		IsParametrized:     isParam,
+		IsParameterized:    isParam,
 		OmittedCases:       omitted,
 		Qualname:           first.Qualname,
 		Section:            first.Section,
@@ -407,7 +426,7 @@ func findOpenItemReason(cl ClaimRecord) *string {
 	return nil
 }
 
-func buildIndexReport(modules []ModuleReport, includeMD bool) IndexReport {
+func buildIndexReport(modules []ModuleReport, diagrams []DiagramSummary, includeMD bool) IndexReport {
 	var allStatuses []ClaimStatus
 	modSummaries := make([]ModuleSummary, 0, len(modules))
 	openItems := make([]OpenItem, 0)
@@ -431,7 +450,7 @@ func buildIndexReport(modules []ModuleReport, includeMD bool) IndexReport {
 			for _, tag := range cl.Tags {
 				byTag[tag] = append(byTag[tag], cl.Status)
 			}
-			if cl.Status != StatusBroken && cl.Status != StatusTodo {
+			if cl.Status != StatusBroken && cl.Status != StatusTodo && cl.Status != StatusSkipped {
 				continue
 			}
 			openItems = append(openItems, OpenItem{
@@ -465,8 +484,15 @@ func buildIndexReport(modules []ModuleReport, includeMD bool) IndexReport {
 		tags = append(tags, TagSummary{Counts: CountStatuses(byTag[t]), Tag: t})
 	}
 
+	var diagJSON string
+	if len(diagrams) > 0 {
+		diagJSON = "json/diagrams.json"
+	}
+
 	return IndexReport{
 		Counts:        CountStatuses(allStatuses),
+		Diagrams:      diagrams,
+		DiagramsJSON:  diagJSON,
 		Markdown:      includeMD,
 		Modules:       modSummaries,
 		OpenItems:     openItems,

@@ -181,6 +181,17 @@ func formatSourceMarkdownLink(source *model.SourceLocation, rootPath, claimsDir 
 	return "[" + FormatCodeSpan(formatSourceLabel(source), inTable) + "](" + link + ")"
 }
 
+func formatSourceWithQualname(source *model.SourceLocation, qualname, rootPath, claimsDir string, inTable bool) string {
+	link := formatSourceMarkdownLink(source, rootPath, claimsDir, inTable)
+	if link == "" {
+		return ""
+	}
+	if qualname == "" {
+		return link
+	}
+	return link + " (" + FormatCodeSpan(qualname, inTable) + ")"
+}
+
 func formatReasonLine(status model.ClaimStatus, reason string) string {
 	label := "Reason"
 	if status == model.StatusBroken {
@@ -189,19 +200,38 @@ func formatReasonLine(status model.ClaimStatus, reason string) string {
 	return label + ": " + EscapeMDInline(reason)
 }
 
-func renderClaimFooter(cl model.ClaimRecord, rootPath, claimsDir string) string {
-	parts := []string{"Status: " + formatStatus(cl.Status)}
-	if src := formatSourceMarkdownLink(cl.Source, rootPath, claimsDir, false); src != "" {
-		parts = append(parts, "Source: "+src)
+func renderMetadataBlock(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, 2+len(items))
+	out = append(out, "Metadata:", "")
+	for _, item := range items {
+		out = append(out, "- "+item)
+	}
+	return out
+}
+
+func renderClaimMetadata(cl model.ClaimRecord, rootPath, claimsDir string, diagrams []DiagramRef) []string {
+	items := []string{"Status: " + formatStatus(cl.Status)}
+	if src := formatSourceWithQualname(cl.Source, cl.Qualname, rootPath, claimsDir, false); src != "" {
+		items = append(items, "Source: "+src)
 	}
 	if len(cl.Tags) > 0 {
 		spans := make([]string, len(cl.Tags))
 		for i, t := range cl.Tags {
 			spans[i] = FormatCodeSpan(t, false)
 		}
-		parts = append(parts, "Tags: "+strings.Join(spans, " "))
+		items = append(items, "Tags: "+strings.Join(spans, " "))
 	}
-	return strings.Join(parts, " | ")
+	if len(diagrams) > 0 {
+		links := make([]string, len(diagrams))
+		for i, d := range diagrams {
+			links[i] = "[" + EscapeMDHeading(d.Title, false) + "](" + EncodeMDLinkPath("diagrams/"+d.Slug+".md") + ")"
+		}
+		items = append(items, "Diagrams: "+strings.Join(links, ", "))
+	}
+	return renderMetadataBlock(items)
 }
 
 func renderSingleCase(cs model.CaseRecord) []string {
@@ -220,7 +250,7 @@ func renderSingleCase(cs model.CaseRecord) []string {
 	return lines
 }
 
-func renderParametrizedCaseDetails(cases []model.CaseRecord, omitted int) []string {
+func renderParameterizedCaseDetails(cases []model.CaseRecord, omitted int) []string {
 	type detail struct {
 		cs    model.CaseRecord
 		steps []string
@@ -300,7 +330,7 @@ func collectParamCaseMeta(cases []model.CaseRecord) (keys []string, hasNames, ha
 	return slices.Sorted(maps.Keys(keySet)), hasNames, hasReasons
 }
 
-func parametrizedCaseRow(cs model.CaseRecord, keys []string, hasNames, hasReasons bool, colCount int) []string {
+func parameterizedCaseRow(cs model.CaseRecord, keys []string, hasNames, hasReasons bool, colCount int) []string {
 	row := make([]string, 0, colCount)
 	if hasNames {
 		nameCell := ""
@@ -327,7 +357,7 @@ func parametrizedCaseRow(cs model.CaseRecord, keys []string, hasNames, hasReason
 	return row
 }
 
-func renderParametrizedCases(cases []model.CaseRecord, omitted int) []string {
+func renderParameterizedCases(cases []model.CaseRecord, omitted int) []string {
 	keys, hasNames, hasReasons := collectParamCaseMeta(cases)
 	headers := make([]string, 0, len(keys)+3)
 	if hasNames {
@@ -343,14 +373,14 @@ func renderParametrizedCases(cases []model.CaseRecord, omitted int) []string {
 
 	rows := make([][]string, len(cases))
 	for i, cs := range cases {
-		rows[i] = parametrizedCaseRow(cs, keys, hasNames, hasReasons, len(headers))
+		rows[i] = parameterizedCaseRow(cs, keys, hasNames, hasReasons, len(headers))
 	}
 	lines := []string{""}
 	lines = append(lines, renderTable(headers, rows, nil)...)
 	if omitted > 0 {
 		lines = append(lines, "", fmt.Sprintf("... and %d more case(s) omitted.", omitted))
 	}
-	lines = append(lines, renderParametrizedCaseDetails(cases, omitted)...)
+	lines = append(lines, renderParameterizedCaseDetails(cases, omitted)...)
 	return lines
 }
 
@@ -405,7 +435,7 @@ func renderOverviewTable(claims []model.ClaimRecord, anchors map[string]string, 
 
 	rows := make([][]string, len(claims))
 	for i, cl := range claims {
-		srcCell := formatSourceMarkdownLink(cl.Source, rootPath, claimsDir, true)
+		srcCell := formatSourceWithQualname(cl.Source, cl.Qualname, rootPath, claimsDir, true)
 		rows[i] = overviewRow(cl, anchors[cl.ID], srcCell, hasSections, hasExplicitID)
 	}
 	table := renderTable(headers, rows, nil)
@@ -414,7 +444,7 @@ func renderOverviewTable(claims []model.ClaimRecord, anchors map[string]string, 
 	return append(out, table...)
 }
 
-func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string) []string {
+func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string, diagrams []DiagramRef) []string {
 	heading := headingLevel + " " + formatClaimHeadingLabel(cl.IDExplicit, cl.ID, cl.Title, false)
 	lines := []string{"", heading}
 	if cl.Summary != "" {
@@ -422,17 +452,24 @@ func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string)
 			lines = append(lines, "", mdSummary)
 		}
 	}
-	if cl.IsParametrized || len(cl.Cases) > 1 || (len(cl.Cases) == 1 && (len(cl.Cases[0].Params) > 0 || cl.Cases[0].CaseID != "")) {
-		lines = append(lines, renderParametrizedCases(cl.Cases, cl.OmittedCases)...)
+	if cl.IsParameterized || len(cl.Cases) > 1 || (len(cl.Cases) == 1 && (len(cl.Cases[0].Params) > 0 || cl.Cases[0].CaseID != "")) {
+		lines = append(lines, renderParameterizedCases(cl.Cases, cl.OmittedCases)...)
 	} else if len(cl.Cases) == 1 {
 		lines = append(lines, renderSingleCase(cl.Cases[0])...)
 	}
-	return append(lines, "", renderClaimFooter(cl, rootPath, claimsDir))
+	lines = append(lines, "")
+	return append(lines, renderClaimMetadata(cl, rootPath, claimsDir, diagrams)...)
 }
 
-// RenderModuleMarkdown renders deterministic GFM for a single module report.
+// RenderModuleMarkdown renders deterministic GFM for a single module report without diagram links.
 // When anchors is nil, heading anchors are computed from report.
 func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string, anchors map[string]string) string {
+	return RenderModuleMarkdownWithDiagrams(report, rootPath, claimsDir, anchors, nil)
+}
+
+// RenderModuleMarkdownWithDiagrams renders deterministic GFM for a single module report with optional
+// forward links in each claim's Metadata block to diagram groups proven by that claim.
+func RenderModuleMarkdownWithDiagrams(report model.ModuleReport, rootPath, claimsDir string, anchors map[string]string, claimDiagrams map[string][]DiagramRef) string {
 	lines := []string{
 		"# " + EscapeMDHeading(report.Title, false),
 	}
@@ -454,7 +491,7 @@ func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string,
 
 	unsectioned, sectionOrder, sectionClaims, sectionDescs := model.GroupModuleSections(report.Claims)
 	for _, cl := range unsectioned {
-		lines = append(lines, renderClaim(cl, "##", rootPath, claimsDir)...)
+		lines = append(lines, renderClaim(cl, "##", rootPath, claimsDir, claimDiagrams[cl.ID])...)
 	}
 	for _, sec := range sectionOrder {
 		lines = append(lines, "", "## "+EscapeMDHeading(sec, false))
@@ -464,16 +501,25 @@ func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string,
 			}
 		}
 		for _, cl := range sectionClaims[sec] {
-			lines = append(lines, renderClaim(cl, "###", rootPath, claimsDir)...)
+			lines = append(lines, renderClaim(cl, "###", rootPath, claimsDir, claimDiagrams[cl.ID])...)
 		}
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// RenderIndexMarkdown renders deterministic GFM for claims/README.md.
+// RenderIndexMarkdown renders deterministic GFM for claims/README.md without diagram sections.
 func RenderIndexMarkdown(report model.IndexReport, anchorsByModule map[string]map[string]string, hasContext bool) string {
+	return RenderIndexMarkdownWithDiagrams(report, nil, anchorsByModule, hasContext, "")
+}
+
+// RenderIndexMarkdownWithDiagrams renders deterministic GFM for claims/README.md with optional
+// CONTEXT.md lead summary and integrated diagram links and tables.
+func RenderIndexMarkdownWithDiagrams(report model.IndexReport, diagrams *model.DiagramsReport, anchorsByModule map[string]map[string]string, hasContext bool, contextSummary string) string {
 	lines := []string{
 		"# Claims",
+	}
+	if cleanSummary := formatSafeLeadParagraph(contextSummary); cleanSummary != "" {
+		lines = append(lines, "", cleanSummary)
 	}
 	if hasContext {
 		lines = append(lines, "", "See [CONTEXT.md](CONTEXT.md) for background context and agreed assumptions.")
@@ -482,8 +528,33 @@ func RenderIndexMarkdown(report model.IndexReport, anchorsByModule map[string]ma
 	lines = append(lines, renderCountsTable(report.Counts)...)
 	lines = append(lines, renderIndexModulesTable(report.Modules)...)
 	lines = append(lines, renderIndexOpenItemsTable(report.OpenItems, anchorsByModule)...)
+	lines = append(lines, renderIndexDiagramsSection(diagrams)...)
 	lines = append(lines, renderIndexTagsTable(report.Tags)...)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+func formatSafeLeadParagraph(summary string) string {
+	single := sanitize.SanitizeSingleLine(summary, nil, 240, nil)
+	if single == "" {
+		return ""
+	}
+	escaped := strings.TrimSpace(EscapeMDItemText(single))
+	if escaped == "" {
+		return ""
+	}
+	// Neutralize remaining block-start characters (blockquotes, list items, thematic breaks, ordered lists).
+	if strings.HasPrefix(escaped, ">") || strings.HasPrefix(escaped, "-") || strings.HasPrefix(escaped, "+") {
+		escaped = `\` + escaped
+	} else {
+		i := 0
+		for i < len(escaped) && escaped[i] >= '0' && escaped[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < len(escaped) && (escaped[i] == '.' || escaped[i] == ')') {
+			escaped = escaped[:i] + `\` + escaped[i:]
+		}
+	}
+	return escaped
 }
 
 func renderIndexModulesTable(modules []model.ModuleSummary) []string {
@@ -570,17 +641,24 @@ func renderIndexTagsTable(tags []model.TagSummary) []string {
 	return append([]string{"", "## Tags", ""}, table...)
 }
 
-// SortedPreviewFiles orders preview entries deterministically (README.md or json/index.json first, then module files).
+// SortedPreviewFiles orders preview entries deterministically (index files first, then diagrams, then module files).
 func SortedPreviewFiles(files map[string]string) []string {
 	keys := slices.Collect(maps.Keys(files))
-	slices.SortFunc(keys, func(a, b string) int {
-		aIdx := a == "README.md" || a == "json/index.json"
-		bIdx := b == "README.md" || b == "json/index.json"
-		if aIdx != bIdx {
-			if aIdx {
-				return -1
-			}
+	rank := func(name string) int {
+		switch {
+		case name == "README.md" || name == "json/index.json":
+			return 0
+		case name == "json/diagrams.json":
 			return 1
+		case strings.HasPrefix(name, "diagrams/"):
+			return 2
+		default:
+			return 3
+		}
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		if c := cmp.Compare(rank(a), rank(b)); c != 0 {
+			return c
 		}
 		return cmp.Compare(a, b)
 	})

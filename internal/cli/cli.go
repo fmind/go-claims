@@ -10,7 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/fmind/go-claims/report"
@@ -27,8 +27,9 @@ const usageText = `Usage: go-claims <command> [flags] [packages...] [-- <go test
 Commands:
   generate (gen)  Run go test and write deterministic claims/ reports
   check           Verify committed claims/ reports match test execution
+  diff            Show semantic intent changes between committed and live or two report dirs
   preview         Print rendered Markdown or JSON to stdout without writing disk
-  schema          Print the embedded Draft 2020-12 JSON Schema v2
+  schema          Print the embedded Draft 2020-12 JSON Schema v3
   version         Print the go-claims version
   help            Show this help message (supports help <command>)
 
@@ -47,33 +48,11 @@ type errorEnvelope struct {
 	Message   string   `json:"message"`
 }
 
-type boolFlagger interface {
-	IsBoolFlag() bool
-}
-
-func isTTY(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
-}
-
 func writeJSON(w io.Writer, v any) error {
-	var err error
-	if isTTY(w) && os.Getenv("TERM") != "dumb" {
-		err = json.MarshalWrite(w, v, json.Deterministic(true), jsontext.WithIndent("  "), jsontext.EscapeForHTML(false))
-	} else {
-		err = json.MarshalWrite(w, v, json.Deterministic(true), jsontext.EscapeForHTML(false))
-	}
-	if err != nil {
+	if err := json.MarshalWrite(w, v, json.Deterministic(true), jsontext.EscapeForHTML(false)); err != nil {
 		return fmt.Errorf("marshal json: %w", err)
 	}
-	_, err = io.WriteString(w, "\n")
+	_, err := io.WriteString(w, "\n")
 	return err
 }
 
@@ -81,52 +60,6 @@ func writeJSONError(w io.Writer, env errorEnvelope) {
 	if err := writeJSON(w, env); err != nil && !isBrokenPipe(err) {
 		_, _ = fmt.Fprintf(w, "go-claims: %s\n", env.Message)
 	}
-}
-
-func parseBoolToken(v string) (val, ok bool) {
-	switch strings.ToLower(v) {
-	case "1", "true", "t":
-		return true, true
-	case "0", "false", "f":
-		return false, true
-	default:
-		return false, false
-	}
-}
-
-func prescanJSONFlag(fs *flag.FlagSet, args []string) bool {
-	seenJSON := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			break
-		}
-		if a == "-h" || a == "--help" {
-			return false
-		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			break
-		}
-		trimmed := strings.TrimLeft(a, "-")
-		name, val, hasEq := strings.Cut(trimmed, "=")
-		if name == "json" && fs.Lookup("json") != nil {
-			if !hasEq {
-				seenJSON = true
-			} else if b, ok := parseBoolToken(val); ok {
-				seenJSON = b
-			}
-			continue
-		}
-		if hasEq {
-			continue
-		}
-		if f := fs.Lookup(name); f != nil {
-			if bf, ok := f.Value.(boolFlagger); !ok || !bf.IsBoolFlag() {
-				i++
-			}
-		}
-	}
-	return seenJSON
 }
 
 // Run executes the CLI command and returns a POSIX exit code (0 ok, 1 error/drift, 2 usage).
@@ -154,7 +87,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "version", "-v", "--version":
 		return runVersionCmd(rest, stdout, stderr)
 	case "schema":
-		if code, handled := handleZeroArgMeta("schema", "Print the embedded Draft 2020-12 JSON Schema v2", rest, stdout, stderr); handled {
+		if code, handled := handleZeroArgMeta("schema", "Print the embedded Draft 2020-12 JSON Schema v3", rest, stdout, stderr); handled {
 			return code
 		}
 		if _, err := stdout.Write(report.Schema()); err != nil {
@@ -169,6 +102,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runReportCmd(ctx, "generate", rest, stdin, stdout, stderr)
 	case "check":
 		return runReportCmd(ctx, "check", rest, stdin, stdout, stderr)
+	case "diff":
+		return runDiffCmd(ctx, rest, stdin, stdout, stderr)
 	case "preview":
 		return runReportCmd(ctx, "preview", rest, stdin, stdout, stderr)
 	default:
@@ -186,7 +121,7 @@ func runHelpCmd(ctx context.Context, rest []string, stdin io.Reader, stdout, std
 	}
 	if len(rest) == 1 {
 		switch rest[0] {
-		case "generate", "gen", "check", "preview", "schema", "version":
+		case "generate", "gen", "check", "diff", "preview", "schema", "version":
 			return Run(ctx, []string{rest[0], "-h"}, stdin, stdout, stderr)
 		}
 	}
@@ -203,14 +138,13 @@ func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
 		parseBuf.WriteString("Usage: go-claims version\n\nPrint the go-claims version\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
-	asJSON := prescanJSONFlag(fs, rest)
 
 	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, _ = io.Copy(stdout, &parseBuf)
 			return exitOK
 		}
-		if asJSON {
+		if *jsonOut {
 			writeJSONError(stderr, errorEnvelope{
 				ErrorCode: "usage_error",
 				Hint:      "Run with -h for usage.",
@@ -223,7 +157,7 @@ func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() > 0 {
 		msg := "go-claims version: unexpected argument(s): " + strings.Join(fs.Args(), " ")
-		if *jsonOut || asJSON {
+		if *jsonOut {
 			writeJSONError(stderr, errorEnvelope{
 				ErrorCode: "usage_error",
 				Hint:      "Run with -h for usage.",
@@ -355,22 +289,19 @@ func runReportCmd(ctx context.Context, mode string, args []string, stdin io.Read
 		fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON summary on stdout and error envelope on stderr")
 		fs.BoolVar(&testJSON, "test-json", false, "stream raw go test -json events to stdout (omits summary on success)")
 	}
-	asJSON := mode != "preview" && prescanJSONFlag(fs, flagArgs)
-
 	if err := fs.Parse(flagArgs); err != nil {
-		return handleReportParseErr(stdout, stderr, &parseBuf, err, asJSON)
+		return handleReportParseErr(stdout, stderr, &parseBuf, err, mode != "preview" && jsonOut)
 	}
-	asJSON = jsonOut || asJSON
 	patterns := fs.Args()
 
-	if !validateReportInputs(fs, stderr, mode, patterns, jsonOut, testJSON, asJSON) {
+	if !validateReportInputs(fs, stderr, mode, patterns, jsonOut, testJSON, jsonOut) {
 		return exitUsage
 	}
 	if *timeout < 0 {
-		return failUsage(stderr, mode, "-timeout must be non-negative", asJSON)
+		return failUsage(stderr, mode, "-timeout must be non-negative", jsonOut)
 	}
 	if *useStdin && (*race || runPat != "" || len(patterns) > 0 || len(extraTestArgs) > 0) {
-		return failUsage(stderr, mode, "-stdin cannot be combined with -race, -run, package patterns, or extra go test flags", asJSON)
+		return failUsage(stderr, mode, "-stdin cannot be combined with -race, -run, package patterns, or extra go test flags", jsonOut)
 	}
 	if *timeout > 0 {
 		var cancel context.CancelFunc
@@ -474,7 +405,7 @@ func writeReportFailure(stderr io.Writer, mode, dir string, res report.Result, e
 			env.Hint = "Run go-claims generate to update committed claims."
 		case errors.Is(err, report.ErrSchemaVersionMismatch):
 			env.ErrorCode = "schema_version_mismatch"
-			env.Hint = fmt.Sprintf("Remove generated *.md files and %s/json/ (keep %s/CONTEXT.md), then run go-claims generate.", dir, dir)
+			env.Hint = fmt.Sprintf("Remove generated *.md files, %s/diagrams/, and %s/json/ (keep %s/CONTEXT.md), then run go-claims generate.", dir, dir, dir)
 		case errors.Is(err, report.ErrDraftRequired):
 			env.Hint = "Pass -draft to allow empty, todo-only, or skipped-only suites."
 		case errors.Is(err, report.ErrNarrowingFlag):
@@ -488,6 +419,8 @@ func writeReportFailure(stderr io.Writer, mode, dir string, res report.Result, e
 	switch {
 	case errors.Is(err, report.ErrDrift):
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v; regenerate with go-claims generate\n", err)
+	case errors.Is(err, report.ErrSchemaVersionMismatch):
+		_, _ = fmt.Fprintf(stderr, "go-claims: %v (remove generated *.md files, %s/diagrams/, and %s/json/, keep %s/CONTEXT.md, then run go-claims generate)\n", err, dir, dir, dir)
 	case errors.Is(err, report.ErrDraftRequired):
 		_, _ = fmt.Fprintf(stderr, "go-claims: %v (pass -draft for empty, todo-only, or skipped-only suites)\n", err)
 	case errors.Is(err, report.ErrNarrowingFlag):
@@ -552,6 +485,112 @@ func dispatchReport(ctx context.Context, mode, dir string, opts report.Options, 
 	default:
 		return exitUsage
 	}
+}
+
+func runDiffCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	flagArgs, extraTestArgs := splitDashDash(args)
+
+	fs := flag.NewFlagSet("go-claims diff", flag.ContinueOnError)
+	var parseBuf bytes.Buffer
+	fs.SetOutput(&parseBuf)
+	fs.Usage = func() {
+		parseBuf.WriteString("Usage: go-claims diff [flags] [packages...] [-- <go test flags>]\n\n")
+		parseBuf.WriteString("Show semantic intent changes between committed claims/ and live tests, or between -base and -head report directories.\n\nFlags:\n")
+		fs.PrintDefaults()
+		parseBuf.WriteString("\nExamples:\n  go-claims diff ./...\n  go-claims diff -json ./...\n  go-claims diff -base /tmp/base-claims -head ./claims\n")
+	}
+
+	dir := fs.String("dir", "claims", "committed claims directory relative to repository root")
+	root := fs.String("root", "", "repository root directory (defaults to cwd)")
+	baseDir := fs.String("base", "", "base claims directory for directory-to-directory diff")
+	headDir := fs.String("head", "", "head claims directory for directory-to-directory diff")
+	jsonOut := fs.Bool("json", false, "emit structured JSON diff on stdout and error envelope on stderr")
+	race := fs.Bool("race", false, "pass -race to go test")
+	timeout := fs.Duration("timeout", 0, "abort after duration (e.g. 5m)")
+	draft := fs.Bool("draft", false, "allow zero claims or all-todo suites")
+	useStdin := fs.Bool("stdin", false, "read go test -json stream from stdin instead of invoking go test")
+
+	if err := fs.Parse(flagArgs); err != nil {
+		return handleReportParseErr(stdout, stderr, &parseBuf, err, *jsonOut)
+	}
+	patterns := fs.Args()
+
+	if !validateReportInputs(fs, stderr, "diff", patterns, *jsonOut, false, *jsonOut) {
+		return exitUsage
+	}
+	if *timeout < 0 {
+		return failUsage(stderr, "diff", "-timeout must be non-negative", *jsonOut)
+	}
+	if *baseDir != "" || *headDir != "" {
+		if *baseDir == "" || *headDir == "" {
+			return failUsage(stderr, "diff", "-base and -head must both be set", *jsonOut)
+		}
+		if *race || *useStdin || *draft || len(patterns) > 0 || len(extraTestArgs) > 0 {
+			return failUsage(stderr, "diff", "-base/-head cannot be combined with -race, -stdin, -draft, package patterns, or extra go test flags", *jsonOut)
+		}
+	}
+	if *useStdin && (*race || len(patterns) > 0 || len(extraTestArgs) > 0) {
+		return failUsage(stderr, "diff", "-stdin cannot be combined with -race, package patterns, or extra go test flags", *jsonOut)
+	}
+	if *timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *timeout)
+		defer cancel()
+	}
+
+	var (
+		res report.DiffResult
+		err error
+	)
+	if *baseDir != "" {
+		basePath := *baseDir
+		headPath := *headDir
+		if *root != "" {
+			if !filepath.IsAbs(basePath) {
+				basePath = filepath.Join(*root, basePath)
+			}
+			if !filepath.IsAbs(headPath) {
+				headPath = filepath.Join(*root, headPath)
+			}
+		}
+		res, err = report.DiffDirs(basePath, headPath)
+	} else {
+		testArgs := make([]string, 0, len(extraTestArgs)+1)
+		if *race {
+			testArgs = append(testArgs, "-race")
+		}
+		testArgs = append(testArgs, extraTestArgs...)
+
+		opts := report.Options{
+			Root:     *root,
+			Dir:      *dir,
+			Patterns: patterns,
+			TestArgs: testArgs,
+			Draft:    *draft,
+		}
+		if *useStdin {
+			opts.Stdin = stdin
+		}
+		res, err = report.Diff(ctx, opts)
+	}
+	if err != nil {
+		return writeReportFailure(stderr, "diff", *dir, report.Result{}, err, *jsonOut)
+	}
+	if *jsonOut {
+		if err := writeJSON(stdout, res); err != nil {
+			if isBrokenPipe(err) {
+				return exitOK
+			}
+			writeJSONError(stderr, errorEnvelope{ErrorCode: "runtime_error", Message: err.Error()})
+			return exitFail
+		}
+		return exitOK
+	}
+	if _, err := io.WriteString(stdout, res.Markdown); err != nil && !isBrokenPipe(err) {
+		_, _ = fmt.Fprintf(stderr, "go-claims: write diff: %v\n", err)
+		return exitFail
+	}
+	return exitOK
 }
 
 func splitDashDash(args []string) (before, after []string) {

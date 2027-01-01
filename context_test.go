@@ -1185,7 +1185,7 @@ func TestLongLineOutput(t *testing.T) {
 		if longCode != 0 {
 			t.Fatalf("go test -json failed (code %d):\n%s", longCode, longOut)
 		}
-		for _, leak := range []string{longSec, "synth-secret-v", "alue-1", "synth-pw-77", splitSec, splitSec[:18], splitSec[18:]} {
+		for _, leak := range []string{longSec, "synth-secret-v", "alue-1", "synth-pw-77", splitSec, splitSec[:18], splitSec[18:]} { // typos: ignore-line
 			if strings.Contains(longOut, leak) {
 				t.Fatalf("long-line c.Output() leaked %q", leak)
 			}
@@ -1341,7 +1341,8 @@ func TestNoteCap(t *testing.T) {
 func TestCAttrScrubsAndRejectsReservedKeys(t *testing.T) {
 	t.Parallel()
 
-	sec := "synth-attr-secret-77321"
+	sec := "synth-attr-val-77321"
+	rawSensitiveVal := "synth-raw-key-masked-99104"
 	repo := writeTempModule(t, map[string]string{
 		"claim_attr_test.go": `package demo_test
 
@@ -1357,6 +1358,8 @@ func TestAttrScrub(t *testing.T) {
 		sec := "` + sec + `"
 		c.Record("tok", claims.Mask(sec))
 		c.Attr("k-"+sec, "v-"+sec)
+		c.Redact("secret")
+		c.Attr("my_secret", "` + rawSensitiveVal + `")
 	})
 }
 `,
@@ -1365,11 +1368,14 @@ func TestAttrScrub(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("go test -json failed (code %d):\n%s", code, out)
 	}
-	if strings.Contains(out, sec) {
+	if strings.Contains(out, sec) || strings.Contains(out, rawSensitiveVal) {
 		t.Fatalf("c.Attr leaked secret:\n%s", out)
 	}
 	if !strings.Contains(out, `"Key":"k-***"`) || !strings.Contains(out, `"Value":"v-***"`) {
 		t.Fatalf("expected scrubbed attr key/value in output:\n%s", out)
+	}
+	if !strings.Contains(out, `"Key":"my_***","Value":"***"`) {
+		t.Fatalf("expected sensitive raw key to mask attr value even after key scrubbing:\n%s", out)
 	}
 
 	reservedRepo := writeTempModule(t, map[string]string{
@@ -1940,5 +1946,130 @@ func TestCleanupPanicScrubsSecret(t *testing.T) {
 		if !strings.Contains(prevOut, `Error:`) {
 			t.Fatalf("preview(%s) missing Error line:\n%s", tc.testName, prevOut)
 		}
+	}
+}
+
+func TestUnredactedPanicAndLogArgsHarvestStructuredSecrets(t *testing.T) {
+	t.Parallel()
+
+	panicSec := "synth-unredacted-panic-field-51923"
+	logSec := "synth-unredacted-log-field-62834"
+	repo := writeTempModule(t, map[string]string{
+		"claim_harvest_test.go": `package demo_test
+
+import (
+	"fmt"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+type credsErr struct {
+	APIKey string
+	Msg    string
+}
+
+func (e credsErr) Error() string { return e.Msg + " " + e.APIKey }
+
+var mod = claims.Module{Slug: "harvest", Title: "Harvest", Description: "Automatic secret harvesting."}
+
+func TestLogAndFatalHarvestStructuredArgs(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:    "HRV-LOG",
+		Title: "Log and Fatal harvest structured secrets without prior Redact",
+	}, func(c *claims.C) {
+		e := credsErr{APIKey: "` + logSec + `", Msg: "denied"}
+		c.Log("auth failed", e)
+		c.Fatalf("boom %v", e)
+	})
+}
+
+func TestPanicHarvestsStructuredSecret(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:    "HRV-PANIC",
+		Title: "Panic harvests structured secret value without prior Redact",
+	}, func(c *claims.C) {
+		panic(fmt.Errorf("wrapped: %w", credsErr{APIKey: "` + panicSec + `", Msg: "kaboom"}))
+	})
+}
+`,
+	})
+
+	for _, tc := range []struct {
+		testName string
+		secret   string
+	}{
+		{testName: "TestLogAndFatalHarvestStructuredArgs", secret: logSec},
+		{testName: "TestPanicHarvestsStructuredSecret", secret: panicSec},
+	} {
+		out, code := runGoTestCmd(t, repo, "-json", "-run", "^"+tc.testName+"$", "./...")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit for %s, got 0", tc.testName)
+		}
+		if strings.Contains(out, tc.secret) {
+			t.Fatalf("%s leaked unredacted structured secret %q:\n%s", tc.testName, tc.secret, out)
+		}
+		if !strings.Contains(out, "***") {
+			t.Fatalf("%s missing redacted placeholder:\n%s", tc.testName, out)
+		}
+	}
+}
+
+func TestContextIdentityAttrMaskingAndSequenceRedactFailClosed(t *testing.T) {
+	t.Parallel()
+
+	attrSec := "synth-attr-token-77412"
+	dsnSec := "synth-attr-dsn-88523"
+	repo := writeTempModule(t, map[string]string{
+		"claim_ctxattr_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "ctxattr", Title: "CtxAttr"}
+
+func TestContextIdentityAndAttrMasking(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:    "CA-1",
+		Title: "Context identity holds and Attr masks sensitive keys and harvests DSNs",
+	}, func(c *claims.C) {
+		if c.Context() != c.Context() {
+			c.Fatal("c.Context() returned distinct context instances")
+		}
+		c.Attr("api_token", "` + attrSec + `")
+		c.Attr("endpoint", "postgres://"+"svc:"+"` + dsnSec + `"+"@db.example.invalid/app")
+		c.Note("echo ` + attrSec + ` ` + dsnSec + `")
+	})
+}
+
+func TestSequenceRedactBoundsFailClosed(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:    "CA-2",
+		Title: "Sequence.Redact fails closed on oversized value",
+	}, func(c *claims.C) {
+		seq := c.Sequence(claims.SequenceSpec{Group: "s", Title: "Seq"})
+		seq.Redact(make([]byte, 70000))
+	})
+}
+`,
+	})
+
+	out, code := runGoTestCmd(t, repo, "-json", "-run", "^TestContextIdentityAndAttrMasking$", "./...")
+	if code != 0 {
+		t.Fatalf("TestContextIdentityAndAttrMasking failed (code %d):\n%s", code, out)
+	}
+	for _, secret := range []string{attrSec, dsnSec} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("c.Attr leaked secret %q:\n%s", secret, out)
+		}
+	}
+	if !strings.Contains(out, `"Key":"api_token","Value":"***"`) {
+		t.Fatalf("c.Attr did not mask api_token value:\n%s", out)
+	}
+
+	seqOut, seqCode := runGoTestCmd(t, repo, "-json", "-run", "^TestSequenceRedactBoundsFailClosed$", "./...")
+	if seqCode == 0 || !strings.Contains(seqOut, "claims.Sequence.Redact: value exceeded") {
+		t.Fatalf("expected Sequence.Redact bounds failure (code=%d):\n%s", seqCode, seqOut)
 	}
 }

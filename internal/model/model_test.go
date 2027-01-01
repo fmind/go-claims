@@ -173,7 +173,7 @@ func TestBuildReportsCapsCasesPrioritizingSeverity(t *testing.T) {
 			BaseDeclaredStatus: model.DeclaredImplemented,
 			ClaimID:            "CAP-1",
 			DeclaredStatus:     model.DeclaredImplemented,
-			IsParametrized:     true,
+			IsParameterized:    true,
 			ModuleSlug:         "cap",
 			ModuleTitle:        "Cap",
 			Params:             map[string]any{"i": fmt.Sprintf("%03d", i)},
@@ -738,7 +738,7 @@ func TestCaseRecordCaseIDRoundTripSanitizeAndSort(t *testing.T) {
 			ClaimID:            "NAME-1",
 			DeclaredStatus:     model.DeclaredImplemented,
 			IDExplicit:         true,
-			IsParametrized:     true,
+			IsParameterized:    true,
 			ModuleSlug:         "names",
 			ModuleTitle:        "Names",
 			Params:             map[string]any{"x": 1},
@@ -753,7 +753,7 @@ func TestCaseRecordCaseIDRoundTripSanitizeAndSort(t *testing.T) {
 			ClaimID:            "NAME-1",
 			DeclaredStatus:     model.DeclaredImplemented,
 			IDExplicit:         true,
-			IsParametrized:     true,
+			IsParameterized:    true,
 			ModuleSlug:         "names",
 			ModuleTitle:        "Names",
 			Params:             map[string]any{"x": 2},
@@ -767,7 +767,7 @@ func TestCaseRecordCaseIDRoundTripSanitizeAndSort(t *testing.T) {
 			ClaimID:            "NAME-1",
 			DeclaredStatus:     model.DeclaredImplemented,
 			IDExplicit:         true,
-			IsParametrized:     true,
+			IsParameterized:    true,
 			ModuleSlug:         "names",
 			ModuleTitle:        "Names",
 			Params:             map[string]any{"x": 3},
@@ -849,4 +849,871 @@ func TestBuildReportsRejectsConflictingSectionDescription(t *testing.T) {
 	if _, _, err := model.BuildReports(events, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting section description") {
 		t.Fatalf("BuildReports(conflicting section desc) err = %v, want conflicting section description", err)
 	}
+}
+
+func TestBuildDiagramsExcludesUnprovenAndMergesAcrossClaims(t *testing.T) {
+	t.Parallel()
+
+	makeEv := func(id, qual string, status model.ClaimStatus, sem *model.EventSemantics) model.WireEvent {
+		return model.WireEvent{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            id,
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			ModuleSlug:         "orders",
+			ModuleTitle:        "Orders",
+			Qualname:           qual,
+			Semantics:          sem,
+			Source:             &model.SourceLocation{Path: "claim_orders_test.go"},
+			Status:             status,
+			Title:              "Claim " + id,
+		}
+	}
+
+	evA := makeEv("ORD-1", "TestOne", model.StatusImplemented, &model.EventSemantics{
+		Boundaries: []model.WireBoundary{
+			{
+				Group:  "orders",
+				System: "Shop",
+				Boundary: model.BoundaryFact{
+					Kind:         model.BoundaryKindInbound,
+					Name:         "Orders API",
+					Peer:         "Client",
+					Transport:    "HTTP",
+					Capabilities: []string{"POST /orders"},
+					Rules:        []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "accepts valid order"}},
+				},
+			},
+		},
+		Entities: []model.WireEntity{
+			{
+				Group: "orders",
+				Entity: model.EntityFact{
+					Namespace: "domain",
+					Name:      "Order",
+					Attributes: []model.EntityAttribute{
+						{Name: "id", Type: "string", Keys: []string{model.KeyPK}},
+						{Name: "total", Type: "int"},
+					},
+					Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindReject, Label: "non-positive total", Fields: []string{"total"}}},
+				},
+			},
+		},
+		States: []model.WireState{
+			{
+				Group:          "orders",
+				DeclaredStates: []string{"draft", "paid", "archived"},
+				State: model.StateFact{
+					Namespace: "domain",
+					Name:      "OrderStatus",
+					Transitions: []model.StateTransition{
+						{From: "[*]", Trigger: "create", To: "draft"},
+						{From: "draft", Trigger: "pay", To: "paid"},
+					},
+				},
+			},
+		},
+		Sequences: []model.WireSequence{
+			{
+				Group: "orders",
+				Sequence: model.SequenceFact{
+					Title: "Place order",
+					Messages: []model.SequenceMessage{
+						{From: "A", Kind: model.MessageKindCall, Label: "save", To: "B"},
+						{From: "B", Kind: model.MessageKindReturn, Label: "ok", To: "A"},
+					},
+				},
+			},
+		},
+	})
+	evB := makeEv("ORD-2", "TestTwo", model.StatusImplemented, &model.EventSemantics{
+		Boundaries: []model.WireBoundary{
+			{
+				Group: "orders",
+				Boundary: model.BoundaryFact{
+					Kind:         model.BoundaryKindInbound,
+					Name:         "Orders API",
+					Peer:         "Client",
+					Transport:    "HTTP",
+					Capabilities: []string{"GET /orders"},
+					Rules:        []model.VerifiedRule{{Kind: model.RuleKindReject, Label: "rejects missing auth"}},
+				},
+			},
+		},
+		Entities: []model.WireEntity{
+			{
+				Group: "orders",
+				Entity: model.EntityFact{
+					Namespace:   "domain",
+					Description: "Customer purchase",
+					Name:        "Order",
+					Attributes: []model.EntityAttribute{
+						{Name: "id", Type: "string"},
+						{Name: "note", Type: "string", Nullable: true},
+					},
+					Relationships: []model.EntityRelationship{
+						{From: "Order", To: "User", ToNamespace: "domain", Label: "owner", TargetField: "id"},
+					},
+					Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindReject, Label: "blank id", Fields: []string{"id"}, Key: model.KeyPK}},
+				},
+			},
+		},
+	})
+	evTodo := makeEv("ORD-TODO", "TestTodo", model.StatusTodo, &model.EventSemantics{
+		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "UnbuiltRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+	})
+	evSkipped := makeEv("ORD-SKIP", "TestSkipped", model.StatusSkipped, &model.EventSemantics{
+		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "SkippedRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+	})
+	evBroken := makeEv("ORD-BRK", "TestBroken", model.StatusBroken, &model.EventSemantics{
+		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "BrokenRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+	})
+	evPartialPass := makeEv("ORD-PART", "TestPartial", model.StatusImplemented, &model.EventSemantics{
+		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "PartialEntity", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+	})
+	evPartialPass.IsParameterized = true
+	evPartialPass.CaseID = "pass-case"
+	evPartialTodo := makeEv("ORD-PART", "TestPartial", model.StatusTodo, nil)
+	evPartialTodo.IsParameterized = true
+	evPartialTodo.CaseID = "todo-case"
+
+	_, idx1, diag1, err := model.BuildReportsWithDiagrams([]model.WireEvent{evA, evB, evTodo, evSkipped, evBroken, evPartialPass, evPartialTodo}, model.BuildOptions{Markdown: true})
+	if err != nil {
+		t.Fatalf("BuildReportsWithDiagrams(forward) error: %v", err)
+	}
+	_, idx2, diag2, err := model.BuildReportsWithDiagrams([]model.WireEvent{evPartialTodo, evBroken, evSkipped, evB, evTodo, evPartialPass, evA}, model.BuildOptions{Markdown: true})
+	if err != nil {
+		t.Fatalf("BuildReportsWithDiagrams(reversed) error: %v", err)
+	}
+	if diag1 == nil || len(diag1.Groups) != 1 {
+		t.Fatalf("expected 1 diagram group, got %+v", diag1)
+	}
+	if diag1.Groups[0].System != "Shop" {
+		t.Fatalf("unexpected DiagramGroup.System: %q", diag1.Groups[0].System)
+	}
+	if idx1.DiagramsJSON != "json/diagrams.json" {
+		t.Fatalf("unexpected index diagrams_json: %q", idx1.DiagramsJSON)
+	}
+	if idx1.Diagrams[0].Markdown != "diagrams/orders.md" {
+		t.Fatalf("unexpected group markdown path: %q", idx1.Diagrams[0].Markdown)
+	}
+	g := diag1.Groups[0]
+	if len(g.Boundaries) != 1 || len(g.Boundaries[0].Rules) != 2 || len(g.Boundaries[0].Capabilities) != 2 {
+		t.Fatalf("unexpected merged boundary: %+v", g.Boundaries)
+	}
+	if len(g.Entities) != 1 || g.Entities[0].Name != "Order" || len(g.Entities[0].Attributes) != 3 || len(g.Entities[0].Constraints) != 2 || len(g.Entities[0].Provenance) != 2 {
+		t.Fatalf("unexpected merged Order entity: %+v", g.Entities)
+	}
+	if len(g.States) != 1 || !slices.Equal(g.States[0].UnreachedStates, []string{"archived"}) {
+		t.Fatalf("expected unreached declared state [archived], got %+v", g.States)
+	}
+	if !reflect.DeepEqual(idx1.Diagrams, idx2.Diagrams) || !reflect.DeepEqual(diag1, diag2) {
+		t.Fatalf("diagram aggregation not order-independent:\n1=%+v\n2=%+v", diag1, diag2)
+	}
+
+	// Duplicate same-title sequences within one group fail closed.
+	dupSeq := makeEv("ORD-DUPSEQ", "TestDupSeq", model.StatusImplemented, &model.EventSemantics{
+		Sequences: []model.WireSequence{
+			{Group: "orders", Sequence: model.SequenceFact{Title: "Same", Messages: []model.SequenceMessage{{From: "A", Kind: model.MessageKindCall, Label: "1", To: "B"}}}},
+			{Group: "orders", Sequence: model.SequenceFact{Title: "Same", Messages: []model.SequenceMessage{{From: "A", Kind: model.MessageKindCall, Label: "2", To: "B"}}}},
+		},
+	})
+	if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{dupSeq}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting sequence") {
+		t.Fatalf("expected conflicting sequence error, got %v", err)
+	}
+
+	// Merged packages graph recomputes transitive reduction over combined DirectEdges (removing a -> c).
+	pkgMergeA := makeEv("PKG-M1", "TestPkgM1", model.StatusImplemented, &model.EventSemantics{
+		Packages: []model.WirePackages{
+			{
+				Group: "packages",
+				Packages: model.PackagesFact{
+					Title: "Layers",
+					Packages: []model.PackageInfo{
+						{Path: "pkg/a", Layer: 2, LayerName: "Top"},
+						{Path: "pkg/c", Layer: 0, LayerName: "Base"},
+					},
+					DirectEdges: []model.PackageEdge{{From: "pkg/a", To: "pkg/c"}},
+				},
+			},
+		},
+	})
+	pkgMergeB := makeEv("PKG-M2", "TestPkgM2", model.StatusImplemented, &model.EventSemantics{
+		Packages: []model.WirePackages{
+			{
+				Group: "packages",
+				Packages: model.PackagesFact{
+					Title: "Layers",
+					Packages: []model.PackageInfo{
+						{Path: "pkg/a", Layer: 2, LayerName: "Top"},
+						{Path: "pkg/b", Layer: 1, LayerName: "Mid"},
+						{Path: "pkg/c", Layer: 0, LayerName: "Base"},
+					},
+					DirectEdges: []model.PackageEdge{{From: "pkg/a", To: "pkg/b"}, {From: "pkg/b", To: "pkg/c"}},
+				},
+			},
+		},
+	})
+	_, _, mergedDiag1, err := model.BuildReportsWithDiagrams([]model.WireEvent{pkgMergeA, pkgMergeB}, model.BuildOptions{Markdown: true})
+	if err != nil {
+		t.Fatalf("BuildReportsWithDiagrams(packages merge forward) error: %v", err)
+	}
+	_, _, mergedDiag2, err := model.BuildReportsWithDiagrams([]model.WireEvent{pkgMergeB, pkgMergeA}, model.BuildOptions{Markdown: true})
+	if err != nil {
+		t.Fatalf("BuildReportsWithDiagrams(packages merge reverse) error: %v", err)
+	}
+	if !reflect.DeepEqual(mergedDiag1, mergedDiag2) {
+		t.Fatalf("packages merge not order-independent:\n1=%+v\n2=%+v", mergedDiag1, mergedDiag2)
+	}
+	gotReduced := mergedDiag1.Groups[0].Packages[0].ReducedEdges
+	wantReduced := []model.PackageEdge{{From: "pkg/a", To: "pkg/b"}, {From: "pkg/b", To: "pkg/c"}}
+	if !slices.Equal(gotReduced, wantReduced) {
+		t.Fatalf("merged ReducedEdges = %+v, want %+v", gotReduced, wantReduced)
+	}
+
+	// Conflicting package layers, entity attribute types, terminal transitions, and global boundaries fail closed.
+	pkgA := makeEv("PKG-1", "TestPkg1", model.StatusImplemented, &model.EventSemantics{
+		Packages: []model.WirePackages{{Group: "packages", Packages: model.PackagesFact{Title: "Layers", Packages: []model.PackageInfo{{Path: "pkg/a", Layer: 1}}}}},
+	})
+	pkgB := makeEv("PKG-2", "TestPkg2", model.StatusImplemented, &model.EventSemantics{
+		Packages: []model.WirePackages{{Group: "packages", Packages: model.PackagesFact{Title: "Layers", Packages: []model.PackageInfo{{Path: "pkg/a", Layer: 2}}}}},
+	})
+	if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{pkgA, pkgB}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting layer") {
+		t.Fatalf("expected conflicting layer error, got %v", err)
+	}
+
+	entConflictA := makeEv("EC-1", "TestEC1", model.StatusImplemented, &model.EventSemantics{
+		Entities: []model.WireEntity{{Group: "e", Entity: model.EntityFact{Name: "Rec", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+	})
+	entConflictB := makeEv("EC-2", "TestEC2", model.StatusImplemented, &model.EventSemantics{
+		Entities: []model.WireEntity{{Group: "e", Entity: model.EntityFact{Name: "Rec", Attributes: []model.EntityAttribute{{Name: "id", Type: "int"}}}}},
+	})
+	if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{entConflictA, entConflictB}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting type") {
+		t.Fatalf("expected conflicting entity attribute type error, got %v", err)
+	}
+
+	termBad := makeEv("SM-TERM", "TestTermBad", model.StatusImplemented, &model.EventSemantics{
+		States: []model.WireState{
+			{
+				Group: "sm",
+				State: model.StateFact{
+					Name: "Job",
+					Transitions: []model.StateTransition{
+						{From: "done", Trigger: "finish", To: "[*]", Terminal: true},
+						{From: "done", Trigger: "reopen", To: "open"},
+					},
+				},
+			},
+		},
+	})
+	if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{termBad}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "terminal state") {
+		t.Fatalf("expected terminal state outgoing transition error, got %v", err)
+	}
+
+	// Separate diagram groups may define boundaries with the same (kind, name) independently,
+	// while conflicting peers inside the same group still fail closed.
+	bA := makeEv("BND-1", "TestBoundaryA", model.StatusImplemented, &model.EventSemantics{
+		Boundaries: []model.WireBoundary{{Group: "g1", Boundary: model.BoundaryFact{Kind: model.BoundaryKindInbound, Name: "API", Peer: "Web", Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
+	})
+	bB := makeEv("BND-2", "TestBoundaryB", model.StatusImplemented, &model.EventSemantics{
+		Boundaries: []model.WireBoundary{{Group: "g2", Boundary: model.BoundaryFact{Kind: model.BoundaryKindInbound, Name: "API", Peer: "Mobile", Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
+	})
+	if _, _, diag, err := model.BuildReportsWithDiagrams([]model.WireEvent{bA, bB}, model.BuildOptions{Markdown: true}); err != nil || diag == nil || len(diag.Groups) != 2 {
+		t.Fatalf("expected distinct groups to keep independent boundaries, got diag=%+v err=%v", diag, err)
+	}
+	bSameGroupConflict := makeEv("BND-3", "TestBoundaryC", model.StatusImplemented, &model.EventSemantics{
+		Boundaries: []model.WireBoundary{{Group: "g1", Boundary: model.BoundaryFact{Kind: model.BoundaryKindInbound, Name: "API", Peer: "Mobile", Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
+	})
+	if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{bA, bSameGroupConflict}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting peer") {
+		t.Fatalf("expected same-group conflicting boundary error, got %v", err)
+	}
+}
+
+func TestDiffSequenceMultisetAndStrictSnapshotValidation(t *testing.T) {
+	t.Parallel()
+
+	// Duplicate message added (2 -> 4 messages) must report messages (+2/-0), not "message order".
+	baseSeq := model.SequenceFact{
+		Title: "Poll",
+		Messages: []model.SequenceMessage{
+			{From: "A", Kind: model.MessageKindCall, Label: "GET /health", To: "B"},
+			{From: "B", Kind: model.MessageKindReturn, Label: "200", To: "A"},
+		},
+	}
+	headSeq := model.SequenceFact{
+		Title: "Poll",
+		Messages: []model.SequenceMessage{
+			{From: "A", Kind: model.MessageKindCall, Label: "GET /health", To: "B"},
+			{From: "B", Kind: model.MessageKindReturn, Label: "200", To: "A"},
+			{From: "A", Kind: model.MessageKindCall, Label: "GET /health", To: "B"},
+			{From: "B", Kind: model.MessageKindReturn, Label: "200", To: "A"},
+		},
+	}
+	diff := model.ComputeSemanticDiff(
+		model.ReportSnapshot{Diagrams: &model.DiagramsReport{SchemaVersion: model.SchemaVersion, Groups: []model.DiagramGroup{{Slug: "api", Title: "API", Kinds: []string{model.KindSequences}, Sequences: []model.SequenceFact{baseSeq}}}}},
+		model.ReportSnapshot{Diagrams: &model.DiagramsReport{SchemaVersion: model.SchemaVersion, Groups: []model.DiagramGroup{{Slug: "api", Title: "API", Kinds: []string{model.KindSequences}, Sequences: []model.SequenceFact{headSeq}}}}},
+	)
+	if len(diff.DiagramChanges) != 1 || diff.DiagramChanges[0].Detail != "messages (+2/-0)" {
+		t.Fatalf("expected multiset sequence delta messages (+2/-0), got %+v", diff.DiagramChanges)
+	}
+
+	// RecordEntry.UnmarshalJSONFrom rejects {"text":"x","value":1} and {"key":"k"} without value.
+	var rec model.RecordEntry
+	if err := json.Unmarshal([]byte(`{"text":"hello","value":1}`), &rec); err == nil {
+		t.Fatal("expected text record entry with extra value field to fail")
+	}
+	if err := json.Unmarshal([]byte(`{"key":"k"}`), &rec); err == nil {
+		t.Fatal("expected keyed record entry missing value field to fail")
+	}
+	if err := json.Unmarshal([]byte(`{"key":"k","value":null}`), &rec); err != nil || rec.Key != "k" || rec.Value != nil {
+		t.Fatalf("expected keyed record entry with explicit null value to pass, got rec=%+v err=%v", rec, err)
+	}
+
+	// Strict snapshot validators fail closed on negative counts, empty fields, and cyclic/dangling packages.
+	if _, err := model.ValidateAndSanitizeIndexReport(model.IndexReport{
+		SchemaVersion: model.SchemaVersion,
+		Counts:        model.StatusCounts{Total: -1},
+		Modules:       []model.ModuleSummary{},
+		OpenItems:     []model.OpenItem{},
+		Tags:          []model.TagSummary{},
+	}); err == nil {
+		t.Fatal("expected negative counts in IndexReport to fail")
+	}
+	if _, err := model.ValidateAndSanitizeModuleReport(model.ModuleReport{
+		SchemaVersion: model.SchemaVersion,
+		Slug:          "mod",
+		Title:         "Mod",
+		Claims: []model.ClaimRecord{{
+			ID:             "C-1",
+			Title:          "Title",
+			Status:         model.StatusImplemented,
+			DeclaredStatus: model.DeclaredImplemented,
+			Cases:          []model.CaseRecord{{Status: model.StatusImplemented}},
+		}},
+	}, "mod"); err == nil {
+		t.Fatal("expected missing qualname in ModuleReport to fail")
+	}
+	if _, err := model.ValidateAndSanitizeDiagramsReport(model.DiagramsReport{
+		SchemaVersion: model.SchemaVersion,
+		Groups: []model.DiagramGroup{{
+			Slug:  "pkg",
+			Title: "Pkg",
+			Kinds: []string{model.KindPackages},
+			Packages: []model.PackagesFact{{
+				Title:       "Cyclic",
+				Packages:    []model.PackageInfo{{Path: "a", Layer: 1}, {Path: "b", Layer: 0}},
+				DirectEdges: []model.PackageEdge{{From: "a", To: "b"}, {From: "b", To: "a"}},
+			}},
+		}},
+	}); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("expected cyclic package graph in strict DiagramsReport to fail, got %v", err)
+	}
+}
+
+func TestSanitizeEventSemanticsScrubsEdgesAndHTMLCommentOrdering(t *testing.T) {
+	t.Parallel()
+
+	secret := "synth-secret-tenant-991"
+	sem, err := model.SanitizeEventSemantics(&model.EventSemantics{
+		Packages: []model.WirePackages{
+			{
+				Group: "packages",
+				Packages: model.PackagesFact{
+					Title: "Arch <\u200b!-- hidden --> " + secret,
+					Packages: []model.PackageInfo{
+						{Path: "internal/" + secret, Layer: 1, Description: "Desc <\u200c!-- secret -->"},
+						{Path: "internal/core", Layer: 0},
+					},
+					DirectEdges: []model.PackageEdge{
+						{From: "internal/" + secret, To: "internal/core"},
+						{From: "internal/orphan", To: "internal/core"},
+					},
+				},
+			},
+		},
+	}, "packages", nil, map[string]struct{}{secret: {}})
+	if err != nil {
+		t.Fatalf("SanitizeEventSemantics() error: %v", err)
+	}
+	pf := sem.Packages[0].Packages
+	if strings.Contains(pf.Title, secret) || strings.Contains(pf.Title, "hidden") || strings.Contains(pf.Title, "<!--") {
+		t.Fatalf("Packages title leaked secret or obfuscated HTML comment: %q", pf.Title)
+	}
+	if strings.Contains(pf.Packages[0].Description, "secret") || strings.Contains(pf.Packages[0].Description, "<!--") {
+		t.Fatalf("Package description leaked obfuscated HTML comment: %q", pf.Packages[0].Description)
+	}
+	if len(pf.DirectEdges) != 1 || pf.DirectEdges[0].From != "internal/***" || strings.Contains(pf.DirectEdges[0].From, secret) {
+		t.Fatalf("DirectEdges not scrubbed or orphan edge not dropped: %+v", pf.DirectEdges)
+	}
+
+	longGroup := strings.Repeat("group-segment-", 10)
+	if _, err := model.SanitizeEventSemantics(&model.EventSemantics{
+		Packages: []model.WirePackages{{Group: longGroup, Packages: model.PackagesFact{Title: "Too long"}}},
+	}, "packages", nil, nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("SanitizeEventSemantics(overlong group) err = %v, want exceeds error", err)
+	}
+}
+
+func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cyclic packages graph fails closed", func(t *testing.T) {
+		t.Parallel()
+		ev := model.WireEvent{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            "CYC-1",
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			ModuleSlug:         "cyc",
+			ModuleTitle:        "Cyc",
+			Qualname:           "TestCyc",
+			Source:             &model.SourceLocation{Path: "claim_cyc_test.go"},
+			Status:             model.StatusImplemented,
+			Title:              "Cyclic packages",
+			Semantics: &model.EventSemantics{
+				Packages: []model.WirePackages{
+					{
+						Group: "cyc",
+						Packages: model.PackagesFact{
+							Title: "Cycle",
+							Packages: []model.PackageInfo{
+								{Path: "pkg/a", Layer: 0},
+								{Path: "pkg/b", Layer: 0},
+							},
+							DirectEdges: []model.PackageEdge{
+								{From: "pkg/a", To: "pkg/b"},
+								{From: "pkg/b", To: "pkg/a"},
+							},
+						},
+					},
+				},
+			},
+		}
+		if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "cycle") {
+			t.Fatalf("expected cycle error, got %v", err)
+		}
+	})
+
+	t.Run("merged packages cap overflow fails closed", func(t *testing.T) {
+		t.Parallel()
+		makePkgEv := func(id, qual string, offset int) model.WireEvent {
+			pkgs := make([]model.PackageInfo, 80)
+			for i := range 80 {
+				pkgs[i] = model.PackageInfo{Path: fmt.Sprintf("pkg/p%03d", offset+i), Layer: 0}
+			}
+			return model.WireEvent{
+				BaseDeclaredStatus: model.DeclaredImplemented,
+				ClaimID:            id,
+				DeclaredStatus:     model.DeclaredImplemented,
+				IDExplicit:         true,
+				ModuleSlug:         "cap",
+				ModuleTitle:        "Cap",
+				Qualname:           qual,
+				Source:             &model.SourceLocation{Path: "claim_cap_test.go"},
+				Status:             model.StatusImplemented,
+				Title:              "Cap " + id,
+				Semantics: &model.EventSemantics{
+					Packages: []model.WirePackages{
+						{Group: "cap", Packages: model.PackagesFact{Title: "Merged", Packages: pkgs}},
+					},
+				},
+			}
+		}
+		ev1 := makePkgEv("CAP-A", "TestCapA", 0)
+		ev2 := makePkgEv("CAP-B", "TestCapB", 80)
+		if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev1, ev2}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "exceed limit") {
+			t.Fatalf("expected fail-closed package cap overflow error, got %v", err)
+		}
+	})
+
+	t.Run("entity relationships sort deterministically and ComputeSemanticDiff tracks content and diagram details", func(t *testing.T) {
+		t.Parallel()
+		makeRelEv := func(id, qual, title string, rel model.EntityRelationship) model.WireEvent {
+			return model.WireEvent{
+				BaseDeclaredStatus: model.DeclaredImplemented,
+				ClaimID:            id,
+				DeclaredStatus:     model.DeclaredImplemented,
+				IDExplicit:         true,
+				ModuleSlug:         "rel",
+				ModuleTitle:        "Rel",
+				Qualname:           qual,
+				Source:             &model.SourceLocation{Path: "claim_rel_test.go"},
+				Status:             model.StatusImplemented,
+				Title:              title,
+				Semantics: &model.EventSemantics{
+					Entities: []model.WireEntity{
+						{Group: "orders", Entity: model.EntityFact{Name: "Order", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}, Relationships: []model.EntityRelationship{rel}}},
+					},
+				},
+			}
+		}
+		r1 := model.EntityRelationship{From: "Order", To: "User", Label: "ref", Many: true, Optional: true, ForeignKey: true}
+		r2 := model.EntityRelationship{From: "Order", To: "User", Label: "ref", Many: false, Optional: true, ForeignKey: false}
+		r3 := model.EntityRelationship{From: "Order", To: "User", Label: "ref", Many: false, Optional: false, ForeignKey: true}
+		e1 := makeRelEv("REL-1", "TestR1", "Rel 1", r1)
+		e2 := makeRelEv("REL-2", "TestR2", "Rel 2", r2)
+		e3 := makeRelEv("REL-3", "TestR3", "Rel 3", r3)
+		mods1, idxNoMD, d1, err := model.BuildReportsWithDiagrams([]model.WireEvent{e1, e2, e3}, model.BuildOptions{Markdown: false})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(forward) error: %v", err)
+		}
+		_, _, d2, err := model.BuildReportsWithDiagrams([]model.WireEvent{e3, e1, e2}, model.BuildOptions{Markdown: false})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(reverse) error: %v", err)
+		}
+		if !reflect.DeepEqual(d1, d2) {
+			t.Fatalf("merged relationships not order-independent:\n1=%+v\n2=%+v", d1.Groups[0].Entities[0].Relationships, d2.Groups[0].Entities[0].Relationships)
+		}
+		if len(idxNoMD.Diagrams) != 1 || idxNoMD.Diagrams[0].Slug != "orders" || idxNoMD.Diagrams[0].Markdown != "" || !slices.Equal(idxNoMD.Diagrams[0].Kinds, []string{model.KindEntities}) {
+			t.Fatalf("unexpected -no-markdown diagram summary: %+v", idxNoMD.Diagrams)
+		}
+
+		baseSnap := model.ReportSnapshot{
+			Index:    idxNoMD,
+			Modules:  map[string]model.ModuleReport{"rel": mods1[0]},
+			Diagrams: d1,
+		}
+		e1Edited := e1
+		e1Edited.Title = "Rel 1 updated title"
+		e2Todo := e2
+		e2Todo.Status = model.StatusTodo
+		e4 := makeRelEv("REL-4", "TestR4", "Rel 4", model.EntityRelationship{From: "Order", To: "Account", Label: "acct", ForeignKey: true})
+		modsHead, idxHead, dHead, err := model.BuildReportsWithDiagrams([]model.WireEvent{e1Edited, e2Todo, e4}, model.BuildOptions{Markdown: false})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(head) error: %v", err)
+		}
+		headSnap := model.ReportSnapshot{
+			Index:    idxHead,
+			Modules:  map[string]model.ModuleReport{"rel": modsHead[0]},
+			Diagrams: dHead,
+		}
+		diff := model.ComputeSemanticDiff(baseSnap, headSnap)
+		if !diff.HasChanges || len(diff.ClaimsAdded) != 1 || len(diff.ClaimsChanged) != 1 || len(diff.ClaimsRemoved) != 1 || len(diff.ClaimsStatusChanged) != 1 || len(diff.DiagramChanges) != 1 {
+			t.Fatalf("unexpected SemanticDiff: %+v", diff)
+		}
+		if diff.ClaimsChanged[0].Detail != "title" {
+			t.Fatalf("expected ClaimsChanged detail=title, got %+v", diff.ClaimsChanged[0])
+		}
+		if !strings.Contains(diff.DiagramChanges[0].Detail, "relationships") {
+			t.Fatalf("expected DiagramChanges detail mentioning relationships, got %+v", diff.DiagramChanges[0])
+		}
+		if noDiff := model.ComputeSemanticDiff(baseSnap, baseSnap); noDiff.HasChanges {
+			t.Fatalf("identical snapshots reported changes: %+v", noDiff)
+		}
+
+		// Changing DiagramGroup.System, AllowedEdges, or Entity attribute order must produce concrete Diff details.
+		sysBase := model.ReportSnapshot{
+			Diagrams: &model.DiagramsReport{
+				SchemaVersion: model.SchemaVersion,
+				Groups: []model.DiagramGroup{{
+					Slug:   "core",
+					Title:  "Core",
+					System: "OldApp",
+					Kinds:  []string{model.KindEntities, model.KindPackages},
+					Packages: []model.PackagesFact{{
+						Title:        "Arch",
+						Packages:     []model.PackageInfo{{Path: "a"}, {Path: "b"}},
+						AllowedEdges: []model.PackageEdge{{From: "a", To: "b"}},
+					}},
+					Entities: []model.EntityFact{{
+						Name: "Order",
+						Attributes: []model.EntityAttribute{
+							{Name: "id", Type: "string"},
+							{Name: "total", Type: "int"},
+						},
+					}},
+				}},
+			},
+		}
+		sysHead := model.ReportSnapshot{
+			Diagrams: &model.DiagramsReport{
+				SchemaVersion: model.SchemaVersion,
+				Groups: []model.DiagramGroup{{
+					Slug:   "core",
+					Title:  "Core",
+					System: "NewApp",
+					Kinds:  []string{model.KindEntities, model.KindPackages},
+					Packages: []model.PackagesFact{{
+						Title:        "Arch",
+						Packages:     []model.PackageInfo{{Path: "a"}, {Path: "b"}},
+						AllowedEdges: []model.PackageEdge{{From: "b", To: "a"}},
+					}},
+					Entities: []model.EntityFact{{
+						Name: "Order",
+						Attributes: []model.EntityAttribute{
+							{Name: "total", Type: "int"},
+							{Name: "id", Type: "string"},
+						},
+					}},
+				}},
+			},
+		}
+		sysDiff := model.ComputeSemanticDiff(sysBase, sysHead)
+		if !sysDiff.HasChanges || len(sysDiff.DiagramChanges) != 3 {
+			t.Fatalf("expected 3 diagram changes (boundaries system, allowed_edges, attribute order), got %+v", sysDiff.DiagramChanges)
+		}
+		details := make(map[string]string, len(sysDiff.DiagramChanges))
+		for _, dc := range sysDiff.DiagramChanges {
+			details[dc.Kind] = dc.Detail
+		}
+		if details[model.KindBoundaries] != "OldApp -> NewApp" {
+			t.Fatalf("boundaries system detail = %q, want %q", details[model.KindBoundaries], "OldApp -> NewApp")
+		}
+		if !strings.Contains(details[model.KindPackages], "allowed_edges") {
+			t.Fatalf("packages detail missing allowed_edges: %q", details[model.KindPackages])
+		}
+		if details[model.KindEntities] != "attribute order" {
+			t.Fatalf("entities detail = %q, want %q", details[model.KindEntities], "attribute order")
+		}
+	})
+
+	t.Run("wire event remasks sensitive records and params and module report rejects duplicate claim IDs", func(t *testing.T) {
+		t.Parallel()
+		longKey := strings.Repeat("a", 130) + "_password"
+		paramVal1 := "synth-param-val-1"
+		paramVal2 := "synth-param-val-2"
+		recVal1 := "synth-record-val-1"
+		recVal2 := "synth-record-val-2"
+		ev := model.WireEvent{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            "SEC-WIRE",
+			DeclaredStatus:     model.DeclaredImplemented,
+			ModuleSlug:         "sec",
+			ModuleTitle:        "Sec",
+			Params: map[string]any{
+				"api<!--x-->_key": paramVal1,
+				longKey:           paramVal2,
+				"safe":            "ok",
+			},
+			Qualname: "TestSecWire",
+			Records: []model.RecordEntry{
+				{Key: "api_key", Value: recVal1},
+				{Key: "auth<!--x-->_token", Value: recVal2},
+				{Key: "count", Value: 3},
+			},
+			Status: model.StatusImplemented,
+			Title:  "Wire remasking",
+		}
+		clean, err := model.ValidateAndSanitizeWireEvent(ev, nil)
+		if err != nil {
+			t.Fatalf("ValidateAndSanitizeWireEvent error: %v", err)
+		}
+		for _, r := range clean.Records {
+			if r.Key == "api_key" || r.Key == "auth_token" {
+				if r.Value != "***" {
+					t.Fatalf("wire record %q not remasked: %#v", r.Key, r.Value)
+				}
+			}
+		}
+		if clean.Params["api_key"] != "***" {
+			t.Fatalf("wire param api_key not remasked: %#v", clean.Params)
+		}
+		for k, v := range clean.Params {
+			if strings.HasPrefix(k, "aaa") && v != "***" {
+				t.Fatalf("long sensitive wire param %q not remasked: %#v", k, v)
+			}
+		}
+
+		dupMod := model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "dup",
+			Title:         "Dup",
+			Claims: []model.ClaimRecord{
+				{ID: "DUP-1", Title: "One", Status: model.StatusImplemented, DeclaredStatus: model.DeclaredImplemented, Qualname: "TestOne", Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+				{ID: "DUP-1", Title: "Two", Status: model.StatusImplemented, DeclaredStatus: model.DeclaredImplemented, Qualname: "TestTwo", Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+			},
+		}
+		if _, err := model.ValidateAndSanitizeModuleReport(dupMod, "dup"); err == nil || !strings.Contains(err.Error(), "duplicate claim id") {
+			t.Fatalf("expected duplicate claim id error, got %v", err)
+		}
+	})
+
+	t.Run("merged declared states overflow fails closed", func(t *testing.T) {
+		t.Parallel()
+		makeStateEv := func(id, qual string, offset int) model.WireEvent {
+			states := make([]string, 40)
+			for i := range 40 {
+				states[i] = fmt.Sprintf("s%03d", offset+i)
+			}
+			return model.WireEvent{
+				BaseDeclaredStatus: model.DeclaredImplemented,
+				ClaimID:            id,
+				DeclaredStatus:     model.DeclaredImplemented,
+				IDExplicit:         true,
+				ModuleSlug:         "stcap",
+				ModuleTitle:        "StCap",
+				Qualname:           qual,
+				Source:             &model.SourceLocation{Path: "claim_stcap_test.go"},
+				Status:             model.StatusImplemented,
+				Title:              "State cap " + id,
+				Semantics: &model.EventSemantics{
+					States: []model.WireState{
+						{
+							Group:          "stcap",
+							DeclaredStates: states,
+							State: model.StateFact{
+								Name: "Flow",
+								Transitions: []model.StateTransition{
+									{From: "[*]", Trigger: "init", To: states[0]},
+								},
+							},
+						},
+					},
+				},
+			}
+		}
+		if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{
+			makeStateEv("ST-A", "TestStA", 0),
+			makeStateEv("ST-B", "TestStB", 40),
+		}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "declared states") {
+			t.Fatalf("expected fail-closed merged declared states overflow error, got %v", err)
+		}
+	})
+
+	t.Run("subtree self-rules in AllowedEdges survive sanitize, merge, and strict reload", func(t *testing.T) {
+		t.Parallel()
+		selfRule := model.PackageEdge{From: "internal/legacy/...", To: "internal/legacy/..."}
+		ev := model.WireEvent{
+			BaseDeclaredStatus: model.DeclaredImplemented,
+			ClaimID:            "PKG-SELF",
+			DeclaredStatus:     model.DeclaredImplemented,
+			IDExplicit:         true,
+			ModuleSlug:         "arch",
+			ModuleTitle:        "Arch",
+			Qualname:           "TestPkgSelf",
+			Source:             &model.SourceLocation{Path: "claim_arch_test.go"},
+			Status:             model.StatusImplemented,
+			Title:              "Subtree self allowed edge preserved",
+			Semantics: &model.EventSemantics{
+				Packages: []model.WirePackages{{
+					Group: "packages",
+					Packages: model.PackagesFact{
+						Title:        "Arch",
+						Packages:     []model.PackageInfo{{Path: "internal/legacy/a", Layer: 1}, {Path: "internal/legacy/b", Layer: 1}},
+						DirectEdges:  []model.PackageEdge{{From: "internal/legacy/a", To: "internal/legacy/b"}},
+						AllowedEdges: []model.PackageEdge{selfRule},
+						Policies:     []string{"layered tiers with 1 edge exception(s)"},
+					},
+				}},
+			},
+		}
+		_, _, diag, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev}, model.BuildOptions{Markdown: true})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams failed: %v", err)
+		}
+		if diag == nil || len(diag.Groups) != 1 || len(diag.Groups[0].Packages) != 1 || !slices.Equal(diag.Groups[0].Packages[0].AllowedEdges, []model.PackageEdge{selfRule}) {
+			t.Fatalf("subtree AllowedEdges dropped during build: %+v", diag)
+		}
+		reloaded, err := model.ValidateAndSanitizeDiagramsReport(*diag)
+		if err != nil {
+			t.Fatalf("ValidateAndSanitizeDiagramsReport rejected subtree AllowedEdges: %v", err)
+		}
+		if !slices.Equal(reloaded.Groups[0].Packages[0].AllowedEdges, []model.PackageEdge{selfRule}) {
+			t.Fatalf("subtree AllowedEdges dropped on reload: %+v", reloaded.Groups[0].Packages[0].AllowedEdges)
+		}
+	})
+
+	t.Run("distinct boundary groups own independent per-group system names while same-group conflicts fail closed", func(t *testing.T) {
+		t.Parallel()
+		makeBndEv := func(id, qual, group, sys, name string) model.WireEvent {
+			return model.WireEvent{
+				BaseDeclaredStatus: model.DeclaredImplemented,
+				ClaimID:            id,
+				DeclaredStatus:     model.DeclaredImplemented,
+				IDExplicit:         true,
+				ModuleSlug:         "svc",
+				ModuleTitle:        "Services",
+				Qualname:           qual,
+				Source:             &model.SourceLocation{Path: "claim_svc_test.go"},
+				Status:             model.StatusImplemented,
+				Title:              "Boundary " + id,
+				Semantics: &model.EventSemantics{
+					Boundaries: []model.WireBoundary{{
+						Group:  group,
+						System: sys,
+						Boundary: model.BoundaryFact{
+							Kind:  model.BoundaryKindInbound,
+							Name:  name,
+							Peer:  "Client",
+							Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}},
+						},
+					}},
+				},
+			}
+		}
+		_, _, diag, err := model.BuildReportsWithDiagrams([]model.WireEvent{
+			makeBndEv("SVC-1", "TestOrders", "orders", "OrderService", "Orders API"),
+			makeBndEv("SVC-2", "TestBilling", "billing", "BillingService", "Billing API"),
+		}, model.BuildOptions{Markdown: true})
+		if err != nil {
+			t.Fatalf("distinct per-group systems failed: %v", err)
+		}
+		if diag == nil || len(diag.Groups) != 2 || diag.Groups[0].System != "BillingService" || diag.Groups[1].System != "OrderService" {
+			t.Fatalf("unexpected per-group systems: %+v", diag)
+		}
+		if _, err := model.ValidateAndSanitizeDiagramsReport(*diag); err != nil {
+			t.Fatalf("ValidateAndSanitizeDiagramsReport failed on per-group systems: %v", err)
+		}
+		if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{
+			makeBndEv("SVC-1", "TestOrdersA", "orders", "OrderService", "Orders API"),
+			makeBndEv("SVC-2", "TestOrdersB", "orders", "OtherService", "Orders CLI"),
+		}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting system name in group") {
+			t.Fatalf("expected same-group system conflict error, got %v", err)
+		}
+
+		// Comment-only WireBoundary.System fails closed instead of silently falling back to "System".
+		if _, err := model.SanitizeEventSemantics(&model.EventSemantics{
+			Boundaries: []model.WireBoundary{{
+				Group:  "orders",
+				System: "<!--hidden-->",
+				Boundary: model.BoundaryFact{
+					Kind:  model.BoundaryKindInbound,
+					Name:  "Orders API",
+					Peer:  "Client",
+					Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}},
+				},
+			}},
+		}, "svc", nil, nil); err == nil || !strings.Contains(err.Error(), "empty system name after sanitization") {
+			t.Fatalf("expected comment-only WireBoundary.System error, got %v", err)
+		}
+
+		// Diff detects omitted system ("" -> default "System") vs explicit system in sorted (Group, Kind, Item) order.
+		baseSnap := model.ReportSnapshot{
+			Diagrams: &model.DiagramsReport{
+				SchemaVersion: model.SchemaVersion,
+				Groups: []model.DiagramGroup{{
+					Slug:  "orders",
+					Title: "Orders",
+					Kinds: []string{model.KindBoundaries},
+					Boundaries: []model.BoundaryFact{{
+						Kind:  model.BoundaryKindInbound,
+						Name:  "Orders API",
+						Peer:  "Client",
+						Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}},
+					}},
+				}},
+			},
+		}
+		headSnap := model.ReportSnapshot{
+			Diagrams: &model.DiagramsReport{
+				SchemaVersion: model.SchemaVersion,
+				Groups: []model.DiagramGroup{{
+					Slug:   "orders",
+					Title:  "Orders",
+					System: "OrderService",
+					Kinds:  []string{model.KindBoundaries},
+					Boundaries: []model.BoundaryFact{{
+						Kind:  model.BoundaryKindInbound,
+						Name:  "Orders API",
+						Peer:  "Client",
+						Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}},
+					}},
+				}},
+			},
+		}
+		diff := model.ComputeSemanticDiff(baseSnap, headSnap)
+		if !diff.HasChanges || len(diff.DiagramChanges) != 1 || diff.DiagramChanges[0].Item != "system" || diff.DiagramChanges[0].Detail != "System -> OrderService" {
+			t.Fatalf("ComputeSemanticDiff(omitted -> explicit system) = %+v", diff.DiagramChanges)
+		}
+	})
 }

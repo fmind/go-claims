@@ -67,10 +67,17 @@ func CheckPartialRunWithConfig(ctx context.Context, repoRoot string, patterns []
 	if err != nil {
 		return err
 	}
+	overlay, err := loadOverlayMap(repoRoot, cfg.OverlayPath)
+	if err != nil {
+		return fmt.Errorf("failed to load overlay metadata: %w", err)
+	}
 	if len(allClaimPkgs) > 0 {
-		if err := verifyAllTopTestsExecuted(repoRoot, basePkgs, cfg.OverlayPath, allClaimPkgs, res); err != nil {
+		if err := verifyAllTopTestsExecutedWithOverlay(basePkgs, overlay, allClaimPkgs, res); err != nil {
 			return err
 		}
+	}
+	if err := verifyClaimTestHygiene(basePkgs, overlay, allClaimPkgs, res); err != nil {
+		return err
 	}
 	return nil
 }
@@ -81,6 +88,7 @@ type goListPackage struct {
 	ForTest      string   `json:"ForTest"`
 	Dir          string   `json:"Dir"`
 	Deps         []string `json:"Deps"`
+	GoFiles      []string `json:"GoFiles"`
 	TestGoFiles  []string `json:"TestGoFiles"`
 	XTestGoFiles []string `json:"XTestGoFiles"`
 }
@@ -209,7 +217,7 @@ func loadOverlayMap(repoRoot, overlayPath string) (map[string]string, error) {
 	var parsed struct {
 		Replace map[string]string `json:"Replace"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := json.Unmarshal(data, &parsed, json.MatchCaseInsensitiveNames(true), json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("parse -overlay %q: %w", overlayPath, err)
 	}
 	cleaned := make(map[string]string, len(parsed.Replace))
@@ -229,26 +237,38 @@ func loadOverlayMap(repoRoot, overlayPath string) (map[string]string, error) {
 	return cleaned, nil
 }
 
-func isTestingTParam(params *ast.FieldList, testingAliases map[string]bool, dotTesting bool) bool {
+func isTestingTParam(params *ast.FieldList, testingAliases map[string]bool, dotTesting bool, tValAliases, tPtrAliases map[string]bool) bool {
 	if params == nil || len(params.List) != 1 || len(params.List[0].Names) > 1 {
 		return false
 	}
-	star, ok := params.List[0].Type.(*ast.StarExpr)
+	typ := unwrapExprParens(params.List[0].Type)
+	if id, ok := typ.(*ast.Ident); ok && tPtrAliases[id.Name] {
+		return true
+	}
+	star, ok := typ.(*ast.StarExpr)
 	if !ok {
 		return false
 	}
-	switch x := star.X.(type) {
+	elem := unwrapExprParens(star.X)
+	switch x := elem.(type) {
 	case *ast.SelectorExpr:
 		id, ok := x.X.(*ast.Ident)
 		return ok && testingAliases[id.Name] && x.Sel.Name == "T"
 	case *ast.Ident:
-		return dotTesting && x.Name == "T"
+		return (dotTesting && x.Name == "T") || tValAliases[x.Name]
 	default:
 		return false
 	}
 }
 
-func parseTestFuncNames(fset *token.FileSet, srcPath string) ([]string, error) {
+type parsedTestFile struct {
+	filename       string
+	file           *ast.File
+	testingAliases map[string]bool
+	dotTesting     bool
+}
+
+func parseTestASTFile(fset *token.FileSet, filename, srcPath string) (*parsedTestFile, error) {
 	src, err := readBoundedRegularFile(srcPath, "test file", maxTestSourceBytes)
 	if err != nil {
 		return nil, err
@@ -257,8 +277,11 @@ func parseTestFuncNames(fset *token.FileSet, srcPath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	testingAliases := make(map[string]bool)
-	dotTesting := false
+	pf := &parsedTestFile{
+		filename:       filename,
+		file:           f,
+		testingAliases: make(map[string]bool),
+	}
 	for _, imp := range f.Imports {
 		unquoted, unqErr := strconv.Unquote(imp.Path.Value)
 		if unqErr != nil || unquoted != "testing" {
@@ -266,47 +289,124 @@ func parseTestFuncNames(fset *token.FileSet, srcPath string) ([]string, error) {
 		}
 		switch {
 		case imp.Name == nil:
-			testingAliases["testing"] = true
+			pf.testingAliases["testing"] = true
 		case imp.Name.Name == ".":
-			dotTesting = true
+			pf.dotTesting = true
 		case imp.Name.Name != "_":
-			testingAliases[imp.Name.Name] = true
+			pf.testingAliases[imp.Name.Name] = true
 		}
 	}
-	if len(testingAliases) == 0 && !dotTesting {
-		return nil, nil
+	return pf, nil
+}
+
+func isTestingTValueExpr(expr ast.Expr, testingAliases map[string]bool, dotTesting bool, tValAliases map[string]bool) bool {
+	switch x := unwrapExprParens(expr).(type) {
+	case *ast.SelectorExpr:
+		id, ok := x.X.(*ast.Ident)
+		return ok && testingAliases[id.Name] && x.Sel.Name == "T"
+	case *ast.Ident:
+		return (dotTesting && x.Name == "T") || tValAliases[x.Name]
+	default:
+		return false
 	}
-	var names []string
-	for _, decl := range f.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || fn.Type.Results != nil {
+}
+
+func collectPackageTestFuncs(fset *token.FileSet, dir string, filenames []string, overlay map[string]string) (map[string][]string, error) {
+	byPkgName := make(map[string][]*parsedTestFile)
+	for _, name := range filenames {
+		srcPath := resolveOverlayPath(filepath.Clean(filepath.Join(dir, name)), overlay)
+		if srcPath == "" {
 			continue
 		}
-		name := fn.Name.Name
-		if name == "TestMain" || !isGoTestFuncName(name) {
-			continue
+		pf, err := parseTestASTFile(fset, name, srcPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse test file %s: %w", name, err)
 		}
-		if isTestingTParam(fn.Type.Params, testingAliases, dotTesting) {
-			names = append(names, name)
+		byPkgName[pf.file.Name.Name] = append(byPkgName[pf.file.Name.Name], pf)
+	}
+
+	out := make(map[string][]string, len(filenames))
+	for _, group := range byPkgName {
+		tValAliases := make(map[string]bool)
+		tPtrAliases := make(map[string]bool)
+		for range 8 {
+			changed := false
+			for _, pf := range group {
+				for _, decl := range pf.file.Decls {
+					gd, ok := decl.(*ast.GenDecl)
+					if !ok || gd.Tok != token.TYPE {
+						continue
+					}
+					for _, spec := range gd.Specs {
+						ts, ok := spec.(*ast.TypeSpec)
+						if !ok || !ts.Assign.IsValid() || ts.Name.Name == "" || ts.Name.Name == "_" {
+							continue
+						}
+						rhs := unwrapExprParens(ts.Type)
+						if isTestingTValueExpr(rhs, pf.testingAliases, pf.dotTesting, tValAliases) {
+							if !tValAliases[ts.Name.Name] {
+								tValAliases[ts.Name.Name] = true
+								changed = true
+							}
+							continue
+						}
+						if id, ok := rhs.(*ast.Ident); ok && tPtrAliases[id.Name] {
+							if !tPtrAliases[ts.Name.Name] {
+								tPtrAliases[ts.Name.Name] = true
+								changed = true
+							}
+							continue
+						}
+						if star, ok := rhs.(*ast.StarExpr); ok && isTestingTValueExpr(star.X, pf.testingAliases, pf.dotTesting, tValAliases) {
+							if !tPtrAliases[ts.Name.Name] {
+								tPtrAliases[ts.Name.Name] = true
+								changed = true
+							}
+						}
+					}
+				}
+			}
+			if !changed {
+				break
+			}
+		}
+
+		for _, pf := range group {
+			if len(pf.testingAliases) == 0 && !pf.dotTesting && len(tValAliases) == 0 && len(tPtrAliases) == 0 {
+				continue
+			}
+			var names []string
+			for _, decl := range pf.file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || fn.Type.Results != nil {
+					continue
+				}
+				name := fn.Name.Name
+				if name == "TestMain" || !isGoTestFuncName(name) {
+					continue
+				}
+				if isTestingTParam(fn.Type.Params, pf.testingAliases, pf.dotTesting, tValAliases, tPtrAliases) {
+					names = append(names, name)
+				}
+			}
+			if len(names) > 0 {
+				out[pf.filename] = names
+			}
 		}
 	}
-	return names, nil
+	return out, nil
 }
 
 func verifyPackageTopTests(fset *token.FileSet, pkg string, info goListPackage, overlay map[string]string, executed map[string]struct{}) error {
 	files := make([]string, 0, len(info.TestGoFiles)+len(info.XTestGoFiles))
 	files = append(files, info.TestGoFiles...)
 	files = append(files, info.XTestGoFiles...)
+	byFile, err := collectPackageTestFuncs(fset, info.Dir, files, overlay)
+	if err != nil {
+		return fmt.Errorf("%w in %s", err, pkg)
+	}
 	for _, name := range files {
-		srcPath := resolveOverlayPath(filepath.Clean(filepath.Join(info.Dir, name)), overlay)
-		if srcPath == "" {
-			continue
-		}
-		testNames, err := parseTestFuncNames(fset, srcPath)
-		if err != nil {
-			return fmt.Errorf("failed to parse test file %s in %s: %w", name, pkg, err)
-		}
-		for _, tname := range testNames {
+		for _, tname := range byFile[name] {
 			if _, ran := executed[tname]; !ran {
 				return fmt.Errorf("top-level test %s in %s did not execute", tname, pkg)
 			}
@@ -327,11 +427,7 @@ func resolveOverlayPath(srcPath string, overlay map[string]string) string {
 	return srcPath
 }
 
-func verifyAllTopTestsExecuted(repoRoot string, basePkgs map[string]goListPackage, overlayPath string, claimPackages []string, res StreamResult) error {
-	overlay, err := loadOverlayMap(repoRoot, overlayPath)
-	if err != nil {
-		return fmt.Errorf("failed to load overlay metadata: %w", err)
-	}
+func verifyAllTopTestsExecutedWithOverlay(basePkgs map[string]goListPackage, overlay map[string]string, claimPackages []string, res StreamResult) error {
 	fset := token.NewFileSet()
 	for _, pkg := range claimPackages {
 		if !isValidGoImportPath(pkg) {

@@ -10,12 +10,12 @@ import (
 // SchemaVersion identifies the emitted JSON report schema version.
 const SchemaVersion = model.SchemaVersion
 
-//go:embed schemas/v2.json
-var schemaV2 []byte
+//go:embed schemas/v3.json
+var schemaV3 []byte
 
-// Schema returns a defensive copy of the embedded Draft 2020-12 JSON Schema v2.
+// Schema returns a defensive copy of the embedded Draft 2020-12 JSON Schema v3.
 func Schema() []byte {
-	return bytes.Clone(schemaV2)
+	return bytes.Clone(schemaV3)
 }
 
 // Version returns the normalized module version without a leading "v" prefix.

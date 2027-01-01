@@ -1,6 +1,6 @@
 # Privacy
 
-Eager secret redaction, path scrubbing, and hostile Unicode sanitization.
+Eager secret redaction, automatic panic and log secret harvesting, path scrubbing, and hostile Unicode sanitization.
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
@@ -8,37 +8,39 @@ Eager secret redaction, path scrubbing, and hostile Unicode sanitization.
 
 ## Overview
 
-| Status        | ID                                                                                                                                 | Title                                                                                               | Source                                              |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| [implemented] | [PRIV-REDACT](#priv-redact-secrets-local-paths-html-comments-and-unsafe-unicode-never-leak-into-reports)                           | Secrets, local paths, HTML comments, and unsafe Unicode never leak into reports                     | [`claim_privacy_test.go`](../claim_privacy_test.go) |
-| [implemented] | [PRIV-TRANSIENT](#priv-transient-transient-runtime-secrets-scrub-failure-reasons-steps-sibling-params-and-values-past-record-caps) | Transient runtime secrets scrub failure reasons, steps, sibling params, and values past record caps | [`claim_privacy_test.go`](../claim_privacy_test.go) |
+| Status        | ID                                                                                                  | Title                                                               | Source                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| [implemented] | [PRIV-REDACT](#priv-redact-secrets-host-paths-comments-and-unsafe-unicode-stay-scrubbed)            | Secrets, host paths, comments, and unsafe Unicode stay scrubbed     | [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivRedactSecretsPathsAndUnicode`)               |
+| [implemented] | [PRIV-TRANSIENT](#priv-transient-transient-secrets-scrub-failure-reasons-sibling-params-and-panics) | Transient secrets scrub failure reasons, sibling params, and panics | [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivTransientSecretsScrubErrorsParamsAndPanics`) |
 
-## PRIV-REDACT: Secrets, local paths, HTML comments, and unsafe Unicode never leak into reports
+## PRIV-REDACT: Secrets, host paths, comments, and unsafe Unicode stay scrubbed
 
-Redaction runs eagerly before `testing.TB.Attr` emission while preserving readable placeholders and non-secret AI metrics.
-
-Steps:
-
-- [x] Run a claim suite with synthetic secrets, local paths, AI metrics, and hostile Unicode
-
-Records:
-
-- `scrubbed_patterns`: `5`
-
-Status: [implemented] | Source: [`claim_privacy_test.go`](../claim_privacy_test.go) | Tags: `privacy` `security`
-
-## PRIV-TRANSIENT: Transient runtime secrets scrub failure reasons, steps, sibling params, and values past record caps
-
-Masked secrets seen during execution are harvested even past record caps and scrubbed from failure reasons and sibling parameters before emission.
+Redaction runs eagerly before `testing.TB.Attr` emission while preserving readable placeholders, safe identifier names, and non-secret AI token metrics.
 
 Steps:
 
-- [x] Run a failing todo case containing distinct masked secrets in sibling params and past record caps
+- [x] Scrub secrets, host paths, ANSI/bidi Unicode, and HTML comments before `testing.TB.Attr` emission
+- [x] Mask sensitive keys (`api_key`, `auth_header`, `claims.Mask`) while preserving safe identifiers and AI token counters
 
-Records:
+Metadata:
 
-- `past_cap_harvested`: `true`
-- `sibling_params_scrubbed`: `true`
-- `error_scrubbed`: `true`
+- Status: [implemented]
+- Source: [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivRedactSecretsPathsAndUnicode`)
+- Tags: `privacy` `security`
+- Diagrams: [Privacy](diagrams/privacy.md)
 
-Status: [implemented] | Source: [`claim_privacy_test.go`](../claim_privacy_test.go) | Tags: `privacy` `security`
+## PRIV-TRANSIENT: Transient secrets scrub failure reasons, sibling params, and panics
+
+Masked secrets and structured credential errors (including unexported fields) are harvested eagerly across truncated records, `c.Fatalf`/`c.Logf`, and recovered panics before emission.
+
+Steps:
+
+- [x] Scrub masked and truncated-record secrets from raw `testing.TB.Attr` streams, sibling params, and failure reasons
+- [x] Harvest structured credential secrets automatically from unredacted `panic` values
+
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivTransientSecretsScrubErrorsParamsAndPanics`)
+- Tags: `privacy` `security`
+- Diagrams: [Privacy](diagrams/privacy.md)

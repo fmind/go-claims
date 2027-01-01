@@ -17,6 +17,9 @@ import (
 
 const (
 	ContextMDRel      = "CONTEXT.md"
+	DiagramsSubdir    = "diagrams"
+	DiagramsJSONRel   = "json/diagrams.json"
+	DiagramsJSONBase  = "diagrams.json"
 	IndexMDRel        = "README.md"
 	IndexJSONRel      = "json/index.json"
 	IndexJSONBase     = "index.json"
@@ -25,7 +28,7 @@ const (
 	MaxIndexJSONBytes = 1 << 20 // 1 MiB
 )
 
-var generatedFileRe = regexp.MustCompile(`^(?:README\.md|json/index\.json|[a-z0-9]+(?:-[a-z0-9]+)*\.md|json/[a-z0-9]+(?:-[a-z0-9]+)*\.json)$`)
+var generatedFileRe = regexp.MustCompile(`^(?:README\.md|diagrams/[a-z0-9]+(?:-[a-z0-9]+)*\.md|json/index\.json|json/diagrams\.json|[a-z0-9]+(?:-[a-z0-9]+)*\.md|json/[a-z0-9]+(?:-[a-z0-9]+)*\.json)$`)
 
 // ConfineSubdir validates rawDir is a strict, non-symlink subdirectory inside repoRoot.
 // Returns the clean slash-separated relative path beneath repoRoot.
@@ -130,18 +133,118 @@ func rejectSymlinkChain(root *os.Root, relSlash string) error {
 	return nil
 }
 
+const maxContextMDBytes = 64 << 10
+
 // HasContextFile reports whether <claimsRelDir>/CONTEXT.md exists as a regular non-symlink file.
 func HasContextFile(repoRoot, claimsRelDir string) bool {
+	hasContext, _ := ReadContextSummary(repoRoot, claimsRelDir)
+	return hasContext
+}
+
+// ReadContextSummary checks whether <claimsRelDir>/CONTEXT.md exists as a regular non-symlink file
+// and extracts its sanitized first prose paragraph (up to 240 bytes) for claims/README.md.
+func ReadContextSummary(repoRoot, claimsRelDir string) (hasContext bool, summary string) {
 	root, rel, err := openConfinedRoot(repoRoot, claimsRelDir)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	defer func() { _ = root.Close() }()
-	info, err := root.Lstat(rel + "/" + ContextMDRel)
-	if err != nil {
-		return false
+	exists, raw, err := readRegularBytesNoFollow(root, rel+"/"+ContextMDRel, maxContextMDBytes)
+	if err != nil || !exists {
+		return false, ""
 	}
-	return info.Mode().IsRegular()
+	if raw == nil {
+		return true, ""
+	}
+	return true, extractContextLeadParagraph(string(raw))
+}
+
+func extractContextLeadParagraph(md string) string {
+	var para []string
+	skippedH1 := false
+	for line := range strings.SplitSeq(strings.ReplaceAll(md, "\r\n", "\n"), "\n") {
+		cleaned := sanitize.StripHTMLComments(sanitize.StripUnsafeUnicode(line, false))
+		trimmed := strings.TrimSpace(cleaned)
+		if len(para) == 0 {
+			if trimmed == "" {
+				continue
+			}
+			if !skippedH1 && strings.HasPrefix(trimmed, "# ") {
+				skippedH1 = true
+				continue
+			}
+			if isMarkdownBlockOpener(trimmed) {
+				return ""
+			}
+			para = append(para, trimmed)
+			continue
+		}
+		if trimmed == "" || isMarkdownBlockOpener(trimmed) {
+			break
+		}
+		para = append(para, trimmed)
+	}
+	if len(para) == 0 {
+		return ""
+	}
+	return sanitize.SanitizeSingleLine(stripInlineMarkdownLinks(strings.Join(para, " ")), nil, 240, nil)
+}
+
+// stripInlineMarkdownLinks replaces inline Markdown links ([label](target)) outside backtick
+// spans with their plain label so CONTEXT.md lead summaries render cleanly without escaped brackets.
+func stripInlineMarkdownLinks(s string) string {
+	if !strings.Contains(s, "](") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inCode := false
+	for i := 0; i < len(s); {
+		if s[i] == '`' {
+			inCode = !inCode
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if !inCode && s[i] == '[' {
+			if mid := strings.Index(s[i+1:], "]("); mid > 0 {
+				label := s[i+1 : i+1+mid]
+				if !strings.ContainsAny(label, "[]") {
+					targetStart := i + 1 + mid + 2
+					if closeParen := strings.IndexByte(s[targetStart:], ')'); closeParen > 0 {
+						b.WriteString(label)
+						i = targetStart + closeParen + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isMarkdownBlockOpener(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "#") ||
+		strings.HasPrefix(trimmed, ">") ||
+		strings.HasPrefix(trimmed, "```") ||
+		strings.HasPrefix(trimmed, "~~~") ||
+		strings.HasPrefix(trimmed, "|") ||
+		strings.HasPrefix(trimmed, "- ") ||
+		strings.HasPrefix(trimmed, "* ") ||
+		strings.HasPrefix(trimmed, "+ ") ||
+		strings.HasPrefix(trimmed, "---") ||
+		strings.HasPrefix(trimmed, "***") ||
+		strings.HasPrefix(trimmed, "___") {
+		return true
+	}
+	// Reject ordered list items like "1. item" or "1) item".
+	i := 0
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	return i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && (trimmed[i+1] == ' ' || trimmed[i+1] == '\t')
 }
 
 func openClaimsRoot(repoRootHandle *os.Root, relDir string) (*os.Root, error) {
@@ -168,50 +271,66 @@ func openClaimsRoot(repoRootHandle *os.Root, relDir string) (*os.Root, error) {
 	return claimsRoot, nil
 }
 
-func openJSONRoot(claimsRoot *os.Root) (*os.Root, bool, error) {
-	info, err := claimsRoot.Lstat(JSONSubdir)
+func openSubdirRoot(claimsRoot *os.Root, subdir string) (*os.Root, bool, error) {
+	info, err := claimsRoot.Lstat(subdir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("stat %q: %w", JSONSubdir, err)
+		return nil, false, fmt.Errorf("stat %q: %w", subdir, err)
 	}
 	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-		return nil, false, fmt.Errorf("refusing to traverse symlink or non-directory %q", JSONSubdir)
+		return nil, false, fmt.Errorf("refusing to traverse symlink or non-directory %q", subdir)
 	}
-	jsonRoot, err := claimsRoot.OpenRoot(JSONSubdir)
+	subRoot, err := claimsRoot.OpenRoot(subdir)
 	if err != nil {
-		return nil, false, fmt.Errorf("open %q directory: %w", JSONSubdir, err)
+		return nil, false, fmt.Errorf("open %q directory: %w", subdir, err)
 	}
-	postInfo, err := jsonRoot.Stat(".")
+	postInfo, err := subRoot.Stat(".")
 	if err != nil {
-		_ = jsonRoot.Close()
-		return nil, false, fmt.Errorf("stat opened %q directory: %w", JSONSubdir, err)
+		_ = subRoot.Close()
+		return nil, false, fmt.Errorf("stat opened %q directory: %w", subdir, err)
 	}
 	if !postInfo.IsDir() || !os.SameFile(info, postInfo) {
-		_ = jsonRoot.Close()
-		return nil, false, fmt.Errorf("refusing %q directory changed during open", JSONSubdir)
+		_ = subRoot.Close()
+		return nil, false, fmt.Errorf("refusing %q directory changed during open", subdir)
 	}
-	return jsonRoot, true, nil
+	return subRoot, true, nil
 }
 
-func ensureJSONRoot(claimsRoot *os.Root) (*os.Root, error) {
-	if jr, exists, err := openJSONRoot(claimsRoot); err != nil {
+func ensureSubdirRoot(claimsRoot *os.Root, subdir string) (*os.Root, error) {
+	if sr, exists, err := openSubdirRoot(claimsRoot, subdir); err != nil {
 		return nil, err
 	} else if exists {
-		return jr, nil
+		return sr, nil
 	}
-	if err := claimsRoot.MkdirAll(JSONSubdir, 0o755); err != nil {
-		return nil, fmt.Errorf("create %s directory: %w", JSONSubdir, err)
+	if err := claimsRoot.Mkdir(subdir, 0o755); err != nil {
+		return nil, fmt.Errorf("create %s directory: %w", subdir, err)
 	}
-	jr, exists, err := openJSONRoot(claimsRoot)
+	sr, exists, err := openSubdirRoot(claimsRoot, subdir)
 	if err != nil {
 		return nil, err
 	}
 	if !exists {
-		return nil, fmt.Errorf("created %s directory missing on reopen", JSONSubdir)
+		return nil, fmt.Errorf("created %s directory missing on reopen", subdir)
 	}
-	return jr, nil
+	return sr, nil
+}
+
+func openJSONRoot(claimsRoot *os.Root) (*os.Root, bool, error) {
+	return openSubdirRoot(claimsRoot, JSONSubdir)
+}
+
+func ensureJSONRoot(claimsRoot *os.Root) (*os.Root, error) {
+	return ensureSubdirRoot(claimsRoot, JSONSubdir)
+}
+
+func openDiagramsRoot(claimsRoot *os.Root) (*os.Root, bool, error) {
+	return openSubdirRoot(claimsRoot, DiagramsSubdir)
+}
+
+func ensureDiagramsRoot(claimsRoot *os.Root) (*os.Root, error) {
+	return ensureSubdirRoot(claimsRoot, DiagramsSubdir)
 }
 
 func validateGeneratedFilename(name string, seenFolded map[string]struct{}) error {
@@ -219,8 +338,11 @@ func validateGeneratedFilename(name string, seenFolded map[string]struct{}) erro
 		return fmt.Errorf("invalid generated claims filename %q", name)
 	}
 	base := path.Base(name)
+	if len(base) > sanitize.MaxGeneratedBaseLen {
+		return fmt.Errorf("generated claims filename %q exceeds %d bytes", name, sanitize.MaxGeneratedBaseLen)
+	}
 	stem := strings.ToLower(strings.TrimSuffix(base, path.Ext(base)))
-	if sanitize.IsReservedSlug(stem) && name != IndexMDRel && name != IndexJSONRel {
+	if sanitize.IsReservedSlug(stem) && name != IndexMDRel && name != IndexJSONRel && name != DiagramsJSONRel {
 		return fmt.Errorf("reserved claims filename %q", name)
 	}
 	folded := strings.ToLower(name)

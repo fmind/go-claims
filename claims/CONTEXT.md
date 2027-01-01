@@ -1,23 +1,19 @@
 # Claims Context
 
-Context for `go-claims` (preserved across `generate` pruning).
+`go-claims` turns ordinary Go black-box acceptance tests into deterministic Markdown specifications, grounded Mermaid diagrams, and Schema v3 JSON.
 
-Per-claim contracts live in [claims/README.md](README.md).
+Code is for details and `claims/` is for high-level understanding. Start with [claims/README.md](README.md) to browse verified behavior and open work.
 
-## Boundaries
+## Architectural Rationale
 
-1. **Authoring (`package <pkg>_test`)**: Tests declare `claims.Module`, `mod.Section(...)`, and `claims.Spec` to keep claims at public boundaries with zero `os/exec` coupling.
-2. **Test-side sanitization**: Sensitive values, host paths, and unsafe Unicode are scrubbed before events leave the test process.
-3. **Reporting (`report/` & `cmd/go-claims`)**: Cross-package test output is aggregated without `TestMain`, escaped for Markdown, kept plain for JSON, and written inside the repo.
+- **Stdlib-only core (`CGO_ENABLED=0`)**: Consumer repositories import both the library and the CLI tool via `go get -tool`, so keeping zero external dependencies prevents transitive `go.sum` churn, version conflicts, and supply-chain exposure downstream.
+- **Test-stream aggregation over `TestMain`**: Consuming Go's native `go test -json` event stream eliminates per-package `TestMain` boilerplate and lets CI run race checks, coverage, and claims verification in one pass.
+- **Small composable primitives over domain shortcuts**: Keeping the root API small lets projects derive domain helpers in plain Go while pushing protocol and toolchain integrations into optional subpackages.
+- **Execution-grounded views only**: Diagrams compile strictly from passing implemented claims across five GitHub-safe Mermaid views (`boundaries`, `packages`, `entities`, `states`, and `sequences`) rendered with `flowchart`, `erDiagram`, `stateDiagram-v2`, and `sequenceDiagram` so architecture visuals stay portable and never drift from reality, while unfinished or failing work stays isolated in open-item tracking.
+- **Test-side scrubbing and confined writes**: Sensitive values and host paths are removed before events leave `go test` so secrets never hit CI logs, and ownership-tracked repo confinement prevents clobbering unrelated files.
+- **Git-first determinism and strict `todo` promotion**: Omitting volatile runtime metadata keeps diffs noise-free in version control, and failing unexpectedly passing `todo` specs prevents stale planned markers from rotting.
 
-## Assumptions & Non-Goals
+## Non-Goals
 
-- **Deterministic Git diffs**: Reports omit timestamps and durations so outputs stay byte-identical across runs.
-- **Schema parity**: Emitted JSON matches `schema_version: 2` in `report/schemas/v2.json`.
-- **Non-goals**: No screenshots, videos, timing histograms, or trend dashboards.
-
-## Durable Decisions
-
-- **Strict `todo` semantics**: Planned specs stay green while failing and fail loudly once they pass.
-- **Fail closed**: Reject symlinks, escaping paths, unowned overwrites, tampered indexes, and partial or errored runs.
-- **Validated pruning**: Only files tracked in a valid `claims/json/index.json` may be pruned.
+- No API-reference dumps, class/interface diagrams, DTO catalogs, screenshots, videos, latency histograms, or trend dashboards.
+- No hand-edited generated files under `claims/` (keep rationale, trade-offs, and external assumptions here in `CONTEXT.md`).

@@ -18,5 +18,7 @@ func TestRedact(t *testing.T) {
 		c.Record("custom_masked", claims.Mask(secret))
 		c.Record("prompt_tokens", 128)
 		c.Record("token_count", 42)
+		c.Record("cookie_name", "session_id")
+		c.Record("auth_header", "X-API-Key")
 	})
 }

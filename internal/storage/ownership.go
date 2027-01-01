@@ -4,68 +4,91 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/rand"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"slices"
 	"strings"
 
 	"github.com/fmind/go-claims/internal/model"
-	"github.com/fmind/go-claims/internal/sanitize"
 )
 
 // ErrSchemaVersionMismatch indicates an existing json/index.json uses an unsupported schema_version.
 var ErrSchemaVersionMismatch = errors.New("unsupported schema_version in json/index.json")
 
-type indexModEntry struct {
-	Counts   jsontext.Value `json:"counts"`
-	JSON     string         `json:"json"`
-	Markdown string         `json:"markdown"`
-	Slug     string         `json:"slug"`
-	Summary  string         `json:"summary"`
-	Title    string         `json:"title"`
-}
-
-func targetRootAndBase(claimsRoot, jsonRoot *os.Root, name string) (*os.Root, string) {
-	if strings.HasPrefix(name, JSONSubdir+"/") {
-		return jsonRoot, path.Base(name)
+func targetRootAndBase(claimsRoot, jsonRoot, diagramsRoot *os.Root, name string) (*os.Root, string, error) {
+	if rest, ok := strings.CutPrefix(name, JSONSubdir+"/"); ok {
+		if rest == "" || strings.Contains(rest, "/") {
+			return nil, "", fmt.Errorf("invalid generated claims filename %q", name)
+		}
+		return jsonRoot, rest, nil
 	}
-	return claimsRoot, name
+	if rest, ok := strings.CutPrefix(name, DiagramsSubdir+"/"); ok {
+		if rest == "" || strings.Contains(rest, "/") {
+			return nil, "", fmt.Errorf("invalid generated claims filename %q", name)
+		}
+		return diagramsRoot, rest, nil
+	}
+	if name == "" || strings.Contains(name, "/") {
+		return nil, "", fmt.Errorf("invalid generated claims filename %q", name)
+	}
+	return claimsRoot, name, nil
 }
 
-func collectIndexOwnedModules(modules []indexModEntry, includeMD bool, seenFolded, owned map[string]struct{}) error {
-	for _, entry := range modules {
-		if !sanitize.ValidSlugRe.MatchString(entry.Slug) {
-			return fmt.Errorf("invalid module slug %q in %s", entry.Slug, IndexJSONRel)
+func needsSubdir(desired map[string]struct{}, subdir string) bool {
+	prefix := subdir + "/"
+	for name := range desired {
+		if strings.HasPrefix(name, prefix) {
+			return true
 		}
-		if sanitize.IsReservedSlug(entry.Slug) {
-			return fmt.Errorf("reserved module slug %q in %s", entry.Slug, IndexJSONRel)
-		}
-		expectedMD := entry.Slug + ".md"
-		expectedJSON := JSONSubdir + "/" + entry.Slug + ".json"
-		if entry.Markdown != "" && entry.Markdown != expectedMD {
-			return fmt.Errorf("tampered markdown entry %q in %s", entry.Markdown, IndexJSONRel)
-		}
-		if entry.JSON != "" && entry.JSON != expectedJSON {
-			return fmt.Errorf("tampered json entry %q in %s", entry.JSON, IndexJSONRel)
-		}
-		if err := validateGeneratedFilename(expectedJSON, seenFolded); err != nil {
+	}
+	return false
+}
+
+func collectOwnedFilesFromIndex(idx model.IndexReport) (map[string]struct{}, error) {
+	seenFolded := make(map[string]struct{})
+	owned := make(map[string]struct{})
+	addOwned := func(name string) error {
+		if err := validateGeneratedFilename(name, seenFolded); err != nil {
 			return err
 		}
-		owned[expectedJSON] = struct{}{}
-		if includeMD {
-			if err := validateGeneratedFilename(expectedMD, seenFolded); err != nil {
-				return err
-			}
-			owned[expectedMD] = struct{}{}
+		owned[name] = struct{}{}
+		return nil
+	}
+
+	if err := addOwned(IndexJSONRel); err != nil {
+		return nil, err
+	}
+	if idx.Markdown {
+		if err := addOwned(IndexMDRel); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	for _, entry := range idx.Modules {
+		if err := addOwned(JSONSubdir + "/" + entry.Slug + ".json"); err != nil {
+			return nil, err
+		}
+		if idx.Markdown {
+			if err := addOwned(entry.Slug + ".md"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(idx.Diagrams) > 0 {
+		if err := addOwned(DiagramsJSONRel); err != nil {
+			return nil, err
+		}
+		if idx.Markdown {
+			for _, d := range idx.Diagrams {
+				if err := addOwned(DiagramsSubdir + "/" + d.Slug + ".md"); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return owned, nil
 }
 
 func readOwnedFilesFromJSONRoot(jsonRoot *os.Root) (map[string]struct{}, error) {
@@ -79,60 +102,19 @@ func readOwnedFilesFromJSONRoot(jsonRoot *os.Root) (map[string]struct{}, error) 
 	if raw == nil {
 		return nil, fmt.Errorf("refusing to read oversized %s (> %d bytes)", IndexJSONRel, MaxIndexJSONBytes)
 	}
-
-	var versionProbe struct {
-		SchemaVersion *int `json:"schema_version"`
-	}
-	if err := json.Unmarshal(raw, &versionProbe); err != nil {
-		return nil, fmt.Errorf("corrupt or invalid %s: %w", IndexJSONRel, err)
-	}
-	if versionProbe.SchemaVersion == nil {
-		return nil, fmt.Errorf("missing schema_version in %s", IndexJSONRel)
-	}
-	if *versionProbe.SchemaVersion != model.SchemaVersion {
-		return nil, fmt.Errorf("%w: got %d, want %d (remove generated *.md files and json/, keep CONTEXT.md, then regenerate)", ErrSchemaVersionMismatch, *versionProbe.SchemaVersion, model.SchemaVersion)
-	}
-
-	var parsed struct {
-		Counts        jsontext.Value  `json:"counts"`
-		Markdown      *bool           `json:"markdown"`
-		Modules       []indexModEntry `json:"modules"`
-		OpenItems     jsontext.Value  `json:"open_items"`
-		SchemaVersion *int            `json:"schema_version"`
-		Tags          jsontext.Value  `json:"tags"`
-	}
-	if err := json.Unmarshal(raw, &parsed, json.RejectUnknownMembers(true)); err != nil {
-		return nil, fmt.Errorf("corrupt or invalid %s: %w", IndexJSONRel, err)
-	}
-	if parsed.Markdown == nil {
-		return nil, fmt.Errorf("missing markdown flag in %s", IndexJSONRel)
-	}
-	if parsed.Modules == nil {
-		return nil, fmt.Errorf("missing modules list in %s", IndexJSONRel)
-	}
-
-	includeMD := *parsed.Markdown
-	seenFolded := make(map[string]struct{})
-	owned := make(map[string]struct{})
-	if err := validateGeneratedFilename(IndexJSONRel, seenFolded); err != nil {
+	idx, err := decodeValidatedIndex(raw, true)
+	if err != nil {
 		return nil, err
 	}
-	owned[IndexJSONRel] = struct{}{}
-	if includeMD {
-		if err := validateGeneratedFilename(IndexMDRel, seenFolded); err != nil {
-			return nil, err
-		}
-		owned[IndexMDRel] = struct{}{}
-	}
-	if err := collectIndexOwnedModules(parsed.Modules, includeMD, seenFolded, owned); err != nil {
-		return nil, err
-	}
-	return owned, nil
+	return collectOwnedFilesFromIndex(idx)
 }
 
-func preflightTargets(claimsRoot, jsonRoot *os.Root, expected map[string][]byte, owned map[string]struct{}) error {
+func preflightTargets(claimsRoot, jsonRoot, diagramsRoot *os.Root, expected map[string][]byte, owned map[string]struct{}) error {
 	for _, name := range slices.Sorted(maps.Keys(expected)) {
-		targetRoot, base := targetRootAndBase(claimsRoot, jsonRoot, name)
+		targetRoot, base, err := targetRootAndBase(claimsRoot, jsonRoot, diagramsRoot, name)
+		if err != nil {
+			return err
+		}
 		if targetRoot == nil {
 			continue
 		}
@@ -192,7 +174,7 @@ func atomicWriteFile(root *os.Root, base string, data []byte) error {
 	return nil
 }
 
-func pruneStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]struct{}) error {
+func pruneStaleFiles(claimsRoot, jsonRoot, diagramsRoot *os.Root, owned, desired map[string]struct{}) error {
 	// Remove json/index.json last so an interrupted prune keeps the ownership ledger intact.
 	staleFiles := slices.Collect(maps.Keys(owned))
 	slices.SortFunc(staleFiles, func(a, b string) int {
@@ -212,7 +194,10 @@ func pruneStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]st
 		if _, keep := desired[stale]; keep {
 			continue
 		}
-		targetRoot, base := targetRootAndBase(claimsRoot, jsonRoot, stale)
+		targetRoot, base, err := targetRootAndBase(claimsRoot, jsonRoot, diagramsRoot, stale)
+		if err != nil {
+			return err
+		}
 		if targetRoot == nil {
 			continue
 		}
@@ -229,7 +214,10 @@ func pruneStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]st
 		toRemove = append(toRemove, stale)
 	}
 	for _, stale := range toRemove {
-		targetRoot, base := targetRootAndBase(claimsRoot, jsonRoot, stale)
+		targetRoot, base, err := targetRootAndBase(claimsRoot, jsonRoot, diagramsRoot, stale)
+		if err != nil {
+			return err
+		}
 		if err := targetRoot.Remove(base); err != nil {
 			return fmt.Errorf("remove stale file %q: %w", stale, err)
 		}
@@ -258,19 +246,22 @@ func resolveOwnedFiles(jsonRoot *os.Root, hasJSONDir bool) (map[string]struct{},
 	return readOwnedFilesFromJSONRoot(jsonRoot)
 }
 
-func writeFilesOrdered(claimsRoot, jsonRoot *os.Root, encoded map[string][]byte) error {
+func writeFilesOrdered(claimsRoot, jsonRoot, diagramsRoot *os.Root, encoded map[string][]byte) error {
 	// Write json/index.json first so ownership is durable before new files appear.
 	if data, ok := encoded[IndexJSONRel]; ok {
 		if err := atomicWriteFile(jsonRoot, IndexJSONBase, data); err != nil {
 			return err
 		}
 	}
-	// Write remaining module files.
+	// Write remaining module and diagram files.
 	for _, name := range slices.Sorted(maps.Keys(encoded)) {
 		if name == IndexJSONRel || name == IndexMDRel {
 			continue
 		}
-		targetRoot, base := targetRootAndBase(claimsRoot, jsonRoot, name)
+		targetRoot, base, err := targetRootAndBase(claimsRoot, jsonRoot, diagramsRoot, name)
+		if err != nil {
+			return err
+		}
 		if err := atomicWriteFile(targetRoot, base, encoded[name]); err != nil {
 			return err
 		}
@@ -319,33 +310,63 @@ func WriteClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) erro
 		}
 	}()
 
+	diagramsRoot, _, err := openDiagramsRoot(claimsRoot)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if diagramsRoot != nil {
+			_ = diagramsRoot.Close()
+		}
+	}()
+
 	owned, err := resolveOwnedFiles(jsonRoot, hasJSONDir)
 	if err != nil {
 		return err
 	}
-	if err := preflightTargets(claimsRoot, jsonRoot, encoded, owned); err != nil {
+	if err := preflightTargets(claimsRoot, jsonRoot, diagramsRoot, encoded, owned); err != nil {
 		return err
 	}
 
 	// Prune stale files while existing json/index.json still records ownership.
-	if err := pruneStaleFiles(claimsRoot, jsonRoot, owned, desired); err != nil {
+	if err := pruneStaleFiles(claimsRoot, jsonRoot, diagramsRoot, owned, desired); err != nil {
 		return err
 	}
-	if jsonRoot == nil {
+	if jsonRoot == nil && needsSubdir(desired, JSONSubdir) {
 		jsonRoot, err = ensureJSONRoot(claimsRoot)
 		if err != nil {
 			return err
 		}
 	}
-	return writeFilesOrdered(claimsRoot, jsonRoot, encoded)
+	wantDiagramsDir := needsSubdir(desired, DiagramsSubdir)
+	if diagramsRoot == nil && wantDiagramsDir {
+		diagramsRoot, err = ensureDiagramsRoot(claimsRoot)
+		if err != nil {
+			return err
+		}
+	}
+	if err := writeFilesOrdered(claimsRoot, jsonRoot, diagramsRoot, encoded); err != nil {
+		return err
+	}
+	if !wantDiagramsDir && diagramsRoot != nil {
+		// Close diagramsRoot before removing an empty diagrams/ directory (required on Windows).
+		_ = diagramsRoot.Close()
+		diagramsRoot = nil
+		// Ignore ErrNotExist and non-empty directory errors so unowned user files stay untouched.
+		_ = claimsRoot.Remove(DiagramsSubdir)
+	}
+	return nil
 }
 
-func diffExpectedFiles(claimsRoot, jsonRoot *os.Root, expected map[string][]byte) ([]string, []diffPair, error) {
+func diffExpectedFiles(claimsRoot, jsonRoot, diagramsRoot *os.Root, expected map[string][]byte) ([]string, []diffPair, error) {
 	var diffs []string
 	var diffPairs []diffPair
 	for _, name := range slices.Sorted(maps.Keys(expected)) {
 		want := expected[name]
-		targetRoot, base := targetRootAndBase(claimsRoot, jsonRoot, name)
+		targetRoot, base, err := targetRootAndBase(claimsRoot, jsonRoot, diagramsRoot, name)
+		if err != nil {
+			return nil, nil, err
+		}
 		if targetRoot == nil {
 			diffs = append(diffs, "missing: "+name)
 			continue
@@ -370,13 +391,16 @@ func diffExpectedFiles(claimsRoot, jsonRoot *os.Root, expected map[string][]byte
 	return diffs, diffPairs, nil
 }
 
-func collectStaleFiles(claimsRoot, jsonRoot *os.Root, owned, desired map[string]struct{}) ([]string, error) {
+func collectStaleFiles(claimsRoot, jsonRoot, diagramsRoot *os.Root, owned, desired map[string]struct{}) ([]string, error) {
 	var staleList []string
 	for _, stale := range slices.Sorted(maps.Keys(owned)) {
 		if _, keep := desired[stale]; keep {
 			continue
 		}
-		targetRoot, base := targetRootAndBase(claimsRoot, jsonRoot, stale)
+		targetRoot, base, err := targetRootAndBase(claimsRoot, jsonRoot, diagramsRoot, stale)
+		if err != nil {
+			return nil, err
+		}
 		if targetRoot == nil {
 			continue
 		}
@@ -434,19 +458,27 @@ func CheckClaimsDir(repoRoot, rawClaimsDir string, files map[string]string) ([]s
 		defer func() { _ = jsonRoot.Close() }()
 	}
 
+	diagramsRoot, _, err := openDiagramsRoot(claimsRoot)
+	if err != nil {
+		return nil, "", err
+	}
+	if diagramsRoot != nil {
+		defer func() { _ = diagramsRoot.Close() }()
+	}
+
 	owned, err := resolveOwnedFiles(jsonRoot, hasJSONDir)
 	if err != nil {
 		return nil, "", err
 	}
-	if err := preflightTargets(claimsRoot, jsonRoot, expected, owned); err != nil {
+	if err := preflightTargets(claimsRoot, jsonRoot, diagramsRoot, expected, owned); err != nil {
 		return nil, "", err
 	}
 
-	diffs, diffPairs, err := diffExpectedFiles(claimsRoot, jsonRoot, expected)
+	diffs, diffPairs, err := diffExpectedFiles(claimsRoot, jsonRoot, diagramsRoot, expected)
 	if err != nil {
 		return nil, "", err
 	}
-	staleList, err := collectStaleFiles(claimsRoot, jsonRoot, owned, desired)
+	staleList, err := collectStaleFiles(claimsRoot, jsonRoot, diagramsRoot, owned, desired)
 	if err != nil {
 		return nil, "", err
 	}

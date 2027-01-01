@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -406,10 +407,17 @@ func TestRealClaim(t *testing.T) {
 		Title: "Works with TestMain prose",
 	}, func(c *claims.C) {})
 }
+`
+	if err := os.WriteFile(filepath.Join(repo, "claim_tm_test.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unitSrc := `package main_test
+
+import "testing"
 
 func TestΩ(t *testing.T) {}
 `
-	if err := os.WriteFile(filepath.Join(repo, "claim_tm_test.go"), []byte(src), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "tm_test.go"), []byte(unitSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
@@ -1184,4 +1192,779 @@ func TestCheckPartialRunAndParseStreamPreserveContextErrors(t *testing.T) {
 	if err := runner.CheckPartialRunWithConfig(ctx, t.TempDir(), []string{"./..."}, runner.FullRunConfig{}, res, true); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("CheckPartialRunWithConfig(expired ctx) err = %v, want context.DeadlineExceeded", err)
 	}
+}
+
+func TestCheckPartialRunClaimTestHygiene(t *testing.T) {
+	t.Parallel()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Clean(filepath.Join(cwd, "..", ".."))
+	writeRepo := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		repo := t.TempDir()
+		goMod := "module example.com/hygiene\n\ngo 1.27\n\nrequire github.com/fmind/go-claims v0.0.0\n\nreplace github.com/fmind/go-claims => " + repoRoot + "\n"
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte(goMod), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for rel, content := range files {
+			full := filepath.Join(repo, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return repo
+	}
+
+	t.Run("rejects direct outer t.TempDir and aliased tb.Fatal inside claim body", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			body    string
+			wantErr string
+		}{
+			{
+				name:    "outer t.TempDir",
+				body:    `_ = t.TempDir()`,
+				wantErr: "direct outer t.TempDir",
+			},
+			{
+				name:    "aliased tb.Log",
+				body:    `tb := t; tb.Log("bypass")`,
+				wantErr: "outer t reference",
+			},
+			{
+				name:    "nested case outer t.Cleanup",
+				body:    `c.Case(claims.Case{Name: "sub"}, func(sub *claims.C) { t.Cleanup(func() {}) })`,
+				wantErr: "direct outer t.Cleanup",
+			},
+			{
+				name:    "outer t.Output",
+				body:    `_ = t.Output()`,
+				wantErr: "direct outer t.Output",
+			},
+			{
+				name:    "outer t.Run",
+				body:    `t.Run("bypass", func(t *testing.T) {})`,
+				wantErr: "direct outer t.Run",
+			},
+			{
+				name:    "outer t method value",
+				body:    `fn := t.Logf; fn("bypass")`,
+				wantErr: "direct outer t.Logf",
+			},
+			{
+				name:    "dereferenced outer (*t).TempDir",
+				body:    `_ = (*t).TempDir()`,
+				wantErr: "outer t reference",
+			},
+			{
+				name:    "nested func(tt *testing.T) bypass",
+				body:    `func(tt *testing.T) { tt.Attr("claims.event", "{}") }(t)`,
+				wantErr: "outer t reference",
+			},
+			{
+				name:    "testing.TB(t).Attr bypass",
+				body:    `testing.TB(t).Attr("claims.event", "{}")`,
+				wantErr: "outer t reference",
+			},
+			{
+				name:    "captured t.Output writer",
+				body:    `w := t.Output(); _, _ = w.Write([]byte("leak"))`,
+				wantErr: "direct outer t.Output",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				repo := writeRepo(t, map[string]string{
+					"claim_bad_test.go": `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestBad(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-1", Title: "Bad"}, func(c *claims.C) {
+		` + tc.body + `
+	})
+}
+`,
+				})
+				res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+				if err != nil {
+					t.Fatalf("RunGoTest error: %v", err)
+				}
+				if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("CheckPartialRun err = %v, want %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("allows helper(c), local testing.TB and inner *testing.T closures, and lexical shadowing of t inside claim body", func(t *testing.T) {
+		t.Parallel()
+		repo := writeRepo(t, map[string]string{
+			"claim_ok_test.go": `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+type fakeT struct{}
+
+func (fakeT) Fatal(string) {}
+
+func touchHelper(tb testing.TB) {
+	tb.Helper()
+}
+
+func runInnerT(fn func(*testing.T)) {
+	_ = fn
+}
+
+var pkgTBHelper = func(tb testing.TB) string {
+	return tb.TempDir()
+}
+
+func TestGood(t *testing.T) {
+	t.Parallel()
+	makeRepo := func(tb testing.TB) string {
+		return tb.TempDir()
+	}
+	(claims.Module{Title: "Good"}).Test(t, claims.Spec{ID: "OK-1", Title: "Good"}, func(c *claims.C) {
+		touchHelper(c)
+		_ = makeRepo(c)
+		_ = pkgTBHelper(c)
+		runInnerT(func(t *testing.T) { t.Log("inner synctest-style closure is fine") })
+		t := fakeT{}
+		t.Fatal("shadowed local is fine")
+		_ = c.TempDir()
+	})
+}
+`,
+		})
+		res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest error: %v", err)
+		}
+		if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err != nil {
+			t.Fatalf("CheckPartialRun rejected valid helper/closure/shadowing: %v", err)
+		}
+	})
+
+	t.Run("blocks c.TB access at compile time via unexported testingTB embedding", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			src  string
+		}{
+			{
+				name: "converted (*claims.C)(c).TB",
+				src: `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestBadTB(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-TB", Title: "Bad"}, func(c *claims.C) {
+		(*claims.C)(c).TB.Log("bypass")
+	})
+}
+`,
+			},
+			{
+				name: "struct helper c.TB",
+				src: `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+type box struct{ c *claims.C }
+
+func (b box) leak() { b.c.TB.Log("leak") }
+
+func TestBadBoxTB(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-BOX", Title: "Bad"}, func(c *claims.C) {
+		box{c: c}.leak()
+	})
+}
+`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				repo := writeRepo(t, map[string]string{"claim_bad_test.go": tc.src})
+				res, _ := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+				if !res.HasBuildFailure || !strings.Contains(res.FailureSummary, "TB undefined") {
+					t.Fatalf("expected compile-time TB undefined build failure, got hasBuild=%v summary=%q", res.HasBuildFailure, res.FailureSummary)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects plain Test* in claim_*_test.go even in non-importing subpackage", func(t *testing.T) {
+		t.Parallel()
+		repo := writeRepo(t, map[string]string{
+			"claim_root_test.go": `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestRootClaim(t *testing.T) {
+	(claims.Module{Title: "Root"}).Test(t, claims.Spec{ID: "ROOT-1", Title: "Root"}, func(c *claims.C) {})
+}
+`,
+			"sub/sub.go": `package sub
+
+func One() int { return 1 }
+`,
+			"sub/claim_plain_test.go": `package sub_test
+
+import "testing"
+
+func TestPlainUnclaimed(t *testing.T) {}
+`,
+		})
+		res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest error: %v", err)
+		}
+		if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err == nil || !strings.Contains(err.Error(), "TestPlainUnclaimed") {
+			t.Fatalf("CheckPartialRun err = %v, want TestPlainUnclaimed unclaimed error", err)
+		}
+	})
+
+	t.Run("rejects simple aliases, LHS/map-key outer t calls, and aliased or parenthesized unclaimed Test* functions", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			src     string
+			wantErr string
+		}{
+			{
+				name: "chained local alias and paren-wrapped method value",
+				src: `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestAlias(t *testing.T) {
+	f1 := (t.TempDir)
+	f2 := f1
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-AL", Title: "Bad"}, func(c *claims.C) {
+		_ = f2()
+	})
+}
+`,
+				wantErr: "captured outer testing.TempDir",
+			},
+			{
+				name: "pre-claim t.Output() handle captured and written inside claim",
+				src: `package hygiene_test
+
+import (
+	"fmt"
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestOutputCapture(t *testing.T) {
+	w := t.Output()
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-OUT", Title: "Bad"}, func(c *claims.C) {
+		_, _ = fmt.Fprintln(w, "secret")
+	})
+}
+`,
+				wantErr: "captured outer testing.Output",
+			},
+			{
+				name: "assignment LHS index expression using outer t.TempDir",
+				src: `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestLHSOuterT(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-LHS", Title: "Bad"}, func(c *claims.C) {
+		files := map[string]string{}
+		files[t.TempDir()] = "cfg"
+	})
+}
+`,
+				wantErr: "direct outer t.TempDir",
+			},
+			{
+				name: "named map literal (claims.Params) key using outer t.TempDir",
+				src: `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestParamsKeyOuterT(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-KEY", Title: "Bad"}, func(c *claims.C) {
+		_ = claims.Params{t.TempDir(): "ok"}
+	})
+}
+`,
+				wantErr: "direct outer t.TempDir",
+			},
+			{
+				name: "range LHS index expression using outer t.TempDir",
+				src: `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestRangeLHSOuterT(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-RNG", Title: "Bad"}, func(c *claims.C) {
+		seen := map[string]int{}
+		for seen[t.TempDir()] = range []int{1} {
+		}
+	})
+}
+`,
+				wantErr: "direct outer t.TempDir",
+			},
+			{
+				name: "elided nested map literal key using outer t.TempDir",
+				src: `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestElidedMapKeyOuterT(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "BAD-ELIDED", Title: "Bad"}, func(c *claims.C) {
+		_ = map[string]map[string]int{"a": {t.TempDir(): 1}}
+	})
+}
+`,
+				wantErr: "direct outer t.TempDir",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				repo := writeRepo(t, map[string]string{
+					"claim_bad_test.go": tc.src,
+				})
+				res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+				if err != nil {
+					t.Fatalf("RunGoTest error: %v", err)
+				}
+				if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("CheckPartialRun err = %v, want %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("audits non-test helper packages importing go-claims and accepts lowercase overlay replace plus -workfile", func(t *testing.T) {
+		t.Parallel()
+		// 1. Non-test helper package importing go-claims is audited for outer t bypasses.
+		helperRepo := writeRepo(t, map[string]string{
+			"testutil/helper.go": `package testutil
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func RunBad(t *testing.T) {
+	(claims.Module{Title: "Helper"}).Test(t, claims.Spec{ID: "HLP-1", Title: "Helper bypass"}, func(c *claims.C) {
+		_ = t.TempDir()
+	})
+}
+`,
+			"claim_use_test.go": `package hygiene_test
+
+import (
+	"testing"
+	"example.com/hygiene/testutil"
+)
+
+func TestUseHelper(t *testing.T) {
+	testutil.RunBad(t)
+}
+`,
+		})
+		res, err := runner.RunGoTest(t.Context(), helperRepo, []string{"./..."}, nil, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest(helperRepo) error: %v", err)
+		}
+		if err := checkPartialRun(t.Context(), helperRepo, []string{"./..."}, nil, res, true); err == nil || !strings.Contains(err.Error(), "direct outer t.TempDir") {
+			t.Fatalf("expected non-test helper package bypass error, got: %v", err)
+		}
+
+		// 2. Lowercase "replace" key in -overlay JSON works cleanly.
+		ovRepo := writeRepo(t, map[string]string{
+			"claim_ov_test.go": `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestOv(t *testing.T) {
+	(claims.Module{Title: "Ov"}).Test(t, claims.Spec{ID: "OV-1", Title: "Overlay"}, func(c *claims.C) {})
+}
+`,
+		})
+		replacementSrc := filepath.Join(ovRepo, "overlay_bad.go.txt")
+		badContent := `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestOv(t *testing.T) {
+	(claims.Module{Title: "Ov"}).Test(t, claims.Spec{ID: "OV-1", Title: "Overlay"}, func(c *claims.C) {
+		_ = t.TempDir()
+	})
+}
+`
+		if err := os.WriteFile(replacementSrc, []byte(badContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		overlayJSON := filepath.Join(ovRepo, "overlay.json")
+		ovPayload := `{"replace":{` + strconv.Quote(filepath.Join(ovRepo, "claim_ov_test.go")) + `:` + strconv.Quote(replacementSrc) + `}}`
+		if err := os.WriteFile(overlayJSON, []byte(ovPayload), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		extra := []string{"-overlay=" + overlayJSON}
+		ovRes, err := runner.RunGoTest(t.Context(), ovRepo, []string{"./..."}, extra, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest(overlay) error: %v", err)
+		}
+		if err := checkPartialRun(t.Context(), ovRepo, []string{"./..."}, extra, ovRes, true); err == nil || !strings.Contains(err.Error(), "direct outer t.TempDir") {
+			t.Fatalf("expected lowercase replace overlay hygiene failure, got: %v", err)
+		}
+
+		// 3. -workfile is accepted and forwarded cleanly by ParseFullRunArgs.
+		parsed, err := runner.ParseFullRunArgs([]string{"-workfile=custom.work", "-tags=integration"})
+		if err != nil {
+			t.Fatalf("ParseFullRunArgs(-workfile) error: %v", err)
+		}
+		if !slices.Contains(parsed.BuildFlags, "-workfile=custom.work") {
+			t.Fatalf("expected -workfile forwarded in BuildFlags, got %v", parsed.BuildFlags)
+		}
+	})
+
+	t.Run("avoids false positives on unrelated unit-test .Case/.Test helpers and call args while catching claims.C alias, comma-ok, and type-switch", func(t *testing.T) {
+		t.Parallel()
+		okRepo := writeRepo(t, map[string]string{
+			"unit_test.go": `package hygiene_test
+
+import "testing"
+
+type fakeSuite struct{}
+type fakeEnv struct{ URL string }
+
+func (fakeSuite) Case(_ string, fn func(*fakeEnv)) { fn(&fakeEnv{URL: "http://example.invalid"}) }
+func startServer(_ func(string, ...any)) fakeEnv   { return fakeEnv{URL: "http://example.invalid"} }
+
+func TestNormalUnitSuiteCaseAllowed(t *testing.T) {
+	var suite fakeSuite
+	suite.Case("empty", func(env *fakeEnv) {
+		if env.URL == "" {
+			t.Fatal("missing url")
+		}
+	})
+}
+`,
+			"claim_r2_ok_test.go": `package hygiene_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+type task struct{ out int }
+func (task) Run() {}
+func newTask() (task, error) { return task{out: 1}, nil }
+
+func TestR2Allowed(t *testing.T) {
+	out := t.Output()
+	_ = out
+	srv := startServer(t.Logf)
+	(claims.Module{Title: "R2OK"}).Test(t, claims.Spec{ID: "R2-OK", Title: "Allowed idioms"}, func(c *claims.C) {
+		_ = srv.URL
+		t, err := newTask()
+		if err != nil {
+			c.Fatal(err)
+		}
+		t.Run()
+		_ = t.out
+		_ = task{out: 2}
+		assertOK := func(tb testing.TB, e error) {
+			tb.Helper()
+			if e != nil {
+				tb.Fatal(e)
+			}
+		}
+		assertOK(c, nil)
+	})
+}
+`,
+		})
+		okRes, err := runner.RunGoTest(t.Context(), okRepo, []string{"./..."}, nil, nil)
+		if err != nil {
+			t.Fatalf("RunGoTest(okRepo) error: %v", err)
+		}
+		if err := checkPartialRun(t.Context(), okRepo, []string{"./..."}, nil, okRes, true); err != nil {
+			t.Fatalf("CheckPartialRun falsely rejected valid idioms: %v", err)
+		}
+
+		for _, tc := range []struct {
+			name    string
+			src     string
+			wantErr string
+		}{
+			{
+				name: "testing.T type alias bypass",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+type myT = *testing.T
+func runAliasClaim(t myT) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-0", Title: "Bad"}, func(c *claims.C) { t.Log("leak") })
+}
+func TestAliasT(t *testing.T) { runAliasClaim(t) }
+`,
+				wantErr: "direct outer t.Log",
+			},
+			{
+				name: "passing outer t to helper",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func leakHelper(tb testing.TB) { tb.Log("leak") }
+func TestHelperPass(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-H", Title: "Bad"}, func(c *claims.C) { leakHelper(t) })
+}
+`,
+				wantErr: "outer t reference",
+			},
+			{
+				name: "claims.C type alias bypass",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+type myC = claims.C
+func TestAliasC(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-1", Title: "Bad"}, func(c *myC) { t.Log("leak") })
+}
+`,
+				wantErr: "direct outer t.Log",
+			},
+			{
+				name: "comma-ok type assertion bypass",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestCommaOK(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-2", Title: "Bad"}, func(c *claims.C) {
+		tb, _ := any(t).(*testing.T)
+		tb.Log("leak")
+	})
+}
+`,
+				wantErr: "outer t reference",
+			},
+			{
+				name: "nested block reassignment of outer capture var",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestBlockAssign(t *testing.T) {
+	var leak func(...any)
+	{
+		leak = t.Log
+	}
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-3", Title: "Bad"}, func(c *claims.C) { leak("x") })
+}
+`,
+				wantErr: "captured outer testing.Log",
+			},
+			{
+				name: "type switch binding testing.T",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestTypeSwitchT(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-9", Title: "Bad"}, func(c *claims.C) {
+		switch tb := any(t).(type) {
+		case *testing.T:
+			tb.Log("leak")
+		}
+	})
+}
+`,
+				wantErr: "outer t reference",
+			},
+			{
+				name: "local func(*testing.T) closure wrapper bypass",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestLocalClosureWrap(t *testing.T) {
+	run := func(tt *testing.T) {
+		(claims.Module{Title: "Bad"}).Test(tt, claims.Spec{ID: "B-10", Title: "Bad"}, func(c *claims.C) {
+			_ = tt.TempDir()
+		})
+	}
+	run(t)
+}
+`,
+				wantErr: "direct outer tt.TempDir",
+			},
+			{
+				name: "package-level var func(*testing.T) bypass",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+var runPkgClaim = func(tt *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(tt, claims.Spec{ID: "B-11", Title: "Bad"}, func(c *claims.C) {
+		tt.Log("leak")
+	})
+}
+func TestPkgVarWrap(t *testing.T) { runPkgClaim(t) }
+`,
+				wantErr: "direct outer tt.Log",
+			},
+			{
+				name: "pre-claim closure capturing outer t",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestCapturedClosure(t *testing.T) {
+	leak := func() { t.Log("secret") }
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-12", Title: "Bad"}, func(c *claims.C) {
+		leak()
+	})
+}
+`,
+				wantErr: "captured outer testing.Log",
+			},
+			{
+				name: "pre-claim testing.TB(t) conversion",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestTBConversion(t *testing.T) {
+	tb := testing.TB(t)
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-13", Title: "Bad"}, func(c *claims.C) {
+		tb.Log("secret")
+	})
+}
+`,
+				wantErr: "direct outer tb.Log",
+			},
+			{
+				name: "pre-claim closure with if-init shadowing followed by outer t leak",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestIfInitShadowLeak(t *testing.T) {
+	leak := func() {
+		if t := 1; t > 0 {
+			_ = t
+		}
+		t.Log("bypass")
+	}
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-14", Title: "Bad"}, func(c *claims.C) {
+		leak()
+	})
+}
+`,
+				wantErr: "captured outer testing.Log",
+			},
+			{
+				name: "pre-claim type assertion and comma-ok assertion",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestTypeAssertBypass(t *testing.T) {
+	tb := any(t)
+	tt, ok := tb.(*testing.T)
+	_ = ok
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-15", Title: "Bad"}, func(c *claims.C) {
+		tt.Log("bypass")
+	})
+}
+`,
+				wantErr: "direct outer tt.Log",
+			},
+			{
+				name: "pre-claim captured method and writer interface conversions",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestCapturedInterfaceConversion(t *testing.T) {
+	w := interface{ Write([]byte) (int, error) }(t.Output())
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-16", Title: "Bad"}, func(c *claims.C) {
+		_, _ = w.Write([]byte("bypass"))
+	})
+}
+`,
+				wantErr: "captured outer testing.Output",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				repo := writeRepo(t, map[string]string{"claim_r2_bad_test.go": tc.src})
+				res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+				if err != nil {
+					t.Fatalf("RunGoTest(%s) error: %v", tc.name, err)
+				}
+				if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("CheckPartialRun(%s) err = %v, want %q", tc.name, err, tc.wantErr)
+				}
+			})
+		}
+
+		// Pre-claim closure that shadows t via range variable or named return must NOT false-positive.
+		t.Run("range and named-return shadowed pre-claim closures accepted", func(t *testing.T) {
+			t.Parallel()
+			src := `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestRangeShadowClosureOK(t *testing.T) {
+	tags := []string{"a", "b"}
+	checkTags := func() int {
+		n := 0
+		for _, t := range tags {
+			n += len(t)
+		}
+		return n
+	}
+	namedRet := func() (t string) {
+		t = "ok"
+		return t
+	}
+	(claims.Module{Title: "Good"}).Test(t, claims.Spec{ID: "G-1", Title: "Good"}, func(c *claims.C) {
+		if checkTags() != 2 || namedRet() != "ok" {
+			c.Fatal("unexpected")
+		}
+	})
+}
+`
+			repo := writeRepo(t, map[string]string{"claim_r2_good_test.go": src})
+			res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+			if err != nil {
+				t.Fatalf("RunGoTest error: %v", err)
+			}
+			if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err != nil {
+				t.Fatalf("CheckPartialRun false positive on range/named-return shadowed closure: %v", err)
+			}
+		})
+	})
 }

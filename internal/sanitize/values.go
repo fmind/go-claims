@@ -2,6 +2,7 @@ package sanitize
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"math"
 	"reflect"
@@ -11,6 +12,8 @@ import (
 
 const maxJSONValueNodes = 512
 
+var errSecretHarvestTruncated = errors.New("secret value exceeded secret-harvesting depth, node, byte, or line limit; pass individual secret values instead")
+
 // NormalizeValue converts deterministic Go values into JSON-safe normalized values.
 // Defined scalar types are accepted; raw byte slices, arbitrary structs, pointers, funcs, and chans are rejected.
 func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[string]struct{}, maxLen int, unwrap MaskedUnwrapper) (any, error) {
@@ -19,11 +22,15 @@ func NormalizeValue(value any, scrubber *PathScrubber, forceMask bool, sink map[
 
 func convertValue(value any, scrubber *PathScrubber, forceMask bool, sink map[string]struct{}, maxLen, depth int, unwrap MaskedUnwrapper) (any, error) {
 	if forceMask {
-		RecordSecret(value, sink, unwrap)
+		if RecordSecret(value, sink, unwrap) {
+			return nil, errSecretHarvestTruncated
+		}
 		return RedactedPlaceholder, nil
 	}
 	if inner, ok := unwrapMasked(value, unwrap); ok {
-		RecordSecret(inner, sink, unwrap)
+		if RecordSecret(inner, sink, unwrap) {
+			return nil, errSecretHarvestTruncated
+		}
 		return RedactedPlaceholder, nil
 	}
 	if value == nil {
@@ -59,7 +66,9 @@ func convertValue(value any, scrubber *PathScrubber, forceMask bool, sink map[st
 	}
 
 	if depth >= MaxRecordDepth {
-		HarvestSecrets(value, sink, "", unwrap)
+		if HarvestSecretsStrict(value, sink, "", unwrap) {
+			return nil, errSecretHarvestTruncated
+		}
 		return TruncationMarker, nil
 	}
 
@@ -83,20 +92,48 @@ func normalizeSlice(value any, rv reflect.Value, scrubber *PathScrubber, sink ma
 	n := rv.Len()
 	items := make([]any, 0, min(n, MaxCollectionItems+1))
 	var tailWalker secretWalker
+	var truncErr error
 	for i := range n {
 		if i >= MaxCollectionItems {
 			if i == MaxCollectionItems {
 				items = append(items, TruncationMarker)
-				tailWalker = newSecretWalker(sink, unwrap)
+				tailWalker = newStrictTailWalker(sink, unwrap)
 			}
-			tailWalker.walk(rv.Index(i).Interface(), "", 0, false)
+			item := rv.Index(i).Interface()
+			if inner, isMasked := unwrapMasked(item, unwrap); isMasked {
+				if RecordSecret(inner, sink, unwrap) {
+					truncErr = errSecretHarvestTruncated
+				}
+				continue
+			}
+			if elemRV := rv.Index(i); elemRV.Kind() == reflect.String || (elemRV.Kind() == reflect.Interface && !elemRV.IsNil() && elemRV.Elem().Kind() == reflect.String) {
+				s := elemRV
+				if s.Kind() == reflect.Interface {
+					s = s.Elem()
+				}
+				if extractDSNSecrets(s.String(), sink) {
+					truncErr = errSecretHarvestTruncated
+				}
+				continue
+			}
+			tailWalker.walk(item, "", 0, false)
+			if *tailWalker.secretTruncated {
+				truncErr = errSecretHarvestTruncated
+			}
 			continue
 		}
 		elem, err := convertValue(rv.Index(i).Interface(), scrubber, false, sink, maxLen, depth+1, unwrap)
 		if err != nil {
+			if errors.Is(err, errSecretHarvestTruncated) {
+				truncErr = err
+				continue
+			}
 			return nil, err
 		}
 		items = append(items, elem)
+	}
+	if truncErr != nil {
+		return nil, truncErr
 	}
 	return items, nil
 }
@@ -122,26 +159,56 @@ func normalizeMap(rv reflect.Value, scrubber *PathScrubber, sink map[string]stru
 	})
 	res := make(map[string]any, min(len(pairs), MaxCollectionItems+1)) //allow:dynamic-map scrubs arbitrary JSON object values
 	var tailWalker secretWalker
+	var truncErr error
 	for i, pair := range pairs {
+		unclippedKey := StripHTMLComments(StripUnsafeUnicode(pair.k, false))
+		clippedKey := SanitizeSingleLine(unclippedKey, scrubber, MaxKeyLen, nil)
+		isSensitive := ShouldMaskEntry(pair.k, pair.v, unwrap) ||
+			ShouldMaskEntry(unclippedKey, pair.v, unwrap) ||
+			ShouldMaskEntry(clippedKey, pair.v, unwrap)
 		if i >= MaxCollectionItems {
 			if i == MaxCollectionItems {
 				res["_truncated"] = TruncationMarker
-				tailWalker = newSecretWalker(sink, unwrap)
+				tailWalker = newStrictTailWalker(sink, unwrap)
 			}
-			tailWalker.walk(pair.v, pair.k, 0, false)
+			if isSensitive {
+				if RecordSecret(pair.v, sink, unwrap) {
+					truncErr = errSecretHarvestTruncated
+				}
+				continue
+			}
+			if valRV := reflect.ValueOf(pair.v); valRV.IsValid() && valRV.Kind() == reflect.String {
+				if extractDSNSecrets(valRV.String(), sink) {
+					truncErr = errSecretHarvestTruncated
+				}
+				continue
+			}
+			tailWalker.walk(pair.v, unclippedKey, 0, false)
+			if *tailWalker.secretTruncated {
+				truncErr = errSecretHarvestTruncated
+			}
 			continue
 		}
-		cleanKey := SanitizeSingleLine(pair.k, scrubber, maxLen, nil)
-		if ShouldMaskEntry(pair.k, pair.v, unwrap) {
-			RecordSecret(pair.v, sink, unwrap)
+		cleanKey := SanitizeSingleLine(unclippedKey, scrubber, maxLen, nil)
+		if isSensitive {
+			if RecordSecret(pair.v, sink, unwrap) {
+				truncErr = errSecretHarvestTruncated
+			}
 			res[cleanKey] = RedactedPlaceholder
 			continue
 		}
 		norm, err := convertValue(pair.v, scrubber, false, sink, maxLen, depth+1, unwrap)
 		if err != nil {
+			if errors.Is(err, errSecretHarvestTruncated) {
+				truncErr = err
+				continue
+			}
 			return nil, err
 		}
 		res[cleanKey] = norm
+	}
+	if truncErr != nil {
+		return nil, truncErr
 	}
 	return res, nil
 }
@@ -168,12 +235,17 @@ func scrubJSONMapDepth(in map[string]any, ordered []string, scrubber *PathScrubb
 			truncated = true
 			break
 		}
-		ck := sanitizeSingleLineOrdered(k, scrubber, MaxKeyLen, ordered)
+		unclippedKey := StripHTMLComments(StripUnsafeUnicode(k, false))
+		ck := sanitizeSingleLineOrdered(unclippedKey, scrubber, MaxKeyLen, ordered)
 		if ck == "" {
 			continue
 		}
 		*budget--
-		out[ck] = scrubJSONValueDepth(in[k], ordered, scrubber, maxValLen, depth+1, budget)
+		if ShouldMaskEntry(k, in[k], nil) || ShouldMaskEntry(unclippedKey, in[k], nil) || ShouldMaskEntry(ck, in[k], nil) {
+			out[ck] = RedactedPlaceholder
+		} else {
+			out[ck] = scrubJSONValueDepth(in[k], ordered, scrubber, maxValLen, depth+1, budget)
+		}
 		nonTrunc++
 	}
 	if truncated {
@@ -192,7 +264,7 @@ func ScrubJSONValue(value any, secrets map[string]struct{}, scrubber *PathScrubb
 func scrubJSONValueDepth(value any, ordered []string, scrubber *PathScrubber, maxLen, depth int, budget *int) any {
 	switch v := value.(type) {
 	case string:
-		return sanitizeSingleLineOrdered(v, scrubber, maxLen, ordered)
+		return sanitizeSingleLineOrdered(StripHTMLComments(StripUnsafeUnicode(v, false)), scrubber, maxLen, ordered)
 	case []any:
 		if depth >= MaxRecordDepth || *budget <= 0 {
 			return TruncationMarker

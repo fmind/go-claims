@@ -1,0 +1,1008 @@
+{
+  "groups": [
+    {
+      "kinds": [
+        "states"
+      ],
+      "slug": "lifecycle",
+      "states": [
+        {
+          "name": "ClaimLifecycle",
+          "provenance": [
+            {
+              "claim_id": "LIFE-STATES",
+              "module_slug": "lifecycle",
+              "source": {
+                "path": "claim_lifecycle_test.go"
+              }
+            },
+            {
+              "claim_id": "LIFE-TODO",
+              "module_slug": "lifecycle",
+              "source": {
+                "path": "claim_lifecycle_test.go"
+              }
+            }
+          ],
+          "transitions": [
+            {
+              "from": "[*]",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "declare implemented with passing assertions"
+            },
+            {
+              "from": "[*]",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "skipped",
+              "trigger": "declare skipped without execution"
+            },
+            {
+              "from": "[*]",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "todo",
+              "trigger": "declare todo with failing assertions"
+            },
+            {
+              "from": "broken",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "fix regression on active claim"
+            },
+            {
+              "from": "broken",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "remove Todo marker after XPASS"
+            },
+            {
+              "from": "implemented",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "broken",
+              "trigger": "assertions fail on active claim"
+            },
+            {
+              "from": "skipped",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "enable deferred spec with passing assertions"
+            },
+            {
+              "from": "todo",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "broken",
+              "trigger": "assertions pass while still todo"
+            },
+            {
+              "from": "todo",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "implement feature and remove Todo marker"
+            },
+            {
+              "from": "todo",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "rejected": true,
+              "to": "todo",
+              "trigger": "c.Skip"
+            }
+          ]
+        }
+      ],
+      "title": "Lifecycle"
+    },
+    {
+      "kinds": [
+        "packages"
+      ],
+      "packages": [
+        {
+          "direct_edges": [
+            {
+              "from": "cmd/go-claims",
+              "to": "internal/cli"
+            },
+            {
+              "from": "internal/cli",
+              "to": "report"
+            },
+            {
+              "from": "httpseq",
+              "to": "."
+            },
+            {
+              "from": "packages",
+              "to": "."
+            },
+            {
+              "from": "packages",
+              "to": "internal/model"
+            },
+            {
+              "from": "packages",
+              "to": "internal/sanitize"
+            },
+            {
+              "from": "report",
+              "to": "internal/model"
+            },
+            {
+              "from": "report",
+              "to": "internal/render"
+            },
+            {
+              "from": "report",
+              "to": "internal/runner"
+            },
+            {
+              "from": "report",
+              "to": "internal/sanitize"
+            },
+            {
+              "from": "report",
+              "to": "internal/storage"
+            },
+            {
+              "from": ".",
+              "to": "internal/model"
+            },
+            {
+              "from": ".",
+              "to": "internal/sanitize"
+            },
+            {
+              "from": "internal/render",
+              "to": "internal/model"
+            },
+            {
+              "from": "internal/render",
+              "to": "internal/sanitize"
+            },
+            {
+              "from": "internal/runner",
+              "to": "internal/model"
+            },
+            {
+              "from": "internal/runner",
+              "to": "internal/sanitize"
+            },
+            {
+              "from": "internal/storage",
+              "to": "internal/model"
+            },
+            {
+              "from": "internal/storage",
+              "to": "internal/sanitize"
+            },
+            {
+              "from": "internal/model",
+              "to": "internal/sanitize"
+            }
+          ],
+          "packages": [
+            {
+              "description": "Command go-claims runs Go black-box acceptance tests and emits deterministic, redacted Markdown and JSON living specifications.",
+              "layer": 5,
+              "layer_name": "CLI Entrypoint",
+              "path": "cmd/go-claims"
+            },
+            {
+              "description": "Package cli implements the thin command-line frontend for go-claims.",
+              "layer": 4,
+              "layer_name": "CLI Frontend",
+              "path": "internal/cli"
+            },
+            {
+              "description": "Package httpseq wraps net/http handlers and transports to record execution-grounded sequence diagrams on top of `claims.Sequence.Call`.",
+              "layer": 3,
+              "layer_name": "Public Adapters",
+              "path": "httpseq"
+            },
+            {
+              "description": "Package packages verifies Go production package dependency DAGs, layers, direct/transitive import bans, and external dependency boundaries with zero external dependencies.",
+              "layer": 3,
+              "layer_name": "Public Adapters",
+              "path": "packages"
+            },
+            {
+              "description": "Package report runs Go test suites (or parses go test -json streams) and generates, verifies, diffs, or previews deterministic Schema v3 JSON and Markdown living specifications.",
+              "layer": 3,
+              "layer_name": "Public Adapters",
+              "path": "report"
+            },
+            {
+              "description": "Package claims turns ordinary Go black-box acceptance tests into deterministic, redacted Markdown and JSON living specifications.",
+              "layer": 2,
+              "layer_name": "SDK and Engines",
+              "path": "."
+            },
+            {
+              "description": "Package render implements pure deterministic Markdown and JSON report renderers.",
+              "layer": 2,
+              "layer_name": "SDK and Engines",
+              "path": "internal/render"
+            },
+            {
+              "description": "Package runner executes go test -json, extracts claim attributes, and enforces full-run safety.",
+              "layer": 2,
+              "layer_name": "SDK and Engines",
+              "path": "internal/runner"
+            },
+            {
+              "description": "Package storage provides os.Root-confined atomic writes, ownership pruning, and drift checking.",
+              "layer": 2,
+              "layer_name": "SDK and Engines",
+              "path": "internal/storage"
+            },
+            {
+              "description": "Package model defines deterministic data structures and aggregation for go-claims reports.",
+              "layer": 1,
+              "layer_name": "Data Model",
+              "path": "internal/model"
+            },
+            {
+              "description": "Package sanitize provides eager secret redaction, path scrubbing, Unicode stripping, and value normalization.",
+              "layer": 0,
+              "layer_name": "Sanitization",
+              "path": "internal/sanitize"
+            }
+          ],
+          "policies": [
+            "forbid deps . -> go/parser",
+            "forbid deps . -> net/http",
+            "forbid deps . -> os/exec",
+            "forbid httpseq -> internal/...",
+            "strict acyclic layers",
+            "zero external dependencies"
+          ],
+          "provenance": [
+            {
+              "claim_id": "ARCH-LAYERS",
+              "module_slug": "architecture",
+              "source": {
+                "path": "claim_architecture_test.go"
+              }
+            }
+          ],
+          "reduced_edges": [
+            {
+              "from": "cmd/go-claims",
+              "to": "internal/cli"
+            },
+            {
+              "from": "internal/cli",
+              "to": "report"
+            },
+            {
+              "from": "httpseq",
+              "to": "."
+            },
+            {
+              "from": "packages",
+              "to": "."
+            },
+            {
+              "from": "report",
+              "to": "internal/render"
+            },
+            {
+              "from": "report",
+              "to": "internal/runner"
+            },
+            {
+              "from": "report",
+              "to": "internal/storage"
+            },
+            {
+              "from": ".",
+              "to": "internal/model"
+            },
+            {
+              "from": "internal/render",
+              "to": "internal/model"
+            },
+            {
+              "from": "internal/runner",
+              "to": "internal/model"
+            },
+            {
+              "from": "internal/storage",
+              "to": "internal/model"
+            },
+            {
+              "from": "internal/model",
+              "to": "internal/sanitize"
+            }
+          ],
+          "title": "Package Architecture"
+        }
+      ],
+      "slug": "packages",
+      "title": "Packages"
+    },
+    {
+      "kinds": [
+        "sequences"
+      ],
+      "sequences": [
+        {
+          "messages": [
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims generate -draft -test-json ./...",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "scrubbed stream, reason, and sibling params",
+              "to": "Developer"
+            },
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go test -json ./... (panic authErr)",
+              "status": "failed",
+              "to": "go test -json"
+            },
+            {
+              "from": "go test -json",
+              "kind": "return",
+              "label": "redacted panic output (***)",
+              "status": "failed",
+              "to": "Developer"
+            }
+          ],
+          "provenance": [
+            {
+              "claim_id": "PRIV-TRANSIENT",
+              "module_slug": "privacy",
+              "source": {
+                "path": "claim_privacy_test.go"
+              }
+            }
+          ],
+          "title": "Harvest transient and panic secrets before emission"
+        },
+        {
+          "messages": [
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims generate -test-json ./...",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "scrubbed stream and claims/",
+              "to": "Developer"
+            }
+          ],
+          "provenance": [
+            {
+              "claim_id": "PRIV-REDACT",
+              "module_slug": "privacy",
+              "source": {
+                "path": "claim_privacy_test.go"
+              }
+            }
+          ],
+          "title": "Scrub sensitive test evidence before emission"
+        }
+      ],
+      "slug": "privacy",
+      "title": "Privacy"
+    },
+    {
+      "kinds": [
+        "sequences"
+      ],
+      "sequences": [
+        {
+          "messages": [
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go test -json -count=1 ./...",
+              "to": "go test -json"
+            },
+            {
+              "from": "go test -json",
+              "kind": "return",
+              "label": "NDJSON event stream",
+              "to": "Developer"
+            },
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "Generate(opts with Stdin)",
+              "to": "Report"
+            },
+            {
+              "from": "Report",
+              "kind": "call",
+              "label": "write claims via os.Root",
+              "to": "Storage"
+            },
+            {
+              "from": "Storage",
+              "kind": "return",
+              "label": "wrote claims/",
+              "to": "Report"
+            },
+            {
+              "from": "Report",
+              "kind": "return",
+              "label": "1 module, 1 claim",
+              "to": "Developer"
+            },
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims check ./...",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "in sync",
+              "to": "Developer"
+            }
+          ],
+          "provenance": [
+            {
+              "claim_id": "RPT-PAIRED",
+              "module_slug": "reporting",
+              "source": {
+                "path": "claim_reporting_test.go"
+              }
+            }
+          ],
+          "title": "Generate and verify synced claims"
+        },
+        {
+          "messages": [
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims diff ./...",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "no changes",
+              "to": "Developer"
+            },
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims diff ./...",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "claim and entity deltas",
+              "to": "Developer"
+            },
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims diff -json ./...",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "JSON delta (has_changes=true)",
+              "to": "Developer"
+            },
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims diff -base claims -head claims-head",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "offline claim and entity deltas",
+              "to": "Developer"
+            }
+          ],
+          "provenance": [
+            {
+              "claim_id": "RPT-DIFF",
+              "module_slug": "reporting",
+              "source": {
+                "path": "claim_reporting_test.go"
+              }
+            }
+          ],
+          "title": "Semantic diff against live tests and offline dirs"
+        },
+        {
+          "messages": [
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims check ./...",
+              "status": "failed",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "exit 1 (drift, disk unchanged)",
+              "status": "failed",
+              "to": "Developer"
+            }
+          ],
+          "provenance": [
+            {
+              "claim_id": "RPT-PAIRED",
+              "module_slug": "reporting",
+              "source": {
+                "path": "claim_reporting_test.go"
+              }
+            }
+          ],
+          "title": "Verify drift detection without mutating disk"
+        }
+      ],
+      "slug": "reporting",
+      "title": "Reporting"
+    },
+    {
+      "entities": [
+        {
+          "attributes": [
+            {
+              "name": "Name",
+              "type": "string"
+            },
+            {
+              "name": "Params",
+              "type": "map"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            },
+            {
+              "name": "Tags",
+              "type": "string[]"
+            }
+          ],
+          "constraints": [
+            {
+              "fields": [
+                "Params"
+              ],
+              "kind": "reject",
+              "label": "unsupported non-JSON struct params"
+            }
+          ],
+          "description": "Parameterized sub-case metadata inside a claim.",
+          "name": "Case",
+          "namespace": "github.com/fmind/go-claims",
+          "provenance": [
+            {
+              "claim_id": "VIEW-SDK",
+              "module_slug": "views",
+              "source": {
+                "path": "claim_views_test.go"
+              }
+            }
+          ]
+        },
+        {
+          "attributes": [
+            {
+              "name": "Slug",
+              "type": "string"
+            },
+            {
+              "name": "Title",
+              "type": "string"
+            },
+            {
+              "name": "Description",
+              "type": "string"
+            }
+          ],
+          "constraints": [
+            {
+              "fields": [
+                "Slug"
+              ],
+              "kind": "reject",
+              "label": "reserved module slugs like readme or index"
+            }
+          ],
+          "description": "Shared report-level metadata for a suite of claims.",
+          "name": "Module",
+          "namespace": "github.com/fmind/go-claims",
+          "provenance": [
+            {
+              "claim_id": "VIEW-SDK",
+              "module_slug": "views",
+              "source": {
+                "path": "claim_views_test.go"
+              }
+            }
+          ]
+        },
+        {
+          "attributes": [
+            {
+              "keys": [
+                "PK"
+              ],
+              "name": "ID",
+              "type": "string"
+            },
+            {
+              "name": "Title",
+              "type": "string"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            },
+            {
+              "name": "Tags",
+              "type": "string[]"
+            }
+          ],
+          "constraints": [
+            {
+              "fields": [
+                "Title"
+              ],
+              "kind": "reject",
+              "label": "blank claim title"
+            },
+            {
+              "fields": [
+                "ID"
+              ],
+              "key": "PK",
+              "kind": "reject",
+              "label": "duplicate claim ID"
+            }
+          ],
+          "description": "Behavioral claim specification metadata.",
+          "name": "Spec",
+          "namespace": "github.com/fmind/go-claims",
+          "provenance": [
+            {
+              "claim_id": "VIEW-SDK",
+              "module_slug": "views",
+              "source": {
+                "path": "claim_views_test.go"
+              }
+            }
+          ]
+        }
+      ],
+      "kinds": [
+        "entities"
+      ],
+      "slug": "sdk",
+      "title": "SDK"
+    },
+    {
+      "kinds": [
+        "sequences"
+      ],
+      "sequences": [
+        {
+          "messages": [
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims generate ./pkg/a",
+              "status": "failed",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "rejected partial run (disk unchanged)",
+              "status": "failed",
+              "to": "Developer"
+            },
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims check ./pkg/a",
+              "status": "failed",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "rejected partial run (disk unchanged)",
+              "status": "failed",
+              "to": "Developer"
+            },
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims generate ./... -- -run TestA",
+              "status": "failed",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "rejected -run (disk unchanged)",
+              "status": "failed",
+              "to": "Developer"
+            }
+          ],
+          "provenance": [
+            {
+              "claim_id": "SEC-PARTIAL",
+              "module_slug": "security",
+              "source": {
+                "path": "claim_security_test.go"
+              }
+            }
+          ],
+          "title": "Reject partial runs without modifying claims"
+        },
+        {
+          "messages": [
+            {
+              "from": "Developer",
+              "kind": "call",
+              "label": "go-claims generate ./...",
+              "status": "failed",
+              "to": "CLI"
+            },
+            {
+              "from": "CLI",
+              "kind": "return",
+              "label": "rejected invalid index.json (disk unchanged)",
+              "status": "failed",
+              "to": "Developer"
+            }
+          ],
+          "provenance": [
+            {
+              "claim_id": "SEC-CONFINE",
+              "module_slug": "security",
+              "source": {
+                "path": "claim_security_test.go"
+              }
+            }
+          ],
+          "title": "Reject tampered index without mutating disk"
+        }
+      ],
+      "slug": "security",
+      "title": "Security"
+    },
+    {
+      "boundaries": [
+        {
+          "capabilities": [
+            "check",
+            "diff",
+            "generate",
+            "help",
+            "preview",
+            "schema",
+            "version"
+          ],
+          "kind": "inbound",
+          "name": "CLI",
+          "peer": "Developer / CI",
+          "provenance": [
+            {
+              "claim_id": "ARCH-BOUNDARIES",
+              "module_slug": "architecture",
+              "source": {
+                "path": "claim_architecture_test.go"
+              }
+            },
+            {
+              "claim_id": "SEC-PARTIAL",
+              "module_slug": "security",
+              "source": {
+                "path": "claim_security_test.go"
+              }
+            }
+          ],
+          "rules": [
+            {
+              "kind": "accept",
+              "label": "prints schema and version cleanly"
+            },
+            {
+              "kind": "reject",
+              "label": "narrowing `-run` flag on `generate`"
+            },
+            {
+              "kind": "reject",
+              "label": "unknown command exits with usage code 2"
+            }
+          ],
+          "transport": "CLI"
+        },
+        {
+          "kind": "outbound",
+          "name": "Go Toolchain",
+          "peer": "go test / list / mod",
+          "provenance": [
+            {
+              "claim_id": "ARCH-BOUNDARIES",
+              "module_slug": "architecture",
+              "source": {
+                "path": "claim_architecture_test.go"
+              }
+            },
+            {
+              "claim_id": "SEC-PARTIAL",
+              "module_slug": "security",
+              "source": {
+                "path": "claim_security_test.go"
+              }
+            }
+          ],
+          "rules": [
+            {
+              "kind": "accept",
+              "label": "runs go list scope and streams go test -json events"
+            },
+            {
+              "kind": "reject",
+              "label": "partial package subset on `check`"
+            },
+            {
+              "kind": "reject",
+              "label": "partial package subset on `generate`"
+            }
+          ],
+          "transport": "subprocess"
+        },
+        {
+          "kind": "store",
+          "name": "Claims Storage",
+          "peer": "Local Repository",
+          "provenance": [
+            {
+              "claim_id": "ARCH-BOUNDARIES",
+              "module_slug": "architecture",
+              "source": {
+                "path": "claim_architecture_test.go"
+              }
+            },
+            {
+              "claim_id": "SEC-CONFINE",
+              "module_slug": "security",
+              "source": {
+                "path": "claim_security_test.go"
+              }
+            }
+          ],
+          "rules": [
+            {
+              "kind": "accept",
+              "label": "writes reports atomically and reads claims/json/ on check"
+            },
+            {
+              "kind": "reject",
+              "label": "escaping `-dir` outside repository root"
+            },
+            {
+              "kind": "reject",
+              "label": "overwriting unowned files"
+            },
+            {
+              "kind": "reject",
+              "label": "symlinked `-dir` output directory"
+            },
+            {
+              "kind": "reject",
+              "label": "tampered `index.json` entries without mutating disk"
+            }
+          ],
+          "transport": "os.Root"
+        }
+      ],
+      "kinds": [
+        "boundaries"
+      ],
+      "slug": "system",
+      "system": "go-claims",
+      "title": "System"
+    }
+  ],
+  "schema_version": 3
+}

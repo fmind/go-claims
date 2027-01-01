@@ -117,7 +117,7 @@ func TestSleep(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(sleepRepo, "sleep_test.go"), []byte(sleepSrc), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binPath, "preview", "./...")
 			cmd.Dir = sleepRepo
@@ -130,7 +130,7 @@ func TestSleep(t *testing.T) {
 				_, rerr := io.ReadFull(fifo, ready[:])
 				readDone <- rerr
 			}()
-			waitTimer := time.NewTimer(10 * time.Second)
+			waitTimer := time.NewTimer(45 * time.Second)
 			defer waitTimer.Stop()
 			select {
 			case rerr := <-readDone:

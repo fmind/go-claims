@@ -1,10 +1,14 @@
 package render_test
 
 import (
+	"bytes"
 	"encoding/json/v2"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -56,6 +60,16 @@ func TestSanitizeMarkdownBody(t *testing.T) {
 			name: "preserves inline code spans",
 			in:   "Use `map[string]int` and `<tag>` literally.",
 			want: "Use `map[string]int` and `<tag>` literally.",
+		},
+		{
+			name: "downgrades active renderer code fences to text",
+			in:   "```mermaid\nflowchart LR\n  A-->B\n```\n\n~~~SVG title\n<svg/>\n~~~",
+			want: "```text\nflowchart LR\n  A-->B\n```\n\n~~~text\n<svg/>\n~~~",
+		},
+		{
+			name: "downgrades math and html fences while preserving go fence",
+			in:   "```math\nx^2\n```\n\n```html\n<b>x</b>\n```\n\n```go\nvar x = 1\n```",
+			want: "```text\nx^2\n```\n\n```text\n<b>x</b>\n```\n\n```go\nvar x = 1\n```",
 		},
 	}
 
@@ -151,6 +165,11 @@ func TestSanitizeMarkdownBodyNeutralizesContainerHeadingsAndFences(t *testing.T)
 			name: "nested list tilde fence inside active list",
 			in:   "10. outer\n    - ~~~",
 			want: "10. outer\n    - \\~\\~\\~",
+		},
+		{
+			name: "lazy continuation inside list escapes 4-space tilde mermaid fence and heading",
+			in:   "- item\nlazy\n    ~~~mermaid\n    flowchart LR\n    A --> B\n    ~~~\n    # Fake Heading",
+			want: "- item\nlazy\n    \\~\\~\\~mermaid\n    flowchart LR\n    A --> B\n    \\~\\~\\~\n    \\# Fake Heading",
 		},
 	}
 
@@ -304,14 +323,46 @@ func TestRenderModuleAndIndexMarkdownAndJSON(t *testing.T) {
 		"- Verified output",
 		"- `role`: `editor`",
 		"- `secret_token`: `***`",
-		"Status: [implemented] | Source: [`rbac_test.go`](../rbac_test.go) | Tags: `rbac` `security`",
+		"Metadata:\n\n- Status: [implemented]\n- Source: [`rbac_test.go`](../rbac_test.go) (`TestAdminPermissions`)\n- Tags: `rbac` `security`",
 	} {
 		if !strings.Contains(gotMD, want) {
 			t.Errorf("module markdown missing %q\nfull:\n%s", want, gotMD)
 		}
 	}
-	if strings.Contains(gotMD, "Metadata:") || strings.Contains(gotMD, "- Source:") || strings.Contains(gotMD, "- Tags:") {
-		t.Errorf("module markdown should use compact footer instead of Metadata block:\n%s", gotMD)
+	if strings.Contains(gotMD, "Status: [implemented] |") {
+		t.Errorf("module markdown should use Metadata block instead of pipe-separated footer:\n%s", gotMD)
+	}
+
+	claimDiags := render.ComputeClaimDiagrams(&model.DiagramsReport{
+		SchemaVersion: model.SchemaVersion,
+		Groups: []model.DiagramGroup{
+			{
+				Slug:  "system",
+				Title: "System",
+				Kinds: []string{"boundaries"},
+				Boundaries: []model.BoundaryFact{{
+					Kind:       model.BoundaryKindInbound,
+					Name:       "API",
+					Peer:       "Client",
+					Rules:      []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}},
+					Provenance: []model.Provenance{{ModuleSlug: "rbac", ClaimID: "RBAC-ADMIN"}},
+				}},
+			},
+			{
+				Slug:  "auth",
+				Title: "Auth",
+				Kinds: []string{"sequences"},
+				Sequences: []model.SequenceFact{{
+					Title:      "Assign role",
+					Messages:   []model.SequenceMessage{{From: "A", Kind: model.MessageKindCall, Label: "call", To: "B"}},
+					Provenance: []model.Provenance{{ModuleSlug: "rbac", ClaimID: "RBAC-ADMIN"}},
+				}},
+			},
+		},
+	})
+	gotMDWithDiags := render.RenderModuleMarkdownWithDiagrams(mod, "/repo", "/repo/claims", nil, claimDiags["rbac"])
+	if !strings.Contains(gotMDWithDiags, "- Diagrams: [Auth](diagrams/auth.md), [System](diagrams/system.md)\n") {
+		t.Errorf("module markdown missing sorted forward Diagrams metadata links:\n%s", gotMDWithDiags)
 	}
 
 	idx := model.IndexReport{
@@ -393,15 +444,15 @@ func TestRenderModuleMarkdownFormatsLargeFloatIntegerPlainly(t *testing.T) {
 						Steps:   []model.StepRecord{},
 					},
 				},
-				DeclaredStatus: model.DeclaredImplemented,
-				ID:             "NUM-1",
-				IDExplicit:     true,
-				IsParametrized: true,
-				Qualname:       "TestNum",
-				Source:         &model.SourceLocation{Path: "claim_num_test.go"},
-				Status:         model.StatusImplemented,
-				Tags:           []string{},
-				Title:          "Large integer",
+				DeclaredStatus:  model.DeclaredImplemented,
+				ID:              "NUM-1",
+				IDExplicit:      true,
+				IsParameterized: true,
+				Qualname:        "TestNum",
+				Source:          &model.SourceLocation{Path: "claim_num_test.go"},
+				Status:          model.StatusImplemented,
+				Tags:            []string{},
+				Title:           "Large integer",
 			},
 		},
 		Counts:        model.StatusCounts{Total: 1, Implemented: 1},
@@ -572,7 +623,7 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RenderJSON(idx) error: %v", err)
 		}
-		if !strings.HasSuffix(got, "\n") || !strings.Contains(got, `"schema_version": 2`) {
+		if !strings.HasSuffix(got, "\n") || !strings.Contains(got, `"schema_version": 3`) {
 			t.Errorf("unexpected index JSON:\n%s", got)
 		}
 	})
@@ -756,13 +807,13 @@ func TestRenderParametrizedCaseDetailsAndOmitted(t *testing.T) {
 			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
 			Claims: []model.ClaimRecord{
 				{
-					ID:             "SH-1",
-					IDExplicit:     true,
-					IsParametrized: true,
-					Title:          "Shared details",
-					DeclaredStatus: model.DeclaredImplemented,
-					Status:         model.StatusImplemented,
-					Source:         &model.SourceLocation{Path: "claim_shared_test.go"},
+					ID:              "SH-1",
+					IDExplicit:      true,
+					IsParameterized: true,
+					Title:           "Shared details",
+					DeclaredStatus:  model.DeclaredImplemented,
+					Status:          model.StatusImplemented,
+					Source:          &model.SourceLocation{Path: "claim_shared_test.go"},
 					Cases: []model.CaseRecord{
 						{Params: map[string]any{"env": "dev"}, Status: model.StatusImplemented, Steps: sharedSteps, Records: sharedRecs},
 						{Params: map[string]any{"env": "prod"}, Status: model.StatusImplemented, Steps: sharedSteps, Records: sharedRecs},
@@ -793,14 +844,14 @@ func TestRenderParametrizedCaseDetailsAndOmitted(t *testing.T) {
 			Counts:        model.StatusCounts{Total: 1, Todo: 1},
 			Claims: []model.ClaimRecord{
 				{
-					ID:             "DS-1",
-					IDExplicit:     true,
-					IsParametrized: true,
-					OmittedCases:   2,
-					Title:          "Distinct details",
-					DeclaredStatus: model.DeclaredImplemented,
-					Status:         model.StatusTodo,
-					Source:         &model.SourceLocation{Path: "claim_distinct_test.go"},
+					ID:              "DS-1",
+					IDExplicit:      true,
+					IsParameterized: true,
+					OmittedCases:    2,
+					Title:           "Distinct details",
+					DeclaredStatus:  model.DeclaredImplemented,
+					Status:          model.StatusTodo,
+					Source:          &model.SourceLocation{Path: "claim_distinct_test.go"},
 					Cases: []model.CaseRecord{
 						{
 							Params:  map[string]any{"env": "prod"},
@@ -941,13 +992,13 @@ func TestRenderParametrizedCaseNameColumnAndLabels(t *testing.T) {
 			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
 			Claims: []model.ClaimRecord{
 				{
-					ID:             "NM-1",
-					IDExplicit:     true,
-					IsParametrized: true,
-					Title:          "Named matrix",
-					DeclaredStatus: model.DeclaredImplemented,
-					Status:         model.StatusImplemented,
-					Source:         &model.SourceLocation{Path: "claim_named_test.go"},
+					ID:              "NM-1",
+					IDExplicit:      true,
+					IsParameterized: true,
+					Title:           "Named matrix",
+					DeclaredStatus:  model.DeclaredImplemented,
+					Status:          model.StatusImplemented,
+					Source:          &model.SourceLocation{Path: "claim_named_test.go"},
 					Cases: []model.CaseRecord{
 						{
 							CaseID: "admin-allowed",
@@ -1014,13 +1065,13 @@ func TestRenderParametrizedCaseNameColumnAndLabels(t *testing.T) {
 			Counts:        model.StatusCounts{Total: 1, Implemented: 1},
 			Claims: []model.ClaimRecord{
 				{
-					ID:             "AN-1",
-					IDExplicit:     true,
-					IsParametrized: true,
-					Title:          "Anon matrix",
-					DeclaredStatus: model.DeclaredImplemented,
-					Status:         model.StatusImplemented,
-					Source:         &model.SourceLocation{Path: "claim_anon_test.go"},
+					ID:              "AN-1",
+					IDExplicit:      true,
+					IsParameterized: true,
+					Title:           "Anon matrix",
+					DeclaredStatus:  model.DeclaredImplemented,
+					Status:          model.StatusImplemented,
+					Source:          &model.SourceLocation{Path: "claim_anon_test.go"},
 					Cases: []model.CaseRecord{
 						{Params: map[string]any{"x": 1}, Status: model.StatusImplemented},
 					},
@@ -1058,8 +1109,8 @@ func TestRenderOverviewColumnsAndCompactFooter(t *testing.T) {
 		if strings.Contains(header, "Section") {
 			t.Fatalf("expected Section column hidden when < 2 distinct sections, got %q", header)
 		}
-		if !strings.Contains(md, "\nStatus: [implemented]\n") || strings.Contains(md, "Source:") || strings.Contains(md, "Tags:") {
-			t.Fatalf("expected bare Status footer without Source/Tags:\n%s", md)
+		if !strings.Contains(md, "\nMetadata:\n\n- Status: [implemented]\n") || strings.Contains(md, "- Source:") || strings.Contains(md, "- Tags:") {
+			t.Fatalf("expected Metadata block with bare Status without Source/Tags:\n%s", md)
 		}
 	})
 
@@ -1080,7 +1131,7 @@ func TestRenderOverviewColumnsAndCompactFooter(t *testing.T) {
 			"| Status        | Section | ID",
 			"| [implemented] | Alpha   | [T-1](#t-1-explicit) | Explicit            |",
 			"| [implemented] | Beta    |                      | [Derived](#derived) |",
-			"Status: [implemented] | Source: [`claim_two_test.go`](../claim_two_test.go) | Tags: `t`",
+			"Metadata:\n\n- Status: [implemented]\n- Source: [`claim_two_test.go`](../claim_two_test.go)\n- Tags: `t`",
 		} {
 			if !strings.Contains(md, want) {
 				t.Errorf("missing %q in markdown:\n%s", want, md)
@@ -1141,13 +1192,13 @@ func TestRenderTableBoundsWideAndLargeParamCells(t *testing.T) {
 		Counts:        model.StatusCounts{Total: 1, Implemented: 1},
 		Claims: []model.ClaimRecord{
 			{
-				ID:             "WIDE-1",
-				IDExplicit:     true,
-				IsParametrized: true,
-				Title:          "Wide matrix",
-				DeclaredStatus: model.DeclaredImplemented,
-				Status:         model.StatusImplemented,
-				Cases:          cases,
+				ID:              "WIDE-1",
+				IDExplicit:      true,
+				IsParameterized: true,
+				Title:           "Wide matrix",
+				DeclaredStatus:  model.DeclaredImplemented,
+				Status:          model.StatusImplemented,
+				Cases:           cases,
 			},
 		},
 	}
@@ -1157,5 +1208,502 @@ func TestRenderTableBoundsWideAndLargeParamCells(t *testing.T) {
 	}
 	if len(md) > 2<<20 {
 		t.Fatalf("wide matrix Markdown grew unexpectedly large: %d bytes", len(md))
+	}
+}
+
+func TestRenderDiagramsMarkdownSanitizesAdversarialMermaidLabels(t *testing.T) {
+	t.Parallel()
+
+	group := model.DiagramGroup{
+		Slug:  "hostile",
+		Title: "Hostile",
+		Kinds: []string{"boundaries", "entities", "packages", "sequences", "states"},
+		Boundaries: []model.BoundaryFact{
+			{
+				Kind:      model.BoundaryKindInbound,
+				Name:      `API | "x"; %%{init:{}}%%`,
+				Peer:      `Client <script>`,
+				Transport: "HTTP",
+				Rules:     []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "accepts valid request"}},
+			},
+			{
+				Kind:      model.BoundaryKindOutbound,
+				Name:      "Webhook",
+				Peer:      `Client <script>`,
+				Transport: "HTTP",
+				Rules:     []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "delivers event"}},
+			},
+			{
+				Kind:      model.BoundaryKindStore,
+				Name:      "Store",
+				Peer:      "Postgres",
+				Transport: "SQL",
+				Rules:     []model.VerifiedRule{{Kind: model.RuleKindReject, Label: "rejects bad row"}},
+			},
+		},
+		Packages: []model.PackagesFact{
+			{
+				Title: `Arch "x"; %%{init:{'theme':'dark'}}%% <script>alert(1)</script><!-- hidden -->`,
+				Packages: []model.PackageInfo{
+					{Path: ".", Layer: 2, LayerName: "Root"},
+					{Path: "internal/a-b", Layer: 1, LayerName: "Mid"},
+					{Path: "internal/a_b", Layer: 1, LayerName: "Mid"},
+					{Path: "subgraph", Layer: 0, LayerName: "Reserved"},
+				},
+				ReducedEdges: []model.PackageEdge{
+					{From: ".", To: "internal/a-b"},
+					{From: ".", To: "internal/a_b"},
+					{From: "internal/a-b", To: "subgraph"},
+				},
+			},
+		},
+		Entities: []model.EntityFact{
+			{
+				Name:      "Record",
+				Namespace: "domain",
+				Attributes: []model.EntityAttribute{
+					{Name: "123-bad", Type: "string"},
+				},
+				Relationships: []model.EntityRelationship{
+					{From: "Record", To: "Address", Label: "billing_address", Optional: true},
+					{From: "Record", To: "ExternalAccount", Label: "account", ForeignKey: true},
+				},
+			},
+		},
+		States: []model.StateFact{
+			{
+				Name: "Mode",
+				Transitions: []model.StateTransition{
+					{From: "end", Trigger: `go; %%{init:{}}%% <script>`, To: "subgraph"},
+					{From: "###", Trigger: "<>", To: "a_b"},
+				},
+			},
+		},
+		Sequences: []model.SequenceFact{
+			{
+				Title: `Seq "1"; %%{init:{}}%% <img src=x>`,
+				Messages: []model.SequenceMessage{
+					{From: "loop", Kind: model.MessageKindCall, Label: "POST /x; <!-- c -->`tick` %%{init:{}}%%", To: "actor"},
+					{From: "actor", Kind: model.MessageKindReturn, Label: "###", To: "loop"},
+					{From: "loop", Kind: model.MessageKindCall, Label: "GET /fail", To: "actor"},
+					{From: "actor", Kind: model.MessageKindReturn, Label: "500", Status: string(model.StepFailed), To: "loop"},
+				},
+				OmittedMessages: 2,
+			},
+		},
+	}
+
+	group.System = "HostileApp"
+	groupMD := render.RenderDiagramGroupMarkdown(group, "/repo", "/repo/claims", nil, true)
+
+	blocks := render.ExtractMermaidBlocks(groupMD)
+	if len(blocks) != 5 {
+		t.Fatalf("got %d mermaid blocks in group page, want 5:\n%s", len(blocks), groupMD)
+	}
+	blockMap := map[string]string{
+		"boundaries": blocks[0],
+		"packages":   blocks[1],
+		"entities":   blocks[2],
+		"states":     blocks[3],
+		"sequence":   blocks[4],
+	}
+	for name, content := range blockMap {
+		for _, forbidden := range []string{"```", "<script>", "<!--", "hidden", "%%"} {
+			if strings.Contains(content, forbidden) {
+				t.Fatalf("%s block leaked %q:\n%s", name, forbidden, content)
+			}
+		}
+	}
+	// Boundaries diagram uses configured system name, cylinder store, and merges bidirectional peers into one node.
+	if !strings.Contains(blockMap["boundaries"], "flowchart LR") || !strings.Contains(blockMap["boundaries"], `system["HostileApp"]`) || !strings.Contains(blockMap["boundaries"], `[("Postgres")]`) {
+		t.Fatalf("boundaries block missing LR custom system or cylinder store:\n%s", blockMap["boundaries"])
+	}
+	if strings.Count(blockMap["boundaries"], `["Client script"]`) != 1 {
+		t.Fatalf("boundaries block should merge bidirectional peer into 1 node:\n%s", blockMap["boundaries"])
+	}
+	pkgMMD := blockMap["packages"]
+	for _, want := range []string{
+		`subgraph layer_2["L2: Root"]`,
+		`root_pkg["root (.)"]`,
+		`subgraph layer_1["L1: Mid"]`,
+		`internal_a_b["internal/a-b"]`,
+		`internal_a_b_2["internal/a_b"]`,
+		`subgraph layer_0["L0: Reserved"]`,
+		`subgraph_node["subgraph"]`,
+		`internal_a_b --> subgraph_node`,
+	} {
+		if !strings.Contains(pkgMMD, want) {
+			t.Fatalf("packages diagram missing %q:\n%s", want, pkgMMD)
+		}
+	}
+	entityMMD := blockMap["entities"]
+	for _, want := range []string{
+		"string f_123_bad",
+		`Address billing_address "nullable"`,
+		`Record ||..|| ExternalAccount : "account"`,
+	} {
+		if !strings.Contains(entityMMD, want) {
+			t.Fatalf("entities diagram missing %q:\n%s", want, entityMMD)
+		}
+	}
+	if strings.Contains(entityMMD, "ExternalAccount account") {
+		t.Fatalf("entities diagram leaked duplicate attribute:\n%s", entityMMD)
+	}
+	seqMMD := blockMap["sequence"]
+	for _, want := range []string{
+		"participant loop_node as loop",
+		"participant actor_node as actor",
+		"loop_node->>+actor_node:",
+		"actor_node-->>loop_node: message",
+		"actor_node--xloop_node: 500",
+		"deactivate actor_node",
+	} {
+		if !strings.Contains(seqMMD, want) {
+			t.Fatalf("sequence diagram missing %q:\n%s", want, seqMMD)
+		}
+	}
+	if !strings.Contains(groupMD, "\nMetadata:\n\n- Packages:") || !strings.Contains(groupMD, "- Omitted: 2") {
+		t.Fatalf("group markdown missing Metadata blocks or Omitted message count:\n%s", groupMD)
+	}
+	validateMermaidWithCLI(t, blockMap)
+}
+
+func TestRenderIndexMarkdownWithDiagramsLinksWithoutDuplication(t *testing.T) {
+	t.Parallel()
+
+	idx := model.IndexReport{
+		SchemaVersion: model.SchemaVersion,
+		Markdown:      true,
+		DiagramsJSON:  "json/diagrams.json",
+		Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+		Modules: []model.ModuleSummary{
+			{Slug: "arch", Title: "Arch", JSON: "json/arch.json", Markdown: "arch.md", Counts: model.StatusCounts{Total: 1, Implemented: 1}},
+		},
+		Diagrams: []model.DiagramSummary{
+			{Slug: "packages", Title: "Packages", Claims: 1, Kinds: []string{"packages"}, Markdown: "diagrams/packages.md"},
+		},
+	}
+	diag := &model.DiagramsReport{
+		SchemaVersion: model.SchemaVersion,
+		Groups: []model.DiagramGroup{
+			{
+				Slug:  "packages",
+				Title: "Packages",
+				Kinds: []string{"packages"},
+				Packages: []model.PackagesFact{
+					{
+						Title:      "Package Architecture",
+						Packages:   []model.PackageInfo{{Path: ".", Layer: 0, LayerName: "Core", Description: "Core SDK."}},
+						Policies:   []string{"zero external dependencies"},
+						Provenance: []model.Provenance{{ModuleSlug: "arch", ClaimID: "ARCH-1"}},
+					},
+				},
+			},
+		},
+	}
+	anchors := map[string]map[string]string{
+		"arch": {"ARCH-1": "arch-1-core"},
+	}
+
+	got := render.RenderIndexMarkdownWithDiagrams(idx, diag, anchors, true, "Order service living specs.")
+	if !strings.Contains(got, "Order service living specs.\n\nSee [CONTEXT.md](CONTEXT.md)") {
+		t.Fatalf("missing context lead summary in claims/README.md:\n%s", got)
+	}
+	unsafeLead := render.RenderIndexMarkdownWithDiagrams(idx, diag, anchors, true, "<!--x-->~~~mermaid")
+	if strings.Contains(unsafeLead, "~~~mermaid") {
+		t.Fatalf("active fence leaked into claims/README.md lead summary:\n%s", unsafeLead)
+	}
+	if strings.Contains(got, "```mermaid") {
+		t.Fatalf("README must link to diagrams/<group>.md without duplicating Mermaid fences:\n%s", got)
+	}
+	for _, want := range []string{
+		"## Diagrams",
+		"| Group",
+		"| Claims |",
+		"[Packages](diagrams/packages.md)",
+		"`packages`",
+		"1 package, 0 imports, 1 policy",
+		"|      1 |",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("README missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "[ARCH-1](arch.md#arch-1-core)") {
+		t.Fatalf("README diagrams table should use compact Claims counts instead of inline provenance links:\n%s", got)
+	}
+}
+
+func validateMermaidWithCLI(t *testing.T, files map[string]string) {
+	t.Helper()
+	mermaidBin, err := exec.LookPath("mermaid")
+	if err != nil {
+		if os.Getenv("GO_CLAIMS_REQUIRE_MERMAID") == "1" {
+			t.Fatalf("mermaid CLI required by GO_CLAIMS_REQUIRE_MERMAID=1: %v", err)
+		}
+		t.Skip("mermaid CLI not found in PATH")
+	}
+	for name, src := range files {
+		cmd := exec.CommandContext(t.Context(), mermaidBin, "render", "--format", "svg", "--warnings")
+		cmd.Stdin = strings.NewReader(src)
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		if runErr := cmd.Run(); runErr != nil {
+			t.Fatalf("mermaid render failed for %s: %v\nstderr:\n%s\nsource:\n%s", name, runErr, errBuf.String(), src)
+		}
+		if warn := strings.TrimSpace(errBuf.String()); warn != "" {
+			t.Fatalf("mermaid render emitted warnings for %s:\n%s\nsource:\n%s", name, warn, src)
+		}
+		if !strings.Contains(outBuf.String(), "<svg") {
+			t.Fatalf("mermaid render did not emit SVG for %s", name)
+		}
+	}
+}
+
+func TestCommittedDiagramsPassMermaidCLI(t *testing.T) {
+	t.Parallel()
+
+	claimsDir := filepath.Join("..", "..", "claims")
+	mdPaths, err := filepath.Glob(filepath.Join(claimsDir, "diagrams", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mdPaths) == 0 {
+		t.Fatalf("no diagram markdown files found under %s", claimsDir)
+	}
+
+	files := make(map[string]string)
+	for _, p := range mdPaths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		blocks := render.ExtractMermaidBlocks(string(raw))
+		for i, blk := range blocks {
+			rel, _ := filepath.Rel(claimsDir, p)
+			files[filepath.ToSlash(rel)+"#block-"+strconv.Itoa(i+1)] = blk
+		}
+	}
+	if len(files) == 0 {
+		t.Fatalf("no mermaid blocks found across %v", mdPaths)
+	}
+	validateMermaidWithCLI(t, files)
+}
+
+func TestRenderIndexAndDiagramsMarkdownWithAllViewDetails(t *testing.T) {
+	t.Parallel()
+
+	prov := []model.Provenance{{ModuleSlug: "orders", ClaimID: "ORD-1", Source: &model.SourceLocation{Path: "claim_orders_test.go"}}}
+	idx := model.IndexReport{
+		SchemaVersion: model.SchemaVersion,
+		Markdown:      true,
+		DiagramsJSON:  "json/diagrams.json",
+		Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+		Modules: []model.ModuleSummary{
+			{Slug: "orders", Title: "Orders", JSON: "json/orders.json", Markdown: "orders.md", Counts: model.StatusCounts{Total: 1, Implemented: 1}},
+		},
+	}
+	group := model.DiagramGroup{
+		Slug:  "orders",
+		Title: "Orders",
+		Kinds: []string{"boundaries", "entities", "sequences", "states"},
+		Boundaries: []model.BoundaryFact{
+			{
+				Kind:         model.BoundaryKindInbound,
+				Name:         "Orders API",
+				Peer:         "Client",
+				Transport:    "HTTP",
+				Capabilities: []string{"POST /orders"},
+				Rules:        []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "creates order"}},
+				Provenance:   prov,
+			},
+		},
+		Entities: []model.EntityFact{
+			{
+				Name:        "User",
+				Description: "Customer account.",
+				Attributes:  []model.EntityAttribute{{Name: "id", Type: "string", Keys: []string{"PK"}}},
+				Provenance:  prov,
+			},
+			{
+				Name: "Order",
+				Attributes: []model.EntityAttribute{
+					{Name: "id", Type: "string", Keys: []string{"PK"}},
+					{Name: "user_id", Type: "string", Keys: []string{"FK"}},
+				},
+				Relationships: []model.EntityRelationship{
+					{From: "Order", To: "User", Label: "owner", TargetField: "id", Optional: true},
+					{From: "Order", To: "User", Label: "watchers", TargetField: "id", Many: true},
+					{From: "Order", To: "User", Label: "creator", TargetField: "id"},
+				},
+				Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindReject, Label: "blank id", Fields: []string{"id"}, Key: "PK"}},
+				Provenance:  prov,
+			},
+		},
+		States: []model.StateFact{
+			{
+				Name:            "Status",
+				UnreachedStates: []string{"cancelled"},
+				Transitions: []model.StateTransition{
+					{From: "[*]", Trigger: "create", To: "draft", Provenance: prov},
+					{From: "draft", Trigger: "pay", To: "paid", Provenance: prov},
+					{From: "paid", Trigger: "cancel", To: "paid", Rejected: true, Provenance: prov},
+					{From: "paid", Trigger: "archive", To: "[*]", Terminal: true, Provenance: prov},
+				},
+				Provenance: prov,
+			},
+		},
+		Sequences: []model.SequenceFact{
+			{
+				Title: "Checkout",
+				Messages: []model.SequenceMessage{
+					{From: "Client", Kind: model.MessageKindCall, Label: "POST /orders", To: "API"},
+					{From: "API", Kind: model.MessageKindReturn, Label: "500", Status: string(model.StepFailed), To: "Client"},
+				},
+				Provenance: prov,
+			},
+		},
+	}
+	group.System = "OrderApp"
+	diag := &model.DiagramsReport{
+		SchemaVersion: model.SchemaVersion,
+		Groups:        []model.DiagramGroup{group},
+	}
+	anchors := map[string]map[string]string{"orders": {"ORD-1": "ord-1-checkout"}}
+	readme := render.RenderIndexMarkdownWithDiagrams(idx, diag, anchors, false, "")
+	if strings.Contains(readme, "```mermaid") {
+		t.Fatalf("README must not duplicate Mermaid blocks:\n%s", readme)
+	}
+	for _, want := range []string{
+		"[Orders](diagrams/orders.md)",
+		"1 boundary, 2 entities, 1 constraint, 1 state diagram (3 transitions, 1 rejected guard, 1 unreached state), 1 sequence (2 messages)",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Fatalf("README missing %q:\n%s", want, readme)
+		}
+	}
+
+	groupMD := render.RenderDiagramGroupMarkdown(group, "/repo", "/repo/claims", anchors, true)
+	for _, want := range []string{
+		"# Orders",
+		"[Claims](../README.md)",
+		"[CONTEXT.md](../CONTEXT.md)",
+		`system["OrderApp"]`,
+		"[ORD-1](../orders.md#ord-1-checkout)",
+		"[`claim_orders_test.go`](../../claim_orders_test.go)",
+		"Unreached declared states: `cancelled`",
+		"rejected (unchanged)",
+		"terminal",
+		"- Errors observed: 1",
+		"participant Client",
+		`||..o|`,
+		`||--o{`,
+		`||--||`,
+	} {
+		if !strings.Contains(groupMD, want) {
+			t.Fatalf("diagrams/orders.md missing %q:\n%s", want, groupMD)
+		}
+	}
+	if strings.Contains(groupMD, "participant Client as Client") {
+		t.Fatalf("diagrams/orders.md emitted redundant participant alias:\n%s", groupMD)
+	}
+	blocks := render.ExtractMermaidBlocks(groupMD)
+	if len(blocks) != 4 {
+		t.Fatalf("got %d mermaid blocks in diagrams/orders.md, want 4", len(blocks))
+	}
+	blockMap := make(map[string]string, len(blocks))
+	for i, blk := range blocks {
+		blockMap["block-"+strconv.Itoa(i+1)] = blk
+	}
+	validateMermaidWithCLI(t, blockMap)
+
+	// RenderDiffMarkdown escapes hostile HTML in Title, Status, and Detail cleanly, and renders ClaimsChanged + Detail column.
+	diffMD := render.RenderDiffMarkdown(model.SemanticDiff{
+		HasChanges: true,
+		ClaimsAdded: []model.ClaimDiffEntry{
+			{ModuleSlug: "orders", ID: "ORD-2", Status: model.ClaimStatus("implemented](javascript:alert(1))<script>"), Title: "Pay <script>alert(1)</script>"},
+		},
+		ClaimsChanged: []model.ClaimDiffEntry{
+			{ModuleSlug: "orders", ID: "ORD-1", Status: model.StatusImplemented, Title: "Checkout", Detail: "title, tags (+1)"},
+		},
+		DiagramChanges: []model.DiagramChange{
+			{Action: "changed", Group: "orders", Kind: "entities", Item: "Order", Detail: "attributes (+1)"},
+		},
+	})
+	for _, want := range []string{"## Claims", "**Added**", "**Changed**", "title, tags (+1)", "## Diagrams", "| Detail", "attributes (+1)", `implemented\](`} {
+		if !strings.Contains(diffMD, want) {
+			t.Fatalf("RenderDiffMarkdown missing %q:\n%s", want, diffMD)
+		}
+	}
+	if strings.Contains(diffMD, "<script>") {
+		t.Fatalf("RenderDiffMarkdown leaked raw script tag:\n%s", diffMD)
+	}
+}
+
+func TestRenderIndentedFenceEscapeAndOpenItemsBeforeDiagrams(t *testing.T) {
+	t.Parallel()
+
+	// Lazy-list lines starting with | or [ref]: followed by a blank line and 4/5-space fences
+	// must never emit unescaped ~~~mermaid/~~~html fences or unescaped indented headings.
+	mod := model.ModuleReport{
+		SchemaVersion: model.SchemaVersion,
+		Slug:          "esc",
+		Title:         "Escape",
+		Counts:        model.StatusCounts{Total: 1, Implemented: 1},
+		Claims: []model.ClaimRecord{
+			{
+				ID:             "ESC-1",
+				IDExplicit:     true,
+				Title:          "List fence hardening",
+				DeclaredStatus: model.DeclaredImplemented,
+				Status:         model.StatusImplemented,
+				Summary:        "- list item\n| lazy line\n\n    ~~~mermaid\n    flowchart LR\n      A-->B\n    ~~~\n\n- second item\n[ref]: https://example.com\n\n     # Injected Heading\n     ~~~html\n     <script>alert(1)</script>\n     ~~~\n\n-   third item\n# pre-escaped lazy line\n\n    # Injected Lazy Heading",
+				Cases:          []model.CaseRecord{{Status: model.StatusImplemented}},
+			},
+		},
+	}
+	md := render.RenderModuleMarkdown(mod, "/repo", "/repo/claims", nil)
+	for _, bad := range []string{"~~~mermaid", "~~~html", "<script>alert(1)</script>", "\n     # Injected Heading", "\n    # Injected Lazy Heading"} {
+		if strings.Contains(md, bad) {
+			t.Fatalf("rendered markdown leaked %q:\n%s", bad, md)
+		}
+	}
+
+	// Open Items must appear ABOVE Diagrams in claims/README.md.
+	reason := "wip"
+	idx := model.IndexReport{
+		SchemaVersion: model.SchemaVersion,
+		Markdown:      true,
+		DiagramsJSON:  "json/diagrams.json",
+		Counts:        model.StatusCounts{Total: 2, Implemented: 1, Todo: 1},
+		Modules: []model.ModuleSummary{
+			{Slug: "esc", Title: "Escape", JSON: "json/esc.json", Markdown: "esc.md", Counts: model.StatusCounts{Total: 2, Implemented: 1, Todo: 1}},
+		},
+		OpenItems: []model.OpenItem{
+			{ID: "ESC-TODO", IDExplicit: true, ModuleSlug: "esc", ModuleTitle: "Escape", Status: model.StatusTodo, Title: "Pending", Reason: &reason},
+		},
+		Diagrams: []model.DiagramSummary{
+			{Slug: "sys", Title: "System", Claims: 1, Kinds: []string{"boundaries"}, Markdown: "diagrams/sys.md"},
+		},
+	}
+	diag := &model.DiagramsReport{
+		SchemaVersion: model.SchemaVersion,
+		Groups: []model.DiagramGroup{
+			{
+				Slug:  "sys",
+				Title: "System",
+				Kinds: []string{"boundaries"},
+				Boundaries: []model.BoundaryFact{
+					{Kind: model.BoundaryKindInbound, Name: "CLI", Peer: "User", Transport: "CLI", Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}}},
+				},
+			},
+		},
+	}
+	readme := render.RenderIndexMarkdownWithDiagrams(idx, diag, nil, false, "")
+	openPos := strings.Index(readme, "## Open Items")
+	diagPos := strings.Index(readme, "## Diagrams")
+	if openPos < 0 || diagPos < 0 || openPos >= diagPos {
+		t.Fatalf("expected ## Open Items before ## Diagrams in README (open=%d diag=%d):\n%s", openPos, diagPos, readme)
 	}
 }

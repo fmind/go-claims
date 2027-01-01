@@ -40,23 +40,23 @@ type Params map[string]any //allow:dynamic-map public API for arbitrary paramete
 
 // MaskedValue wraps a sensitive value so it always renders as "***" and scrubs matching text.
 type MaskedValue struct {
-	raw any
+	secret any
 }
 
 // Mask wraps a sensitive value so it renders as "***" and scrubs errors, notes, steps, and params.
 func Mask(v any) MaskedValue {
-	return MaskedValue{raw: v}
+	return MaskedValue{secret: v}
 }
 
 func unwrapMaskedValue(v any) (any, bool) {
 	switch m := v.(type) {
 	case MaskedValue:
-		return m.raw, true
+		return m.secret, true
 	case *MaskedValue:
 		if m == nil {
 			return nil, true
 		}
-		return m.raw, true
+		return m.secret, true
 	default:
 		return nil, false
 	}
@@ -135,6 +135,7 @@ type claimMeta struct {
 	title       string
 	summary     string
 	source      *model.SourceLocation
+	repoRoot    string
 	qualname    string
 }
 
@@ -169,7 +170,7 @@ func (s Section) Test(t *testing.T, spec Spec, fn func(c *C)) {
 	runTest(t, "claims.Section.Test", s.module, &s, spec, fn, 2)
 }
 
-func buildClaimMeta(tName string, mod Module, sec *Section, spec Spec, callerFile string, callerLine int, relSource string, scrubber *sanitize.PathScrubber) (claimMeta, error) {
+func buildClaimMeta(tName string, mod Module, sec *Section, spec Spec, callerFile string, callerLine int, repoRoot, relSource string, scrubber *sanitize.PathScrubber) (claimMeta, error) {
 	if sanitize.HasUnsafeUnicode(relSource) {
 		return claimMeta{}, fmt.Errorf("source path %q contains unsafe Unicode", relSource)
 	}
@@ -234,6 +235,7 @@ func buildClaimMeta(tName string, mod Module, sec *Section, spec Spec, callerFil
 		title:       title,
 		summary:     sanitize.SanitizeDocstring(spec.Description, scrubber),
 		source:      &model.SourceLocation{Path: relSource, Line: callerLine},
+		repoRoot:    repoRoot,
 		qualname:    tName,
 	}, nil
 }
@@ -264,14 +266,14 @@ func runTest(t *testing.T, caller string, mod Module, sec *Section, spec Spec, f
 		RepoRoot: repoRoot,
 	})
 
-	meta, err := buildClaimMeta(t.Name(), mod, sec, spec, callerFile, callerLine, relSource, scrubber)
+	meta, err := buildClaimMeta(t.Name(), mod, sec, spec, callerFile, callerLine, repoRoot, relSource, scrubber)
 	if err != nil {
 		t.Fatalf("%s: %v", caller, err)
 	}
 
 	col := newCollector(scrubber, nil)
 	c := &C{
-		TB:             t,
+		testingTB:      t,
 		t:              t,
 		col:            col,
 		meta:           meta,
@@ -315,6 +317,10 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 		return
 	}
 
+	unregisterSink := model.RegisterSemanticSink(c, claimSink{c: c})
+	// Register sink cleanup before emitEvent so LIFO t.Cleanup unregisters after emitEvent finishes.
+	t.Cleanup(unregisterSink)
+
 	t.Cleanup(func() {
 		// If this claim spawned sub-cases via c.Case, each sub-case emitted its own event.
 		// Still emit a broken event when the parent body itself failed (e.g. second-case validation or parent Fatal).
@@ -337,6 +343,7 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 	finished := false
 	defer func() {
 		if r := recover(); r != nil {
+			c.col.harvestEntry("", r)
 			msg := fmt.Sprint(r)
 			c.col.recordError("panic: " + msg)
 			t.Fatalf("panic: %s\n%s", c.scrubTestMessage(msg), c.scrubTestMessage(string(debug.Stack())))
@@ -354,7 +361,10 @@ func runClaimBody(t *testing.T, c *C, isSubCase bool, fn func(c *C)) {
 
 func runTodoIsolated(c *C, fn func(c *C)) (model.ClaimStatus, string) {
 	var panicked bool
-	todoCtx, todoCancel := context.WithCancel(c.TB.Context())
+	unregisterSink := model.RegisterSemanticSink(c, claimSink{c: c})
+	defer unregisterSink()
+
+	todoCtx, todoCancel := context.WithCancel(c.testingTB.Context())
 	defer todoCancel()
 	c.todoMu.Lock()
 	c.todoCtx = todoCtx
@@ -385,6 +395,7 @@ func runTodoIsolated(c *C, fn func(c *C)) (model.ClaimStatus, string) {
 					defer close(cdone)
 					defer func() {
 						if cr := recover(); cr != nil {
+							c.col.harvestEntry("", cr)
 							c.recordFailMsg(fmt.Sprint(cr))
 						}
 					}()
@@ -396,6 +407,7 @@ func runTodoIsolated(c *C, fn func(c *C)) (model.ClaimStatus, string) {
 		defer func() {
 			if r := recover(); r != nil {
 				panicked = true
+				c.col.harvestEntry("", r)
 				c.recordFailMsg(fmt.Sprint(r))
 			}
 		}()
@@ -474,13 +486,23 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 		caseID = sanitize.SanitizeSingleLine(c.caseName, scrubber, sanitize.MaxStringLen, secrets)
 	}
 
+	sem, _, semErr := c.col.freezeSemantics(c.meta.moduleSlug, status == model.StatusImplemented)
+	if semErr != nil {
+		msg := sanitize.SanitizeSingleLine("claims: invalid semantic diagram data: "+semErr.Error(), scrubber, sanitize.MaxStringLen, secrets)
+		if status != model.StatusBroken {
+			status = model.StatusBroken
+			reasonPtr = &msg
+		}
+		t.Error(msg)
+	}
+
 	ev := model.WireEvent{
 		BaseDeclaredStatus: c.baseStatus,
 		CaseID:             caseID,
 		ClaimID:            c.meta.claimID,
 		DeclaredStatus:     c.declaredStatus,
 		IDExplicit:         c.meta.idExplicit,
-		IsParametrized:     c.isCase,
+		IsParameterized:    c.isCase,
 		ModuleDescription:  c.meta.moduleDesc,
 		ModuleSlug:         c.meta.moduleSlug,
 		ModuleTitle:        c.meta.moduleTitle,
@@ -490,6 +512,7 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 		Records:            c.col.freezeRecords(),
 		Section:            c.meta.section,
 		SectionDescription: c.meta.sectionDesc,
+		Semantics:          sem,
 		Source:             c.meta.source,
 		Status:             status,
 		Steps:              c.col.freezeSteps(),
@@ -519,6 +542,13 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 		if chunk == "" {
 			chunk = rest
 		}
+		// Keep chunk boundaries off trailing whitespace because cmd/test2json trims === ATTR lines.
+		if len(chunk) < len(rest) {
+			trimmed := strings.TrimRight(chunk, " \t")
+			if trimmed != "" {
+				chunk = trimmed
+			}
+		}
 		chunks = append(chunks, chunk)
 		rest = rest[len(chunk):]
 	}
@@ -528,15 +558,19 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 }
 
 func normalizeEntry(key string, value any, scrubber *sanitize.PathScrubber, secrets map[string]struct{}) (cleanKey string, normVal any, ok bool, err error) {
-	cleanKey = sanitize.SanitizeSingleLine(key, scrubber, sanitize.MaxRawCaptureLen, nil)
+	unclippedKey := sanitize.StripHTMLComments(sanitize.StripUnsafeUnicode(key, false))
+	cleanKey = sanitize.SanitizeSingleLine(unclippedKey, scrubber, sanitize.MaxRawCaptureLen, nil)
 	if cleanKey == "" {
-		sanitize.HarvestSecrets(value, secrets, key, unwrapMaskedValue)
+		sanitize.HarvestSecrets(value, secrets, unclippedKey, unwrapMaskedValue)
 		return "", nil, false, nil
 	}
-	forceMask := sanitize.ShouldMaskEntry(key, value, unwrapMaskedValue)
+	clippedKey := sanitize.SanitizeSingleLine(unclippedKey, scrubber, sanitize.MaxKeyLen, nil)
+	forceMask := sanitize.ShouldMaskEntry(key, value, unwrapMaskedValue) ||
+		sanitize.ShouldMaskEntry(unclippedKey, value, unwrapMaskedValue) ||
+		sanitize.ShouldMaskEntry(clippedKey, value, unwrapMaskedValue)
 	normVal, err = sanitize.NormalizeValue(value, scrubber, forceMask, secrets, sanitize.MaxRawCaptureLen, unwrapMaskedValue)
 	if err != nil {
-		sanitize.HarvestSecrets(value, secrets, key, unwrapMaskedValue)
+		sanitize.HarvestSecrets(value, secrets, unclippedKey, unwrapMaskedValue)
 		return "", nil, false, err
 	}
 	return cleanKey, normVal, true, nil

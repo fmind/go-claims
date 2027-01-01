@@ -40,10 +40,11 @@ var narrowingFlags = map[string]struct{}{
 }
 
 var buildFlagNames = map[string]struct{}{
-	"tags":    {},
-	"mod":     {},
-	"modfile": {},
-	"overlay": {},
+	"tags":     {},
+	"mod":      {},
+	"modfile":  {},
+	"overlay":  {},
+	"workfile": {},
 }
 
 var boolBuildFlagNames = map[string]struct{}{

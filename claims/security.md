@@ -1,61 +1,86 @@
 # Security
 
-Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and partial-run guards.
+Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and compile-time plus AST hygiene gates.
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
-|     3 |           3 |    0 |       0 |      0 |
+|     4 |           4 |    0 |       0 |      0 |
 
 ## Overview
 
-| Status        | ID                                                                                                                                         | Title                                                                                                               | Source                                                |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| [implemented] | [SEC-CONFINE](#sec-confine-output-directories-stay-confined-via-osroot-refuse-symlinks-and-unowned-overwrites-and-reject-tampered-indexes) | Output directories stay confined via `os.Root`, refuse symlinks and unowned overwrites, and reject tampered indexes | [`claim_security_test.go`](../claim_security_test.go) |
-| [implemented] | [SEC-MARKDOWN](#sec-markdown-hostile-html-images-and-non-https-links-are-neutralized-in-markdown-while-json-stays-plain)                   | Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON stays plain                        | [`claim_security_test.go`](../claim_security_test.go) |
-| [implemented] | [SEC-PARTIAL](#sec-partial-filtered-or-partial-runs-refuse-to-overwrite-claims-under-generate-and-fail-closed-under-check)                 | Filtered or partial runs refuse to overwrite `claims/` under `generate` and fail closed under `check`               | [`claim_security_test.go`](../claim_security_test.go) |
+| Status        | ID                                                                                           | Title                                                               | Source                                                                                       |
+| ------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [implemented] | [SEC-CONFINE](#sec-confine-storage-stays-confined-via-osroot-and-rejects-tampering)          | Storage stays confined via `os.Root` and rejects tampering          | [`claim_security_test.go`](../claim_security_test.go) (`TestSecConfinementAndTamperedIndex`) |
+| [implemented] | [SEC-HYGIENE](#sec-hygiene-hygiene-gates-reject-outer-testingt-bypasses-and-unclaimed-tests) | Hygiene gates reject outer `testing.T` bypasses and unclaimed tests | [`claim_security_test.go`](../claim_security_test.go) (`TestSecClaimTestHygieneGate`)        |
+| [implemented] | [SEC-MARKDOWN](#sec-markdown-markdown-neutralizes-active-html-links-and-renderer-fences)     | Markdown neutralizes active HTML, links, and renderer fences        | [`claim_security_test.go`](../claim_security_test.go) (`TestSecMarkdownSafety`)              |
+| [implemented] | [SEC-PARTIAL](#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims)    | Filtered or partial runs fail closed without modifying claims       | [`claim_security_test.go`](../claim_security_test.go) (`TestSecPartialRunGuards`)            |
 
-## SEC-CONFINE: Output directories stay confined via `os.Root`, refuse symlinks and unowned overwrites, and reject tampered indexes
+## SEC-CONFINE: Storage stays confined via `os.Root` and rejects tampering
 
 All file operations run through `os.Root` with `Lstat` checks, failing closed on escaping `-dir` paths, symlinks, unowned files, and path-traversal index entries.
 
 Steps:
 
-- [x] Reject escaping and symlinked `-dir` values
-- [x] Refuse overwriting unowned files and tampered index.json entries
+- [x] boundary: Claims Storage
+  - [x] reject: escaping `-dir` outside repository root
+  - [x] reject: symlinked `-dir` output directory
+  - [x] reject: overwriting unowned files
+  - [x] reject: tampered `index.json` entries without mutating disk
 
-Records:
+Metadata:
 
-- `symlink_rejected`: `true`
-- `tampered_index`: `rejected`
+- Status: [implemented]
+- Source: [`claim_security_test.go`](../claim_security_test.go) (`TestSecConfinementAndTamperedIndex`)
+- Tags: `security` `storage`
+- Diagrams: [Security](diagrams/security.md), [System](diagrams/system.md)
 
-Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `security` `storage`
+## SEC-HYGIENE: Hygiene gates reject outer `testing.T` bypasses and unclaimed tests
 
-## SEC-MARKDOWN: Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON stays plain
-
-Markdown rendering escapes raw tags like `<script>` and blocks `javascript:` URLs while keeping safe `https://` links and leaving JSON values unescaped.
+Full-run verification audits test and helper packages with stdlib `go/ast` so outer `testing.T` calls, helper passes, and unclaimed `Test*` functions fail closed, while `c.TB` is unexported at compile time.
 
 Steps:
 
-- [x] Verify active HTML and JS links are escaped in Markdown while JSON stays unescaped
+- [x] reject: renamed outer testing.T call inside claim body
+- [x] reject: passing outer testing.T to helper inside claim body
+- [x] reject: direct c.TB access fails to compile
+- [x] reject: plain non-claim `Test*` function inside `claim_*_test.go`
 
-Records:
+Metadata:
 
-- `html_escaped`: `true`
-- `json_plain`: `true`
+- Status: [implemented]
+- Source: [`claim_security_test.go`](../claim_security_test.go) (`TestSecClaimTestHygieneGate`)
+- Tags: `lifecycle` `security`
 
-Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `markdown` `security`
+## SEC-MARKDOWN: Markdown neutralizes active HTML, links, and renderer fences
 
-## SEC-PARTIAL: Filtered or partial runs refuse to overwrite `claims/` under `generate` and fail closed under `check`
+Markdown rendering escapes raw tags like `<script>`, blocks `javascript:` URLs, and downgrades active renderer code fences (`mermaid`, `html`, `svg`, `math`) to `text` while keeping safe `https://` links and plain JSON values.
+
+Steps:
+
+- [x] accept: escape active HTML and javascript: links in Markdown while keeping JSON plain
+- [x] accept: downgrade active renderer fences to text in Markdown
+
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_security_test.go`](../claim_security_test.go) (`TestSecMarkdownSafety`)
+- Tags: `markdown` `security`
+
+## SEC-PARTIAL: Filtered or partial runs fail closed without modifying claims
 
 Running `generate` or `check` on a subset of packages or with `-run` exits non-zero without altering committed reports.
 
 Steps:
 
-- [x] Generate baseline across two packages and verify partial runs are rejected
+- [x] boundary: Go Toolchain
+  - [x] reject: partial package subset on `generate`
+  - [x] reject: partial package subset on `check`
+- [x] boundary: CLI
+  - [x] reject: narrowing `-run` flag on `generate`
 
-Records:
+Metadata:
 
-- `partial_write`: `refused`
-- `partial_check`: `failed`
-
-Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `cli` `security`
+- Status: [implemented]
+- Source: [`claim_security_test.go`](../claim_security_test.go) (`TestSecPartialRunGuards`)
+- Tags: `cli` `security`
+- Diagrams: [Security](diagrams/security.md), [System](diagrams/system.md)

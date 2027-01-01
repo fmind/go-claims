@@ -15,15 +15,34 @@ import (
 )
 
 const (
-	TruncationMarker  = "... [truncated]"
-	MaxStringLen      = 400
-	MaxRawCaptureLen  = 4096
-	MaxSummaryLen     = 4000
-	MaxStepsPerCase   = 100
-	MaxStepDepth      = 8
-	MaxRecordsPerCase = 50
-	MaxTagsPerEvent   = 64
-	MaxKeyLen         = 128
+	TruncationMarker        = "... [truncated]"
+	MaxStringLen            = 400
+	MaxRawCaptureLen        = 4096
+	MaxSummaryLen           = 4000
+	MaxStepsPerCase         = 100
+	MaxStepDepth            = 8
+	MaxRecordsPerCase       = 50
+	MaxTagsPerEvent         = 64
+	MaxKeyLen               = 128
+	MaxEntitiesPerCase      = 32
+	MaxEntityAttributes     = 64
+	MaxEntityRelationships  = 64
+	MaxRulesPerItem         = 32
+	MaxTransitionsPerCase   = 64
+	MaxStatesPerCase        = 16
+	MaxDeclaredStates       = 64
+	MaxBoundariesPerCase    = 32
+	MaxBoundaryCapabilities = 64
+	MaxSequencesPerCase     = 16
+	MaxMessagesPerSequence  = 64
+	MaxPackagesPerCase      = 8
+	MaxLayerPackages        = 128
+	MaxPackageEdges         = 512
+	MaxPackagePolicies      = 64
+	MaxExternalDeps         = 128
+	MaxPackageExceptions    = 64
+	MaxDiagramGroupLen      = 64
+	MaxGeneratedBaseLen     = 180
 )
 
 var (
@@ -31,9 +50,61 @@ var (
 	ValidSlugRe = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 	reservedSlugs = map[string]struct{}{
-		"context": {},
-		"index":   {},
-		"readme":  {},
+		"context":  {},
+		"diagrams": {},
+		"index":    {},
+		"readme":   {},
+	}
+
+	mermaidReservedIDs = map[string]struct{}{
+		"accdescr":    {},
+		"acctitle":    {},
+		"activate":    {},
+		"actor":       {},
+		"alt":         {},
+		"and":         {},
+		"as":          {},
+		"autonumber":  {},
+		"box":         {},
+		"break":       {},
+		"call":        {},
+		"callback":    {},
+		"class":       {},
+		"classdef":    {},
+		"click":       {},
+		"create":      {},
+		"critical":    {},
+		"cssclass":    {},
+		"deactivate":  {},
+		"default":     {},
+		"destroy":     {},
+		"direction":   {},
+		"else":        {},
+		"end":         {},
+		"flowchart":   {},
+		"graph":       {},
+		"href":        {},
+		"left":        {},
+		"link":        {},
+		"links":       {},
+		"linkstyle":   {},
+		"loop":        {},
+		"namespace":   {},
+		"note":        {},
+		"o":           {},
+		"of":          {},
+		"opt":         {},
+		"option":      {},
+		"over":        {},
+		"par":         {},
+		"participant": {},
+		"rect":        {},
+		"right":       {},
+		"state":       {},
+		"style":       {},
+		"subgraph":    {},
+		"title":       {},
+		"x":           {},
 	}
 
 	ansiRe          = regexp.MustCompile(`\x1b(?:\[[0-?]*[\x20-\x2f]*[\x40-\x7e]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[\x40-\x5a\\-_])`)
@@ -173,13 +244,21 @@ func TruncateText(text string, maxLen int) string {
 	return strings.TrimRightFunc(ClipUTF8(text, keep), unicode.IsSpace) + TruncationMarker
 }
 
-func addDSNScrubbedVariant(candidate string, augmented map[string]struct{}) {
+func addDSNScrubbedVariant(candidate string, scrubber *PathScrubber, augmented map[string]struct{}) {
 	dsnScrubbed := ScrubDSNCredentials(candidate)
 	if dsnScrubbed == candidate {
 		return
 	}
-	if _, after, ok := strings.Cut(dsnScrubbed, RedactedPlaceholder+"@"); ok && after != "" {
-		augmented[dsnScrubbed] = struct{}{}
+	if _, rest, ok := strings.Cut(dsnScrubbed, "://"); ok {
+		rest = strings.TrimPrefix(rest, RedactedPlaceholder+"@")
+		if rest != "" {
+			augmented[dsnScrubbed] = struct{}{}
+			if pathScrubbed := scrubber.Scrub(dsnScrubbed); pathScrubbed != dsnScrubbed && len(pathScrubbed) >= MinTransientSecretLen {
+				if _, isBare := barePathPlaceholders[pathScrubbed]; !isBare {
+					augmented[pathScrubbed] = struct{}{}
+				}
+			}
+		}
 	}
 }
 
@@ -190,12 +269,12 @@ func augmentSecrets(secrets map[string]struct{}, scrubber *PathScrubber) map[str
 	augmented := make(map[string]struct{}, len(secrets))
 	for s := range secrets {
 		augmented[s] = struct{}{}
-		addDSNScrubbedVariant(s, augmented)
+		addDSNScrubbedVariant(s, scrubber, augmented)
 		scrubbed := scrubber.Scrub(s)
 		if scrubbed != s && len(scrubbed) >= MinTransientSecretLen {
 			if _, isBare := barePathPlaceholders[scrubbed]; !isBare {
 				augmented[scrubbed] = struct{}{}
-				addDSNScrubbedVariant(scrubbed, augmented)
+				addDSNScrubbedVariant(scrubbed, scrubber, augmented)
 			}
 		}
 	}
@@ -213,7 +292,7 @@ func ScrubTextMultilineComplete(text string, scrubber *PathScrubber, secrets map
 }
 
 func redactTextMultiline(text string, scrubber *PathScrubber, secrets map[string]struct{}, matchTruncated bool) string {
-	value := ScrubDSNCredentials(scrubber.Scrub(text))
+	value := scrubber.Scrub(ScrubDSNCredentials(text))
 	if len(secrets) > 0 {
 		value = redactOrderedSecrets(value, prepareOrderedSecrets(secrets, scrubber), matchTruncated)
 	}
@@ -221,7 +300,7 @@ func redactTextMultiline(text string, scrubber *PathScrubber, secrets map[string
 }
 
 func sanitizeSingleLineOrdered(text string, scrubber *PathScrubber, maxLen int, ordered []string) string {
-	value := ScrubDSNCredentials(scrubber.Scrub(StripUnsafeUnicode(text, false)))
+	value := scrubber.Scrub(ScrubDSNCredentials(StripUnsafeUnicode(text, false)))
 	if len(ordered) > 0 {
 		value = redactOrderedSecrets(value, ordered, true)
 	}
@@ -237,7 +316,7 @@ func SanitizeSingleLine(text string, scrubber *PathScrubber, maxLen int, secrets
 // SanitizeHeadingText sanitizes authored heading text before JSON and Markdown emission.
 func SanitizeHeadingText(text string, scrubber *PathScrubber, maxLen int) string {
 	cleaned := StripHTMLComments(StripUnsafeUnicode(text, false))
-	return TruncateText(strings.TrimSpace(ScrubDSNCredentials(scrubber.Scrub(cleaned))), maxLen)
+	return TruncateText(strings.TrimSpace(scrubber.Scrub(ScrubDSNCredentials(cleaned))), maxLen)
 }
 
 // SanitizeDocstring sanitizes a multiline doc description for the data model and JSON.
@@ -247,7 +326,7 @@ func SanitizeDocstring(raw string, scrubber *PathScrubber) string {
 		return ""
 	}
 	text := StripHTMLComments(StripUnsafeUnicode(trimmed, true))
-	text = ScrubDSNCredentials(scrubber.Scrub(text))
+	text = scrubber.Scrub(ScrubDSNCredentials(text))
 	text = strings.TrimSpace(multiNewlineRe.ReplaceAllString(text, "\n\n"))
 	return TruncateText(text, MaxSummaryLen)
 }
@@ -286,6 +365,156 @@ func FormatValueDisplay(val any) string {
 func IsReservedSlug(slug string) bool {
 	_, reserved := reservedSlugs[slug]
 	return reserved
+}
+
+// Slugify converts arbitrary text into a lowercase kebab-case slug safe for filenames.
+func Slugify(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "_", "-")
+	s = nonAlnumRe.ReplaceAllString(s, "-")
+	s = multiDashRe.ReplaceAllString(s, "-")
+	return strings.Trim(s, "-")
+}
+
+// SanitizeDiagramGroup normalizes and validates a diagram group slug, falling back to fallback when raw is blank.
+func SanitizeDiagramGroup(raw, fallback string) (string, error) {
+	candidate := strings.TrimSpace(raw)
+	if candidate == "" {
+		candidate = strings.TrimSpace(fallback)
+	}
+	candidate = Slugify(candidate)
+	if candidate == "" || !ValidSlugRe.MatchString(candidate) {
+		return "", fmt.Errorf("invalid diagram group slug %q", raw)
+	}
+	if len(candidate) > MaxDiagramGroupLen {
+		return "", fmt.Errorf("diagram group slug %q exceeds %d bytes", candidate, MaxDiagramGroupLen)
+	}
+	if IsReservedSlug(candidate) {
+		return "", fmt.Errorf("reserved diagram group slug %q", candidate)
+	}
+	return candidate, nil
+}
+
+var titleAcronyms = map[string]string{
+	"api":  "API",
+	"cli":  "CLI",
+	"dag":  "DAG",
+	"er":   "ER",
+	"http": "HTTP",
+	"id":   "ID",
+	"json": "JSON",
+	"mcp":  "MCP",
+	"sdk":  "SDK",
+	"sql":  "SQL",
+	"ui":   "UI",
+	"url":  "URL",
+}
+
+// TitleFromSlug converts a kebab-case slug like "runtime-flows" into "Runtime Flows".
+func TitleFromSlug(slug string) string {
+	parts := strings.Split(slug, "-")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		if acr, ok := titleAcronyms[p]; ok {
+			out = append(out, acr)
+			continue
+		}
+		runes := []rune(p)
+		runes[0] = unicode.ToUpper(runes[0])
+		out = append(out, string(runes))
+	}
+	if len(out) == 0 {
+		return "Diagrams"
+	}
+	return strings.Join(out, " ")
+}
+
+// MermaidID produces a deterministic ASCII identifier safe for Mermaid flowcharts, ER, and state diagrams.
+func MermaidID(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw) + 4)
+	lastUnderscore := false
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastUnderscore = false
+			continue
+		}
+		if b.Len() > 0 && !lastUnderscore {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	id := strings.Trim(b.String(), "_")
+	if id == "" {
+		return "n_item"
+	}
+	if id[0] >= '0' && id[0] <= '9' {
+		id = "n_" + id
+	}
+	if _, reserved := mermaidReservedIDs[strings.ToLower(id)]; reserved {
+		id += "_node"
+	}
+	return id
+}
+
+// TruncateMermaidText bounds label text without bracketed markers that conflict with Mermaid syntax.
+func TruncateMermaidText(text string, maxLen int) string {
+	const ellipsis = "..."
+	if maxLen <= 0 || len(text) <= maxLen {
+		return text
+	}
+	keep := max(0, maxLen-len(ellipsis))
+	return strings.TrimRightFunc(ClipUTF8(text, keep), unicode.IsSpace) + ellipsis
+}
+
+func sanitizeMermaidText(raw string, scrubber *PathScrubber, maxLen int, secrets map[string]struct{}, keepBraces bool) string {
+	clean := StripHTMLComments(StripUnsafeUnicode(raw, false))
+	clean = ScrubTextMultiline(clean, scrubber, secrets)
+	repl := []string{
+		`\`, `/`,
+		`"`, `'`,
+		"|", "/",
+		"&", " and ",
+		"#", "",
+		"<", "",
+		">", "",
+		"`", "",
+		";", ",",
+	}
+	if !keepBraces {
+		repl = append(repl, "{", "", "}", "")
+	}
+	clean = strings.NewReplacer(repl...).Replace(clean)
+	for strings.Contains(clean, "%%") {
+		clean = strings.ReplaceAll(clean, "%%", "% %")
+	}
+	clean = strings.Join(strings.Fields(clean), " ")
+	if maxLen > 0 {
+		clean = TruncateMermaidText(clean, maxLen)
+	}
+	return clean
+}
+
+// MermaidLabel sanitizes text for safe rendering inside Mermaid node labels, titles, and notes.
+func MermaidLabel(raw string, scrubber *PathScrubber, maxLen int, secrets map[string]struct{}) string {
+	return sanitizeMermaidText(raw, scrubber, maxLen, secrets, false)
+}
+
+// MermaidEdgeLabel sanitizes text for Mermaid edge, transition, and sequence labels without syntax breakers,
+// preserving curly braces for Go 1.22 route templates (such as GET /items/{id}) while neutralizing %% directives.
+// Scrubbing runs before replacing colons so DSN credentials and Windows paths redact accurately.
+func MermaidEdgeLabel(raw string, scrubber *PathScrubber, maxLen int, secrets map[string]struct{}) string {
+	scrubbed := ScrubTextMultiline(StripHTMLComments(StripUnsafeUnicode(raw, false)), scrubber, secrets)
+	pre := strings.NewReplacer(
+		"-.->", " to ",
+		"-->", " to ",
+		":", " - ",
+	).Replace(scrubbed)
+	return sanitizeMermaidText(pre, nil, maxLen, nil, true)
 }
 
 // IsClaimTestFilename reports whether sourcePath has a claim_<domain>_test.go basename.

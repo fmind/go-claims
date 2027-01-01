@@ -5,25 +5,30 @@
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "symlink_rejected",
-              "value": true
-            },
-            {
-              "key": "tampered_index",
-              "value": "rejected"
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "reject: escaping `-dir` outside repository root"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: symlinked `-dir` output directory"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: overwriting unowned files"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: tampered `index.json` entries without mutating disk"
+                }
+              ],
               "status": "passed",
-              "title": "Reject escaping and symlinked `-dir` values"
-            },
-            {
-              "status": "passed",
-              "title": "Refuse overwriting unowned files and tampered index.json entries"
+              "title": "boundary: Claims Storage"
             }
           ]
         }
@@ -42,28 +47,66 @@
         "security",
         "storage"
       ],
-      "title": "Output directories stay confined via `os.Root`, refuse symlinks and unowned overwrites, and reject tampered indexes"
+      "title": "Storage stays confined via `os.Root` and rejects tampering"
     },
     {
       "cases": [
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "html_escaped",
-              "value": true
-            },
-            {
-              "key": "json_plain",
-              "value": true
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
               "status": "passed",
-              "title": "Verify active HTML and JS links are escaped in Markdown while JSON stays unescaped"
+              "title": "reject: renamed outer testing.T call inside claim body"
+            },
+            {
+              "status": "passed",
+              "title": "reject: passing outer testing.T to helper inside claim body"
+            },
+            {
+              "status": "passed",
+              "title": "reject: direct c.TB access fails to compile"
+            },
+            {
+              "status": "passed",
+              "title": "reject: plain non-claim `Test*` function inside `claim_*_test.go`"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-HYGIENE",
+      "id_explicit": true,
+      "qualname": "TestSecClaimTestHygieneGate",
+      "section": null,
+      "source": {
+        "path": "claim_security_test.go"
+      },
+      "status": "implemented",
+      "summary": "Full-run verification audits test and helper packages with stdlib `go/ast` so outer `testing.T` calls, helper passes, and unclaimed `Test*` functions fail closed, while `c.TB` is unexported at compile time.",
+      "tags": [
+        "lifecycle",
+        "security"
+      ],
+      "title": "Hygiene gates reject outer `testing.T` bypasses and unclaimed tests"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "accept: escape active HTML and javascript: links in Markdown while keeping JSON plain"
+            },
+            {
+              "status": "passed",
+              "title": "accept: downgrade active renderer fences to text in Markdown"
             }
           ]
         }
@@ -77,33 +120,44 @@
         "path": "claim_security_test.go"
       },
       "status": "implemented",
-      "summary": "Markdown rendering escapes raw tags like `<script>` and blocks `javascript:` URLs while keeping safe `https://` links and leaving JSON values unescaped.",
+      "summary": "Markdown rendering escapes raw tags like `<script>`, blocks `javascript:` URLs, and downgrades active renderer code fences (`mermaid`, `html`, `svg`, `math`) to `text` while keeping safe `https://` links and plain JSON values.",
       "tags": [
         "markdown",
         "security"
       ],
-      "title": "Hostile HTML, images, and non-HTTPS links are neutralized in Markdown while JSON stays plain"
+      "title": "Markdown neutralizes active HTML, links, and renderer fences"
     },
     {
       "cases": [
         {
           "params": {},
           "reason": null,
-          "records": [
-            {
-              "key": "partial_write",
-              "value": "refused"
-            },
-            {
-              "key": "partial_check",
-              "value": "failed"
-            }
-          ],
+          "records": [],
           "status": "implemented",
           "steps": [
             {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "reject: partial package subset on `generate`"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: partial package subset on `check`"
+                }
+              ],
               "status": "passed",
-              "title": "Generate baseline across two packages and verify partial runs are rejected"
+              "title": "boundary: Go Toolchain"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "reject: narrowing `-run` flag on `generate`"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: CLI"
             }
           ]
         }
@@ -122,18 +176,18 @@
         "cli",
         "security"
       ],
-      "title": "Filtered or partial runs refuse to overwrite `claims/` under `generate` and fail closed under `check`"
+      "title": "Filtered or partial runs fail closed without modifying claims"
     }
   ],
   "counts": {
     "broken": 0,
-    "implemented": 3,
+    "implemented": 4,
     "skipped": 0,
     "todo": 0,
-    "total": 3
+    "total": 4
   },
-  "description": "Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and partial-run guards.",
-  "schema_version": 2,
+  "description": "Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and compile-time plus AST hygiene gates.",
+  "schema_version": 3,
   "slug": "security",
   "title": "Security"
 }

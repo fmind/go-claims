@@ -36,7 +36,7 @@ Show
 Sleep 350ms
 Type "go-claims preview -run TestLifeStepsAndNestedRecording . | tail -n 14"
 Enter
-Wait+Screen@45s /Verify nested steps/
+Wait+Screen@45s /Tags:/
 Sleep 2.6s
 
 # Act 2: Verify committed claims match test execution with zero drift.

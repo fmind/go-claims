@@ -2,6 +2,7 @@ package sanitize_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -359,8 +360,8 @@ func TestRecordSecretBudgetCapsLargeMaskedSlice(t *testing.T) {
 		items[i] = "synth-item-" + strings.Repeat("x", 10) + string(rune('a'+(i%26))) + string(rune('0'+(i%10)))
 	}
 	secrets := make(map[string]struct{})
-	if _, err := sanitize.NormalizeValue(testMasked{raw: items}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
-		t.Fatalf("NormalizeValue error: %v", err)
+	if _, err := sanitize.NormalizeValue(testMasked{raw: items}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked); err == nil || !strings.Contains(err.Error(), "exceeded secret-harvesting") {
+		t.Fatalf("NormalizeValue(oversized masked slice) err = %v, want fail-closed secret-harvesting limit error", err)
 	}
 	if len(secrets) > sanitize.MaxSecretHarvestNodes*4 {
 		t.Fatalf("secrets map exceeded bounded budget: got %d entries", len(secrets))
@@ -1360,8 +1361,8 @@ func TestNormalizeMapSecretBudgetIsolationAndCompositeCap(t *testing.T) {
 		"a_secret": big,
 		"z_token":  testMasked{raw: lateSec},
 	}, scrubber, false, secrets, sanitize.MaxStringLen, unwrapTestMasked)
-	if err != nil {
-		t.Fatalf("NormalizeValue error: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "secret-harvesting") {
+		t.Fatalf("expected fail-closed secret-harvesting truncation error on 300-item secret slice, got: %v", err)
 	}
 	if got := sanitize.ScrubSecrets("leak "+lateSec, secrets); strings.Contains(got, lateSec) {
 		t.Fatalf("later sensitive map entry starved by earlier large entry: %q", got)
@@ -1419,4 +1420,486 @@ func TestHarvestSecretsExtractsUnmaskedURLCredentials(t *testing.T) {
 	if got := sanitize.ScrubSecrets("host db.example.invalid/prod", secrets); got != "host db.example.invalid/prod" {
 		t.Fatalf("HarvestSecrets over-redacted non-secret URL host/path: %q", got)
 	}
+}
+
+func TestDiagramSlugMermaidAndFilenameHelpers(t *testing.T) {
+	t.Parallel()
+
+	if got := sanitize.Slugify("  Order_Flow / v2!! "); got != "order-flow-v2" {
+		t.Errorf("Slugify() = %q, want order-flow-v2", got)
+	}
+	if got := sanitize.TitleFromSlug("sdk-http-api"); got != "SDK HTTP API" {
+		t.Errorf("TitleFromSlug() = %q, want SDK HTTP API", got)
+	}
+	if got := sanitize.TitleFromSlug(""); got != "Diagrams" {
+		t.Errorf("TitleFromSlug(\"\") = %q, want Diagrams", got)
+	}
+
+	if got, err := sanitize.SanitizeDiagramGroup("", "orders"); err != nil || got != "orders" {
+		t.Errorf("SanitizeDiagramGroup fallback = (%q, %v), want (orders, nil)", got, err)
+	}
+	if _, err := sanitize.SanitizeDiagramGroup("readme", "orders"); err == nil {
+		t.Error("expected reserved diagram group slug error")
+	}
+	if _, err := sanitize.SanitizeDiagramGroup(strings.Repeat("a", sanitize.MaxDiagramGroupLen+1), "orders"); err == nil {
+		t.Error("expected overlong diagram group slug error")
+	}
+	if _, err := sanitize.SanitizeDiagramGroup("!!!", ""); err == nil {
+		t.Error("expected invalid diagram group slug error")
+	}
+
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{in: "internal/cli", want: "internal_cli"},
+		{in: "123pkg", want: "n_123pkg"},
+		{in: "subgraph", want: "subgraph_node"},
+		{in: "loop", want: "loop_node"},
+		{in: "actor", want: "actor_node"},
+		{in: "!!!", want: "n_item"},
+	} {
+		if got := sanitize.MermaidID(tc.in); got != tc.want {
+			t.Errorf("MermaidID(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	secrets := map[string]struct{}{"synth-mmd-sec-42": {}}
+	raw := `Hello "x" & %#%{init:{'maxTextSize':1}}%#% {break} <!-- hide --> synth-mmd-sec-42 <script>;`
+	gotLabel := sanitize.MermaidLabel(raw, nil, 200, secrets)
+	for _, forbidden := range []string{"%%", "{", "}", "<!--", "hide", "synth-mmd-sec-42", "<script>", `"`, ";", "#"} {
+		if strings.Contains(gotLabel, forbidden) {
+			t.Errorf("MermaidLabel leaked %q in %q", forbidden, gotLabel)
+		}
+	}
+
+	if got := sanitize.MermaidEdgeLabel("GET /items/{id}", nil, 64, nil); got != "GET /items/{id}" {
+		t.Errorf("MermaidEdgeLabel route template = %q, want %q", got, "GET /items/{id}")
+	}
+	if got := sanitize.MermaidEdgeLabel("POST /x; %%{init:{}}%%", nil, 64, nil); strings.Contains(got, "%%") || strings.Contains(got, ";") {
+		t.Errorf("MermaidEdgeLabel leaked directive or semicolon: %q", got)
+	}
+
+	if !sanitize.IsClaimTestFilename("pkg/claim_auth_test.go") {
+		t.Error("expected IsClaimTestFilename true for claim_auth_test.go")
+	}
+	for _, bad := range []string{"auth_test.go", "claim_test.go", "claim___test.go"} {
+		if sanitize.IsClaimTestFilename(bad) {
+			t.Errorf("expected IsClaimTestFilename false for %q", bad)
+		}
+	}
+	if got := sanitize.FormatValueDisplay(map[string]any{"b": 2, "a": 1}); got != `{"a":1,"b":2}` {
+		t.Errorf("FormatValueDisplay(map) = %q", got)
+	}
+}
+
+func TestSafeIdentifierExemptionAndMermaidEdgeHelpers(t *testing.T) {
+	t.Parallel()
+
+	// Narrow value-gated identifier exemption: safe identifier names stay readable.
+	for _, tc := range []struct {
+		key  string
+		val  any
+		want bool
+	}{
+		{key: "cookie_name", val: "session_id", want: false},
+		{key: "auth_header_name", val: "X-API-Key", want: false},
+		{key: "token_env_name", val: "API_TOKEN", want: false},
+		{key: "secret_env_var", val: "APP_SECRET", want: false},
+		// Non-identifier values or broader header/env/cookie keys MUST remain masked.
+		{key: "cookie_name", val: "sid=super-secret-value", want: true},
+		{key: "cookie_name", val: "Bearer abc", want: true},
+		{key: "cookie_name", val: strings.Repeat("a", 65), want: true},
+		{key: "cookie_name", val: testMasked{raw: "session_id"}, want: true},
+		{key: "auth_header", val: "X-API-Key", want: true},
+		{key: "cookie_header", val: "session_id", want: true},
+		{key: "secret_env", val: "APP_SECRET", want: true},
+		{key: "api_key_name", val: "MY_KEY", want: true},
+	} {
+		if got := sanitize.ShouldMaskEntry(tc.key, tc.val, unwrapTestMasked); got != tc.want {
+			t.Errorf("ShouldMaskEntry(%q, %#v) = %v, want %v", tc.key, tc.val, got, tc.want)
+		}
+	}
+
+	// Newly reserved Mermaid IDs must be suffixed with _node.
+	for _, kw := range []string{"as", "call", "default", "href", "left", "o", "of", "over", "right", "x"} {
+		if got := sanitize.MermaidID(kw); got != kw+"_node" {
+			t.Errorf("MermaidID(%q) = %q, want %q", kw, got, kw+"_node")
+		}
+	}
+
+	// MermaidEdgeLabel strips pipes, backslashes, and comments, and scrubs DSN credentials and paths before replacing colons.
+	edge := sanitize.MermaidEdgeLabel(`CLI | run \ path <!-- x -->`, nil, 40, nil)
+	for _, bad := range []string{"|", `\`, "<!--", "x"} {
+		if strings.Contains(edge, bad) {
+			t.Errorf("MermaidEdgeLabel leaked %q in %q", bad, edge)
+		}
+	}
+	winScrubber := sanitize.NewPathScrubber(sanitize.PathConfig{
+		HomeDir:         `C:\Users\Ada`,
+		CaseInsensitive: true,
+	})
+	dsnEdge := sanitize.MermaidEdgeLabel("call https://"+"svc:"+"synth-edge-dsn-9911"+"@api.example.invalid/v1 from "+`C:\Users\Ada\repo`, winScrubber, 120, nil)
+	for _, leaked := range []string{"synth-edge-dsn-9911", `C:\Users\Ada`, `Users\Ada`, ":"} {
+		if strings.Contains(dsnEdge, leaked) {
+			t.Errorf("MermaidEdgeLabel leaked %q in %q", leaked, dsnEdge)
+		}
+	}
+	if !strings.Contains(dsnEdge, "***@api.example.invalid") || !strings.Contains(dsnEdge, "~") {
+		t.Errorf("MermaidEdgeLabel did not preserve scrubbed DSN/home placeholders: %q", dsnEdge)
+	}
+	trunc := sanitize.TruncateMermaidText(strings.Repeat("a", 50), 12)
+	if len(trunc) > 12 || !strings.HasSuffix(trunc, "...") || strings.ContainsAny(trunc, "[]") {
+		t.Errorf("TruncateMermaidText = %q, want <= 12 bytes ending with ... and no brackets", trunc)
+	}
+
+	// HarvestSecrets traverses wrapped errors (fmt.Errorf("%w") / errors.Join) without over-redacting plain errors.
+	secretVal := "demo-wrapped-val"
+	fieldSecretVal := "demo-field-val"
+	wrapped := fmt.Errorf("outer context: %w", &wrappedMaskedError{Inner: testMasked{raw: secretVal}})
+	plainStructWrapped := fmt.Errorf("db fail: %w", &secretFieldError{SecretToken: fieldSecretVal, Msg: "denied"})
+	harvested := make(map[string]struct{})
+	sanitize.HarvestSecrets(wrapped, harvested, "", unwrapTestMasked)
+	sanitize.HarvestSecrets(plainStructWrapped, harvested, "", unwrapTestMasked)
+	if _, ok := harvested[secretVal]; !ok {
+		t.Errorf("HarvestSecrets missed MaskedValue inside wrapped error: %v", harvested)
+	}
+	if _, ok := harvested[fieldSecretVal]; !ok {
+		t.Errorf("HarvestSecrets missed sensitive struct field inside wrapped error: %v", harvested)
+	}
+}
+
+type wrappedMaskedError struct{ Inner any }
+
+func (w *wrappedMaskedError) Error() string { return "wrapped" }
+
+type secretFieldError struct {
+	SecretToken string
+	Msg         string
+}
+
+func (e *secretFieldError) Error() string { return e.Msg + ": " + e.SecretToken }
+
+type unexportedCredError struct {
+	apiKey     string
+	tokenBytes []byte
+	rawSecret  [12]byte
+	nested     *unexportedInnerCred
+	msg        string
+}
+
+type unexportedInnerCred struct {
+	password string
+}
+
+func (e *unexportedCredError) Error() string { return e.msg + ": " + e.apiKey }
+
+func TestHarvestAndRecordUnexportedStructCredentialFields(t *testing.T) {
+	t.Parallel()
+
+	var raw [12]byte
+	copy(raw[:], "demo-raw-val")
+	innerVal := "demo-inner-val"
+	errVal := fmt.Errorf("request failed: %w", &unexportedCredError{
+		apiKey:     "demo-unexp-key-val",
+		tokenBytes: []byte("demo-unexp-bytes-val"),
+		rawSecret:  raw,
+		nested:     &unexportedInnerCred{password: innerVal},
+		msg:        "denied",
+	})
+	harvested := make(map[string]struct{})
+	sanitize.HarvestSecrets(errVal, harvested, "", unwrapTestMasked)
+	for _, want := range []string{
+		"demo-unexp-key-val",
+		"demo-unexp-bytes-val",
+		"demo-raw-val",
+		"demo-inner-val",
+	} {
+		if _, ok := harvested[want]; !ok {
+			t.Errorf("HarvestSecrets missed unexported credential %q: %v", want, harvested)
+		}
+	}
+	if _, ok := harvested["denied"]; ok {
+		t.Errorf("HarvestSecrets over-harvested non-sensitive unexported msg field: %v", harvested)
+	}
+
+	recorded := make(map[string]struct{})
+	if truncated := sanitize.RecordSecret(errVal, recorded, unwrapTestMasked); truncated {
+		t.Fatal("RecordSecret unexpectedly truncated small unexported error struct")
+	}
+	for _, want := range []string{
+		"demo-unexp-key-val",
+		"demo-unexp-bytes-val",
+		"demo-raw-val",
+		"demo-inner-val",
+	} {
+		if _, ok := recorded[want]; !ok {
+			t.Errorf("RecordSecret missed unexported credential %q: %v", want, recorded)
+		}
+	}
+}
+
+type unexportedMaskedBox struct {
+	v any
+	u *url.URL
+}
+
+type demoMasked struct {
+	secret any
+}
+
+func TestRound2SecretHardeningUnexportedMaskedURLTailAndClippedKey(t *testing.T) {
+	t.Parallel()
+
+	// 1. Unexported MaskedValue-like struct and unexported *url.URL are harvested without CanInterface.
+	u := &url.URL{Scheme: "https", User: url.UserPassword("svc", "demo-pw@99:val"), Host: "api.example.invalid", Path: "/v1"}
+	uTok := &url.URL{Scheme: "https", User: url.User("demo-url-tok-val"), Host: "api.example.invalid", Path: "/v2"}
+	box := unexportedMaskedBox{
+		v: demoMasked{secret: "demo-unexp-masked-val"},
+		u: u,
+	}
+	boxTok := unexportedMaskedBox{u: uTok}
+	harvested := make(map[string]struct{})
+	sanitize.HarvestSecrets(box, harvested, "", unwrapTestMasked)
+	sanitize.HarvestSecrets(boxTok, harvested, "", unwrapTestMasked)
+	for _, want := range []string{"demo-unexp-masked-val", "demo-pw@99:val", "demo-pw%4099%3Aval", "demo-url-tok-val"} {
+		if _, ok := harvested[want]; !ok {
+			t.Errorf("HarvestSecrets missed unexported field secret %q: %v", want, harvested)
+		}
+	}
+
+	// 2. 270 non-secret keys sorted before "z_token" must not starve tail harvesting, and oversized tail secrets fail closed.
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{})
+	wideMap := make(map[string]any, 275)
+	for i := range 270 {
+		wideMap[fmt.Sprintf("a_%03d", i)] = fmt.Sprintf("plain-%d", i)
+	}
+	wideMap["z_token"] = "demo-tail-secret-val"
+	tailSecrets := make(map[string]struct{})
+	if _, err := sanitize.NormalizeValue(wideMap, scrubber, false, tailSecrets, sanitize.MaxStringLen, unwrapTestMasked); err != nil {
+		t.Fatalf("NormalizeValue(wideMap) unexpected error: %v", err)
+	}
+	if _, ok := tailSecrets["demo-tail-secret-val"]; !ok {
+		t.Fatalf("tail secret was starved by 270 preceding non-secret keys: %v", tailSecrets)
+	}
+
+	wideMap["zz_secret"] = make([]string, 300)
+	if _, err := sanitize.NormalizeValue(wideMap, scrubber, false, make(map[string]struct{}), sanitize.MaxStringLen, unwrapTestMasked); err == nil {
+		t.Fatal("expected oversized secret in map tail (>32) to fail closed")
+	}
+
+	// 3. Key clipped past MaxKeyLen that loses non-secret suffix ("_count") must still mask its value.
+	clippedKey := "token_" + strings.Repeat("a", 130) + "_count"
+	norm, err := sanitize.NormalizeValue(map[string]any{clippedKey: "demo-clipped-val"}, scrubber, false, make(map[string]struct{}), sanitize.MaxStringLen, unwrapTestMasked)
+	if err != nil {
+		t.Fatalf("NormalizeValue(clippedKey) error: %v", err)
+	}
+	normMap, _ := norm.(map[string]any)
+	for _, v := range normMap {
+		if v != sanitize.RedactedPlaceholder {
+			t.Fatalf("expected clipped sensitive key value masked, got %#v", normMap)
+		}
+	}
+
+	// 4. Unexported and exported *url.URL struct fields harvest query secrets even with malformed sibling params and percent-encoding.
+	type webhookErr struct {
+		endpoint  *url.URL
+		secretURL *url.URL
+	}
+	qTok := "synth-unexp-query-secret-9988"
+	encTok := "synth-enc%2Ftoken%2B77"
+	parsedHook, err := url.Parse("https://api.example.invalid/hook?bad=%ZZ&api_key=" + qTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedEndpoint, err := url.Parse("https://api.example.invalid/v1?a=1;token=" + encTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlSecrets := make(map[string]struct{})
+	sanitize.HarvestSecrets(webhookErr{endpoint: parsedEndpoint, secretURL: parsedHook}, urlSecrets, "", unwrapTestMasked)
+	if got := sanitize.ScrubSecrets("failed "+parsedHook.String()+" "+parsedEndpoint.String(), urlSecrets); strings.Contains(got, qTok) || strings.Contains(got, encTok) || strings.Contains(got, "synth-enc/token+77") {
+		t.Fatalf("URL query secret leaked: %q (secrets=%v)", got, urlSecrets)
+	}
+
+	// 5. Composite slice tail past MaxCollectionItems exhausting node budget fails closed on maps and nested string slices.
+	tailOverflow := make([]any, sanitize.MaxCollectionItems+140)
+	for i := range len(tailOverflow) - 1 {
+		tailOverflow[i] = map[string]any{"a": 1, "b": 2}
+	}
+	tailOverflow[len(tailOverflow)-1] = map[string]any{"api_key": "synth-tail-overflow-sec-5511"}
+	if _, err := sanitize.NormalizeValue(tailOverflow, scrubber, false, make(map[string]struct{}), sanitize.MaxStringLen, unwrapTestMasked); err == nil {
+		t.Fatal("expected composite slice tail budget exhaustion to fail closed")
+	}
+
+	nestedStrTail := make([]any, sanitize.MaxCollectionItems+260)
+	for i := range len(nestedStrTail) - 1 {
+		nestedStrTail[i] = []any{}
+	}
+	dsnTailSec := "synth-dsn-tail-sec-4422"
+	nestedStrTail[len(nestedStrTail)-1] = []string{"postgres://svc:" + dsnTailSec + "@db.invalid/app"}
+	if _, err := sanitize.NormalizeValue(nestedStrTail, scrubber, false, make(map[string]struct{}), sanitize.MaxStringLen, unwrapTestMasked); err == nil {
+		t.Fatal("expected tail budget exhaustion before nested []string DSN to fail closed")
+	}
+
+	// 6. Plain URL strings and *url.Error scrub and harvest sensitive query parameters without userinfo@.
+	qStrSec := "synth-url-err-qtok-6123"
+	uerr := &url.Error{Op: "Get", URL: "https://api.example.invalid/v1/items?api_key=" + qStrSec + "&page=2", Err: errors.New("timeout")}
+	scrubbedURL := sanitize.ScrubDSNCredentials(uerr.Error())
+	if strings.Contains(scrubbedURL, qStrSec) || !strings.Contains(scrubbedURL, "api_key=***&page=2") {
+		t.Fatalf("ScrubDSNCredentials failed to scrub query token: %q", scrubbedURL)
+	}
+	errSecrets := make(map[string]struct{})
+	sanitize.HarvestSecrets(uerr, errSecrets, "", unwrapTestMasked)
+	if got := sanitize.ScrubSecrets("leaked "+qStrSec, errSecrets); strings.Contains(got, qStrSec) {
+		t.Fatalf("HarvestSecrets(*url.Error) missed query token: %q (secrets=%v)", got, errSecrets)
+	}
+
+	// 7. context.Context and *testing.T fields are skipped by secretWalker instead of reflecting into internals.
+	type ctxCarrier struct {
+		ctx context.Context //nolint:containedctx // regression test verifying secretWalker skips context.Context fields
+		tb  testing.TB
+		key string
+	}
+	ctxSec := "synth-ctx-sibling-9901"
+	ctxSecrets := make(map[string]struct{})
+	if trunc := sanitize.RecordSecret(ctxCarrier{ctx: t.Context(), tb: t, key: ctxSec}, ctxSecrets, unwrapTestMasked); trunc {
+		t.Fatal("RecordSecret(ctxCarrier) unexpectedly hit traversal budget")
+	}
+	if _, ok := ctxSecrets[ctxSec]; !ok {
+		t.Fatalf("RecordSecret(ctxCarrier) missed sibling secret %q", ctxSec)
+	}
+}
+
+func TestSecretURLQueryVariantAndFragmentAndWriterOverflow(t *testing.T) {
+	t.Parallel()
+
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo"})
+
+	// 1. Registered secret webhook URL with sensitive query param scrubs the full URL (including secret path/host).
+	webhookURL := "https://hooks.example.invalid/secret-webhook-id-9911?token=synth-wh-tok-7722"
+	secrets := make(map[string]struct{})
+	sanitize.RecordSecret(webhookURL, secrets, unwrapTestMasked)
+	if got := sanitize.ScrubTextMultiline("called "+webhookURL+" ok", scrubber, secrets); got != "called *** ok" {
+		t.Fatalf("secret webhook URL leaked host/path: got %q, want %q", got, "called *** ok")
+	}
+
+	// 2. OAuth #fragment tokens scrub and harvest cleanly while leaving plain anchors intact.
+	fragVal := "synth-oauth-frag-tok-8833"
+	fragURL := "https://app.example.invalid/cb#access_token=" + fragVal + "&token_type=bearer"
+	scrubbedFrag := sanitize.ScrubDSNCredentials(fragURL)
+	if strings.Contains(scrubbedFrag, fragVal) || !strings.Contains(scrubbedFrag, "access_token=***") || !strings.Contains(scrubbedFrag, "token_type=bearer") {
+		t.Fatalf("ScrubDSNCredentials missed OAuth fragment token: %q", scrubbedFrag)
+	}
+	if got := sanitize.ScrubDSNCredentials("https://example.invalid/docs#section-1"); got != "https://example.invalid/docs#section-1" {
+		t.Fatalf("ScrubDSNCredentials altered plain anchor: %q", got)
+	}
+	fragSecrets := make(map[string]struct{})
+	sanitize.HarvestSecrets(fragURL, fragSecrets, "", unwrapTestMasked)
+	if got := sanitize.ScrubSecrets("leaked "+fragVal, fragSecrets); strings.Contains(got, fragVal) {
+		t.Fatalf("HarvestSecrets missed OAuth fragment token: %q", got)
+	}
+
+	// 3. ScrubbingWriter scrubs query and fragment tokens across > 8 KiB single-line overflow cuts.
+	t.Run("long path before query", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		w := sanitize.NewScrubbingWriter(&buf, scrubber, nil)
+		queryVal := "synth-overflow-qtok-1122"
+		line := "https://api.example.invalid/" + strings.Repeat("a", 9000) + "?api_key=" + queryVal + "&page=1\n"
+		if _, err := io.WriteString(w, line[:8500]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, line[8500:]); err != nil {
+			t.Fatal(err)
+		}
+		w.Flush()
+		got := buf.String()
+		if strings.Contains(got, queryVal) || !strings.Contains(got, "api_key=***&page=1") {
+			t.Fatalf("ScrubbingWriter leaked query token after long path: tail=%q", got[max(0, len(got)-80):])
+		}
+	})
+
+	t.Run("long userinfo before host and query", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		w := sanitize.NewScrubbingWriter(&buf, scrubber, nil)
+		queryVal := "synth-overflow-dsn-qtok-3344"
+		line := "https://" + strings.Repeat("u", 9000) + "@api.example.invalid/v1?token=" + queryVal + "\n"
+		if _, err := io.WriteString(w, line[:8500]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, line[8500:]); err != nil {
+			t.Fatal(err)
+		}
+		w.Flush()
+		got := buf.String()
+		if strings.Contains(got, queryVal) || strings.Contains(got, strings.Repeat("u", 32)) || !strings.Contains(got, "token=***") {
+			t.Fatalf("ScrubbingWriter leaked query token after inLongDSN: got=%q", got)
+		}
+	})
+
+	t.Run("oversized sensitive query value", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		w := sanitize.NewScrubbingWriter(&buf, scrubber, nil)
+		hugeSecret := strings.Repeat("S", 9000)
+		line := "https://api.example.invalid/v1?api_key=" + hugeSecret + "&next=ok\n"
+		if _, err := io.WriteString(w, line[:8500]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, line[8500:]); err != nil {
+			t.Fatal(err)
+		}
+		w.Flush()
+		got := buf.String()
+		if strings.Contains(got, strings.Repeat("S", 32)) || !strings.Contains(got, "api_key=***&next=ok") {
+			t.Fatalf("ScrubbingWriter leaked oversized query secret: got=%q", got)
+		}
+	})
+
+	// 4. Relative URL with percent-encoded OAuth fragment (& and +) harvests raw and decoded tokens even after >64 KiB query.
+	t.Run("relative raw fragment and non-shortcircuit harvest", func(t *testing.T) {
+		t.Parallel()
+		rawEncTok := "part1%26part2%2Bplus"
+		decTok := "part1&part2+plus"
+		rel, err := url.Parse("/callback?pad=" + strings.Repeat("z", 70000) + "#access_token=" + rawEncTok + "&state=ok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sink := make(map[string]struct{})
+		sanitize.HarvestSecrets(rel, sink, "", unwrapTestMasked)
+		if got := sanitize.ScrubSecrets("raw="+rawEncTok+" dec="+decTok, sink); strings.Contains(got, rawEncTok) || strings.Contains(got, decTok) {
+			t.Fatalf("HarvestSecrets(relative RawFragment) leaked encoded or decoded token: %q", got)
+		}
+	})
+
+	// 5. PathScrubber <tmp> replacement inside URL/DSN does not truncate trailing query/fragment scrubbing or writer state.
+	t.Run("tmp placeholder inside URL preserves credential scrubbing", func(t *testing.T) {
+		t.Parallel()
+		tmpScrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: "/work/repo", TempDirs: []string{"/tmp/TestRun123"}})
+		tokVal := "synth-after-tmp-tok-5566"
+		rawURL := "https://api.example.invalid/v1?path=/tmp/TestRun123/f&api_key=" + tokVal
+		if got := sanitize.ScrubTextMultiline(rawURL, tmpScrubber, nil); strings.Contains(got, tokVal) || !strings.Contains(got, "path=<tmp>/f&api_key=***") {
+			t.Fatalf("ScrubTextMultiline(<tmp> in URL) = %q", got)
+		}
+		sqliteDSN := "sqlite://file:/tmp/TestRun123/db?password=" + tokVal
+		if got := sanitize.SanitizeDocstring(sqliteDSN, tmpScrubber); strings.Contains(got, tokVal) || !strings.Contains(got, "<tmp>/db?password=***") {
+			t.Fatalf("SanitizeDocstring(<tmp> in DSN) = %q", got)
+		}
+		var buf bytes.Buffer
+		w := sanitize.NewScrubbingWriter(&buf, tmpScrubber, nil)
+		longLine := "https://api.example.invalid/v1?path=/tmp/TestRun123/" + strings.Repeat("p", 9000) + "&api_key=" + tokVal + "&ok=1\n"
+		if _, err := io.WriteString(w, longLine[:8500]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, longLine[8500:]); err != nil {
+			t.Fatal(err)
+		}
+		w.Flush()
+		got := buf.String()
+		if strings.Contains(got, tokVal) || !strings.Contains(got, "api_key=***&ok=1") {
+			t.Fatalf("ScrubbingWriter(<tmp> in URL overflow) leaked token: tail=%q", got[max(0, len(got)-80):])
+		}
+	})
 }

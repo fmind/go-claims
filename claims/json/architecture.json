@@ -1,0 +1,111 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "discover: CLI"
+                },
+                {
+                  "status": "passed",
+                  "title": "accept: prints schema and version cleanly"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: unknown command exits with usage code 2"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: CLI"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "accept: runs go list scope and streams go test -json events"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: Go Toolchain"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "accept: writes reports atomically and reads claims/json/ on check"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: Claims Storage"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "ARCH-BOUNDARIES",
+      "id_explicit": true,
+      "qualname": "TestArchSystemBoundaries",
+      "section": null,
+      "source": {
+        "path": "claim_architecture_test.go"
+      },
+      "status": "implemented",
+      "summary": "Every inbound, outbound, and storage boundary of `go-claims` is proved through live accept and reject rules against real temp repositories.",
+      "tags": [
+        "architecture",
+        "cli",
+        "storage"
+      ],
+      "title": "CLI, Go toolchain, and storage boundaries enforce contracts"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "packages: Package Architecture"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "ARCH-LAYERS",
+      "id_explicit": true,
+      "qualname": "TestArchPackageLayersAndPolicy",
+      "section": null,
+      "source": {
+        "path": "claim_architecture_test.go"
+      },
+      "status": "implemented",
+      "summary": "All production packages stay strictly acyclic from `cmd/go-claims` down to `internal/sanitize` with zero external dependencies, keeping the root SDK transitively free of `os/exec`, `net/http`, and `go/parser`, and keeping `httpseq` free of `internal/` imports.",
+      "tags": [
+        "architecture"
+      ],
+      "title": "Packages follow a one-way stdlib-only layer DAG"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "System I/O boundaries, zero-dependency package layers, and confined runtime execution.",
+  "schema_version": 3,
+  "slug": "architecture",
+  "title": "Architecture"
+}

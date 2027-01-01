@@ -83,29 +83,6 @@ func sanitizeSteps(steps []StepRecord, scrubber *sanitize.PathScrubber, depth in
 	return out
 }
 
-func sanitizeRecords(records []RecordEntry, scrubber *sanitize.PathScrubber) []RecordEntry {
-	out := make([]RecordEntry, 0, min(len(records), sanitize.MaxRecordsPerCase+1))
-	for _, r := range records {
-		if len(out) >= sanitize.MaxRecordsPerCase {
-			out = append(out, RecordEntry{Text: sanitize.TruncationMarker})
-			break
-		}
-		if r.Key != "" {
-			ck := sanitize.SanitizeSingleLine(r.Key, scrubber, sanitize.MaxKeyLen, nil)
-			if ck == "" {
-				continue
-			}
-			val := sanitize.ScrubJSONValue(r.Value, nil, scrubber, sanitize.MaxStringLen)
-			out = append(out, RecordEntry{Key: ck, Value: val})
-			continue
-		}
-		if clean := sanitize.SanitizeSingleLine(r.Text, scrubber, sanitize.MaxStringLen, nil); clean != "" {
-			out = append(out, RecordEntry{Text: clean})
-		}
-	}
-	return out
-}
-
 // ValidateAndSanitizeWireEvent validates identifiers/paths and strips unsafe content from decoded WireEvents.
 func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber) (WireEvent, error) {
 	if !sanitize.ValidSlugRe.MatchString(ev.ModuleSlug) || sanitize.IsReservedSlug(ev.ModuleSlug) {
@@ -162,6 +139,10 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 
 	tags := sanitize.SanitizeTags(ev.Tags, scrubber, 64, nil)
 	params := sanitize.ScrubJSONMap(ev.Params, nil, scrubber, sanitize.MaxStringLen)
+	sem, err := SanitizeEventSemantics(ev.Semantics, ev.ModuleSlug, scrubber, nil)
+	if err != nil {
+		return WireEvent{}, err
+	}
 
 	return WireEvent{
 		BaseDeclaredStatus: ev.BaseDeclaredStatus,
@@ -169,16 +150,17 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 		ClaimID:            ev.ClaimID,
 		DeclaredStatus:     ev.DeclaredStatus,
 		IDExplicit:         ev.IDExplicit,
-		IsParametrized:     ev.IsParametrized,
+		IsParameterized:    ev.IsParameterized,
 		ModuleDescription:  sanitize.SanitizeDocstring(ev.ModuleDescription, scrubber),
 		ModuleSlug:         ev.ModuleSlug,
 		ModuleTitle:        modTitle,
 		Params:             params,
 		Qualname:           qualname,
 		Reason:             reasonPtr,
-		Records:            sanitizeRecords(ev.Records, scrubber),
+		Records:            resanitizeReportRecords(ev.Records, scrubber),
 		Section:            secPtr,
 		SectionDescription: sanitize.SanitizeDocstring(ev.SectionDescription, scrubber),
+		Semantics:          sem,
 		Source:             src,
 		Status:             status,
 		Steps:              sanitizeSteps(ev.Steps, scrubber, 0, &stepBudget{}),

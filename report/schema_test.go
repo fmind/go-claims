@@ -33,15 +33,15 @@ func TestSchemaReturnsDefensiveCopy(t *testing.T) {
 	if second[0] != '{' {
 		t.Error("mutating Schema() return slice mutated embedded schema")
 	}
-	if report.SchemaVersion != 2 {
-		t.Errorf("SchemaVersion = %d, want 2", report.SchemaVersion)
+	if report.SchemaVersion != 3 {
+		t.Errorf("SchemaVersion = %d, want 3", report.SchemaVersion)
 	}
 	if strings.TrimSpace(report.Version()) == "" || strings.HasPrefix(report.Version(), "v") {
 		t.Errorf("Version() = %q, want non-empty string without leading v", report.Version())
 	}
 }
 
-func TestCommittedReportsValidateAgainstSchemaV2(t *testing.T) {
+func TestCommittedReportsValidateAgainstSchemaV3(t *testing.T) {
 	t.Parallel()
 
 	var schema map[string]any
@@ -74,14 +74,51 @@ func TestCommittedReportsValidateAgainstSchemaV2(t *testing.T) {
 		}
 	}
 
-	// Also validate a synthetic suite exercising sections, open items, parameterized cases, omitted cases, and source lines.
+	// Also validate a synthetic suite exercising sections, open items, parameterized cases, omitted cases, source lines, and all optional diagram schema fields.
 	repo := writeTempModule(t, map[string]string{
+		"internal/core/core.go": `// Package core holds domain types.
+package core
+
+type Phase string
+
+const (
+	PhaseOpen     Phase = "open"
+	PhaseClosed   Phase = "closed"
+	PhaseArchived Phase = "archived"
+)
+
+type Owner struct {
+	ID string ` + "`json:\"id\"`" + `
+}
+
+type Item struct {
+	ID      string  ` + "`json:\"id\"`" + `
+	OwnerID string  ` + "`json:\"owner_id\"`" + `
+	Note    *string ` + "`json:\"note,omitempty\"`" + `
+}
+
+type Repo interface {
+	Save(it Item) error
+}
+
+type MemRepo struct{}
+
+func (*MemRepo) Save(Item) error { return nil }
+
+type DiskRepo struct{}
+
+func (*DiskRepo) Save(Item) error { return nil }
+`,
 		"claim_edge_test.go": `package demo_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
+
+	"example.com/demo/internal/core"
 	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/packages"
 )
 
 var (
@@ -117,6 +154,68 @@ func TestEdgeSuite(t *testing.T) {
 		}
 	})
 }
+
+func TestEdgeDiagramsAllSchemaFields(t *testing.T) {
+	modEdge.Test(t, claims.Spec{
+		ID:    "EDGE-DIAG",
+		Title: "Exercises all optional diagram fields for Schema v3 validation",
+		Tags:  []string{"schema"},
+	}, func(c *claims.C) {
+		sys := claims.System{Group: "core", Name: "EdgeApp"}
+		sys.Inbound("Core API", "Client", "HTTP").Discover(c,
+			func() ([]string, error) { return []string{"POST /items"}, nil },
+			claims.Accept("creates item", func() {}),
+		)
+		packages.Check(c, packages.Spec{
+			Group:          "packages",
+			Title:          "Core Packages",
+			ForbidExternal: []string{"./..."},
+			Layers:         []packages.Layer{{Level: 0, Name: "Core", Packages: []string{"internal/core"}}},
+		})
+		claims.Entity[core.Owner]{
+			Group:  "core",
+			Fields: []string{"id"},
+		}.Verify(c,
+			claims.Key(claims.KeyPK, claims.Reject("duplicate id", func() {}), "id"),
+		)
+		claims.Entity[core.Item]{
+			Group:  "core",
+			Fields: []string{"id", "owner_id"},
+			Relationships: []claims.Relationship{
+				claims.Rel[core.Owner](claims.Relationship{
+					Field:       "owner_id",
+					TargetField: "id",
+					Label:       "owned by",
+					Many:        true,
+					Optional:    true,
+					Rule:        claims.Reject("unknown owner", func() {}),
+				}),
+			},
+		}.Verify(c,
+			claims.Key(claims.KeyPK, claims.Reject("duplicate id", func() {}), "id"),
+			claims.Constrain(claims.Reject("blank item id", func() {}), "id"),
+		)
+		state := core.PhaseOpen
+		phaseSM := claims.StateMachine[core.Phase]{
+			Group:  "core",
+			States: []core.Phase{core.PhaseOpen, core.PhaseClosed, core.PhaseArchived},
+		}
+		sm := phaseSM.Observe(c, func() core.Phase { return state })
+		sm.Start("init", core.PhaseOpen, func() error {
+			state = core.PhaseOpen
+			return nil
+		})
+		sm.Transition(core.PhaseOpen, "close", core.PhaseClosed, func() error {
+			state = core.PhaseClosed
+			return nil
+		})
+		sm.Reject(core.PhaseClosed, "reopen", func() {})
+		sm.End(core.PhaseClosed, "done", nil)
+		seq := c.Sequence(claims.SequenceSpec{Group: "core", Title: "Save item with failure"})
+		done := seq.Call("CLI", "Repo", "Save")
+		done("", errors.New("conflict"))
+	})
+}
 `,
 	})
 	if _, err := report.Generate(t.Context(), report.Options{
@@ -126,7 +225,7 @@ func TestEdgeSuite(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("edge Generate() failed: %v", err)
 	}
-	for _, name := range []string{"index.json", "edge.json"} {
+	for _, name := range []string{"index.json", "diagrams.json", "edge.json"} {
 		raw, err := os.ReadFile(filepath.Join(repo, "claims", "json", name))
 		if err != nil {
 			t.Fatal(err)
@@ -141,8 +240,11 @@ func TestEdgeSuite(t *testing.T) {
 		if name == "edge.json" && !strings.Contains(string(raw), `"case_id": "case-000"`) {
 			t.Fatalf("edge.json missing preserved case_id:\n%s", raw)
 		}
+		if name == "diagrams.json" && !strings.Contains(string(raw), `"from_field": "owner_id"`) {
+			t.Fatalf("diagrams.json missing preserved FK from_field:\n%s", raw)
+		}
 		if name == "index.json" && strings.Contains(string(raw), `"anchor"`) {
-			t.Fatalf("index.json should not emit anchor in Schema v2:\n%s", raw)
+			t.Fatalf("index.json should not emit anchor in Schema v3:\n%s", raw)
 		}
 	}
 	readmeRaw, err := os.ReadFile(filepath.Join(repo, "claims", "README.md"))
@@ -207,6 +309,9 @@ func validateSchemaOneOf(val any, oneOf []any, defs map[string]any) error {
 func validateSchemaString(v string, node map[string]any) error {
 	if minLen, ok := node["minLength"].(float64); ok && len([]rune(v)) < int(minLen) {
 		return errors.New("string shorter than minLength")
+	}
+	if maxLen, ok := node["maxLength"].(float64); ok && len([]rune(v)) > int(maxLen) {
+		return errors.New("string longer than maxLength")
 	}
 	if pat, ok := node["pattern"].(string); ok {
 		re, err := regexp.Compile(pat)

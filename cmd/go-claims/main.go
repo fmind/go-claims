@@ -9,8 +9,9 @@
 //
 //	generate (gen)  Run go test and write deterministic claims/ reports
 //	check           Verify committed claims/ reports match test execution
+//	diff            Show semantic intent changes between committed and live or two report dirs
 //	preview         Print rendered Markdown or JSON to stdout without writing disk
-//	schema          Print the embedded Draft 2020-12 JSON Schema v2
+//	schema          Print the embedded Draft 2020-12 JSON Schema v3
 //	version         Print the go-claims version
 //	help            Show this help message
 //
@@ -26,8 +27,8 @@
 // generate and check add -no-markdown (omit Markdown reports; JSON is always
 // written), -draft (allow zero claims or all-todo suites), -json (emit
 // machine-readable JSON summary and stderr error envelopes), and -test-json
-// (stream raw go test -json events to stdout). version adds -json. preview
-// adds -run and -format (markdown or json).
+// (stream raw go test -json events to stdout). diff adds -base, -head, -draft,
+// and -json. version adds -json. preview adds -run and -format (markdown or json).
 //
 // Exit codes:
 //

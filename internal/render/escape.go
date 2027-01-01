@@ -31,7 +31,42 @@ var (
 	gfmTableDelimRe       = regexp.MustCompile(`^[ \t]*[\s|:-]+$`)
 	pipeBackslashRe       = regexp.MustCompile(`(\\*)\|`)
 	multiNewlineRe        = regexp.MustCompile(`\n{3,}`)
+	safeFenceLangRe       = regexp.MustCompile(`[^A-Za-z0-9_.+-]+`)
+
+	// Blocked active-renderer fence info strings so untrusted docstrings cannot inject
+	// ungrounded Mermaid diagrams or active GitHub rich renderers into module Markdown.
+	blockedFenceLangs = map[string]struct{}{
+		"d2":       {},
+		"dot":      {},
+		"geojson":  {},
+		"graphviz": {},
+		"html":     {},
+		"latex":    {},
+		"math":     {},
+		"mermaid":  {},
+		"plantuml": {},
+		"stl":      {},
+		"svg":      {},
+		"tex":      {},
+		"topojson": {},
+	}
 )
+
+func sanitizeFenceOpenerLine(line, opener string) string {
+	rest := strings.TrimSpace(line[len(opener):])
+	if rest == "" {
+		return opener
+	}
+	lang, _, _ := strings.Cut(rest, " ")
+	lang = safeFenceLangRe.ReplaceAllString(lang, "")
+	if lang == "" {
+		return opener
+	}
+	if _, blocked := blockedFenceLangs[strings.ToLower(lang)]; blocked {
+		return opener + "text"
+	}
+	return opener + lang
+}
 
 func escapeUntrustedProseChunk(chunk string) string {
 	escaped := strings.ReplaceAll(chunk, `\`, `\\`)
@@ -92,17 +127,34 @@ func splitBlockquotePrefix(line string) (bqPrefix, rest string) {
 	return b.String(), rest
 }
 
-func updateListDepths(inListAtDepth map[int]bool, bqDepth int, rest string) bool {
+func updateListDepths(inListAtDepth, blankSinceListAtDepth map[int]bool, bqDepth int, rest string) bool {
 	for d := range inListAtDepth {
 		if d > bqDepth {
 			delete(inListAtDepth, d)
+			delete(blankSinceListAtDepth, d)
 		}
 	}
+	trimmed := strings.TrimSpace(rest)
 	switch {
 	case listItemLineRe.MatchString(rest):
 		inListAtDepth[bqDepth] = true
-	case strings.TrimSpace(rest) != "" && rest[0] != ' ' && rest[0] != '\t':
-		inListAtDepth[bqDepth] = false
+		blankSinceListAtDepth[bqDepth] = false
+	case trimmed == "":
+		if inListAtDepth[bqDepth] {
+			blankSinceListAtDepth[bqDepth] = true
+		}
+	case rest[0] == ' ' || rest[0] == '\t':
+		if inListAtDepth[bqDepth] {
+			blankSinceListAtDepth[bqDepth] = false
+		}
+	default:
+		// Under CommonMark §5.2, any non-indented line without a preceding blank line
+		// (including pre-escaped `#`, `===`, `---`, or fence lines that sanitize into plain text)
+		// remains a lazy continuation inside the active list.
+		if blankSinceListAtDepth[bqDepth] {
+			inListAtDepth[bqDepth] = false
+			blankSinceListAtDepth[bqDepth] = false
+		}
 	}
 	return inListAtDepth[bqDepth]
 }
@@ -175,10 +227,18 @@ func sanitizeMarkdownLine(line string, inList bool) string {
 		if m := containerFenceRe.FindStringSubmatch(inner); m != nil {
 			return prefix + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
 		}
-	} else if m := indentedFenceRe.FindStringSubmatch(inner); m != nil {
-		return m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
+		if m := anyIndentFenceRe.FindStringSubmatch(inner); m != nil {
+			return prefix + m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
+		}
+	} else {
+		if m := indentedFenceRe.FindStringSubmatch(inner); m != nil {
+			return m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
+		}
+		if m := anyIndentFenceRe.FindStringSubmatch(inner); m != nil {
+			return m[1] + escapeFenceMarker(m[2]) + sanitizeProseSegment(inner[len(m[0]):])
+		}
 	}
-	return prefix + escapeBlockHeadingsAndTables(rebuildProseSpans(inner), false)
+	return prefix + escapeBlockHeadingsAndTables(rebuildProseSpans(inner), inList)
 }
 
 func isFenceOpener(line string) string {
@@ -251,16 +311,18 @@ func SanitizeMarkdownBody(text string) string {
 	out := make([]string, 0, len(unwrapped)+1)
 	openFence := ""
 	inListAtDepth := make(map[int]bool)
+	blankSinceListAtDepth := make(map[int]bool)
 	for _, line := range unwrapped {
 		if openFence == "" {
 			if opener := isFenceOpener(line); opener != "" {
 				openFence = opener
 				clear(inListAtDepth)
-				out = append(out, strings.TrimRight(line, " \t"))
+				clear(blankSinceListAtDepth)
+				out = append(out, sanitizeFenceOpenerLine(strings.TrimRight(line, " \t"), opener))
 				continue
 			}
 			bqPrefix, rest := splitBlockquotePrefix(line)
-			inList := updateListDepths(inListAtDepth, strings.Count(bqPrefix, ">"), rest)
+			inList := updateListDepths(inListAtDepth, blankSinceListAtDepth, strings.Count(bqPrefix, ">"), rest)
 			out = append(out, strings.TrimRight(sanitizeMarkdownLine(line, inList), " \t"))
 		} else {
 			if isFenceCloser(line, openFence) {

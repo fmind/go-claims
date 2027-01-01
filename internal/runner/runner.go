@@ -54,6 +54,7 @@ type StreamResult struct {
 	PackagesSkipped    []string
 	IncompletePackages []string
 	ExecutedTopTests   map[string]map[string]struct{}
+	EmittedTopTests    map[string]map[string]struct{}
 	FailedTests        []string
 	FailureSummary     string
 	HasFailure         bool
@@ -82,6 +83,7 @@ type streamParser struct {
 	started            map[string]struct{}
 	finished           map[string]string
 	execTop            map[string]map[string]struct{}
+	emittedTop         map[string]map[string]struct{}
 	events             []indexedWireEvent
 	decodedEventBytes  int
 	attrParts          map[testKey]*pendingAttrPart
@@ -102,6 +104,7 @@ func newStreamParser(repoRoot string) *streamParser {
 		started:       make(map[string]struct{}),
 		finished:      make(map[string]string),
 		execTop:       make(map[string]map[string]struct{}),
+		emittedTop:    make(map[string]map[string]struct{}),
 		attrParts:     make(map[testKey]*pendingAttrPart),
 		firstErr:      make(map[testKey]string),
 		testFailed:    make(map[testKey]bool),
@@ -187,6 +190,11 @@ func (p *streamParser) recordRun(te TestEvent) {
 	p.execTop[te.Package][te.Test] = struct{}{}
 }
 
+func topTestName(test string) string {
+	top, _, _ := strings.Cut(test, "/")
+	return top
+}
+
 func (p *streamParser) decodeAndAppendWireEvent(pkg, test, raw string) error {
 	if p.decodedEventBytes+len(raw) > maxDecodedEventsBytes {
 		return fmt.Errorf("decoded claim events exceeded %d bytes", maxDecodedEventsBytes)
@@ -197,6 +205,12 @@ func (p *streamParser) decodeAndAppendWireEvent(pkg, test, raw string) error {
 	}
 	p.decodedEventBytes += len(raw)
 	p.events = append(p.events, indexedWireEvent{pkg: pkg, test: test, ev: ev})
+	if top := topTestName(test); pkg != "" && top != "" {
+		if p.emittedTop[pkg] == nil {
+			p.emittedTop[pkg] = make(map[string]struct{})
+		}
+		p.emittedTop[pkg][top] = struct{}{}
+	}
 	return nil
 }
 
@@ -359,6 +373,7 @@ func (p *streamParser) result() StreamResult {
 		PackagesSkipped:    skipped,
 		IncompletePackages: incomplete,
 		ExecutedTopTests:   p.execTop,
+		EmittedTopTests:    p.emittedTop,
 		FailedTests:        slices.Sorted(maps.Keys(p.failedTestSet)),
 		FailureSummary:     p.failureSummary,
 		HasFailure:         p.hasFailure,
