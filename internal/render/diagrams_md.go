@@ -59,7 +59,7 @@ func formatProvenanceLinks(list []model.Provenance, anchorsByModule map[string]m
 			target = modFile + "#" + anchor
 		}
 		entry := "[" + EscapeMDHeading(p.ClaimID, inTable) + "](" + target + ")"
-		if p.Source != nil && rootPath != "" && baseDir != "" {
+		if !inTable && p.Source != nil && rootPath != "" && baseDir != "" {
 			if srcLink := formatSourceMarkdownLink(p.Source, rootPath, baseDir, inTable); srcLink != "" {
 				entry += " (" + srcLink + ")"
 			}
@@ -74,43 +74,6 @@ func pluralize(n int, singular, plural string) string {
 		return "1 " + singular
 	}
 	return strconv.Itoa(n) + " " + plural
-}
-
-func formatVerifiedRulesCell(rules []model.VerifiedRule) string {
-	if len(rules) == 0 {
-		return ""
-	}
-	parts := make([]string, len(rules))
-	for i, r := range rules {
-		parts[i] = EscapeMDHeading(r.Kind, true) + ": " + EscapeMDHeading(r.Label, true)
-	}
-	return strings.Join(parts, "; ")
-}
-
-func formatEntityConstraintsCell(constraints []model.EntityConstraintFact) string {
-	if len(constraints) == 0 {
-		return ""
-	}
-	parts := make([]string, len(constraints))
-	for i, c := range constraints {
-		var b strings.Builder
-		b.WriteString(EscapeMDHeading(c.Kind, true))
-		if c.Key != "" {
-			b.WriteString(" [" + EscapeMDHeading(c.Key, true) + "]")
-		}
-		if len(c.Fields) > 0 {
-			b.WriteByte(' ')
-			spans := make([]string, len(c.Fields))
-			for j, f := range c.Fields {
-				spans[j] = FormatCodeSpan(f, true)
-			}
-			b.WriteString(strings.Join(spans, ", "))
-		}
-		b.WriteString(": ")
-		b.WriteString(EscapeMDHeading(c.Label, true))
-		parts[i] = b.String()
-	}
-	return strings.Join(parts, "; ")
 }
 
 func mergeGroupProvenance(lists ...[]model.Provenance) []model.Provenance {
@@ -270,9 +233,10 @@ func renderGroupBoundariesMarkdown(g model.DiagramGroup, rootPath, diagramsDir s
 	if hasCaps {
 		headers = append(headers, "Capabilities")
 	}
-	headers = append(headers, "Verified Rules", "Proven by")
+	headers = append(headers, "Proven by")
 
 	rows := make([][]string, len(g.Boundaries))
+	var ruleRows [][]string
 	for i, bf := range g.Boundaries {
 		row := []string{
 			FormatCodeSpan(bf.Kind, true),
@@ -289,14 +253,23 @@ func renderGroupBoundariesMarkdown(g model.DiagramGroup, rootPath, diagramsDir s
 			}
 			row = append(row, strings.Join(caps, ", "))
 		}
-		row = append(row,
-			formatVerifiedRulesCell(bf.Rules),
-			formatProvenanceLinks(bf.Provenance, anchorsByModule, rootPath, diagramsDir, true),
-		)
+		row = append(row, formatProvenanceLinks(bf.Provenance, anchorsByModule, rootPath, diagramsDir, true))
 		rows[i] = row
+		for _, r := range bf.Rules {
+			ruleRows = append(ruleRows, []string{
+				EscapeMDHeading(bf.Name, true),
+				FormatCodeSpan(r.Kind, true),
+				EscapeMDHeading(r.Label, true),
+			})
+		}
 	}
 	lines = append(lines, "")
-	return append(lines, renderTable(headers, rows, nil)...)
+	lines = append(lines, renderTable(headers, rows, nil)...)
+	if len(ruleRows) > 0 {
+		lines = append(lines, "", "### Verified Rules", "")
+		lines = append(lines, renderTable([]string{"Boundary", "Kind", "Rule"}, ruleRows, nil)...)
+	}
+	return lines
 }
 
 func formatEdgeCodeSpans(edges []model.PackageEdge) string {
@@ -340,8 +313,11 @@ func renderGroupPackagesMarkdown(g model.DiagramGroup, rootPath, diagramsDir str
 			}
 			meta = append(meta, "Verified policies: "+strings.Join(spans, ", "))
 		}
+		if len(pf.LayerExceptions) > 0 {
+			meta = append(meta, "Allowed edge exceptions: "+formatEdgeCodeSpans(pf.LayerExceptions))
+		}
 		if len(pf.AllowedEdges) > 0 {
-			meta = append(meta, "Allowed edge exceptions: "+formatEdgeCodeSpans(pf.AllowedEdges))
+			meta = append(meta, "Allowed edges: "+formatEdgeCodeSpans(pf.AllowedEdges))
 		}
 		if len(pf.IgnoredPackages) > 0 {
 			meta = append(meta, "Ignored packages: "+formatPathCodeSpans(pf.IgnoredPackages))
@@ -355,20 +331,32 @@ func renderGroupPackagesMarkdown(g model.DiagramGroup, rootPath, diagramsDir str
 		lines = append(lines, "")
 		lines = append(lines, renderMetadataBlock(meta)...)
 		lines = append(lines, wrapMermaidFence(renderPackagesMermaid(pf))...)
+		showLayer := hasPackageLayers(pf.Packages)
 		rows := make([][]string, len(pf.Packages))
 		for j, pkg := range pf.Packages {
-			layerLabel := "L" + strconv.Itoa(pkg.Layer)
-			if pkg.LayerName != "" {
-				layerLabel += " (" + EscapeMDHeading(pkg.LayerName, true) + ")"
-			}
-			rows[j] = []string{
-				layerLabel,
-				FormatCodeSpan(pkg.Path, true),
-				EscapeMDHeading(pkg.Description, true),
+			if showLayer {
+				layerLabel := "L" + strconv.Itoa(pkg.Layer)
+				if pkg.LayerName != "" {
+					layerLabel += " (" + EscapeMDHeading(pkg.LayerName, true) + ")"
+				}
+				rows[j] = []string{
+					layerLabel,
+					FormatCodeSpan(pkg.Path, true),
+					EscapeMDHeading(pkg.Description, true),
+				}
+			} else {
+				rows[j] = []string{
+					FormatCodeSpan(pkg.Path, true),
+					EscapeMDHeading(pkg.Description, true),
+				}
 			}
 		}
+		headers := []string{"Package", "Description"}
+		if showLayer {
+			headers = []string{"Layer", "Package", "Description"}
+		}
 		lines = append(lines, "")
-		lines = append(lines, renderTable([]string{"Layer", "Package", "Description"}, rows, nil)...)
+		lines = append(lines, renderTable(headers, rows, nil)...)
 		if len(pf.ExternalDeps) > 0 {
 			extRows := make([][]string, len(pf.ExternalDeps))
 			for j, e := range pf.ExternalDeps {
@@ -389,21 +377,27 @@ func renderGroupEntitiesMarkdown(g model.DiagramGroup, rootPath, diagramsDir str
 	lines = append(lines, wrapMermaidFence(renderEntitiesMermaid(g.Title, g.Entities))...)
 
 	hasDesc := slices.ContainsFunc(g.Entities, func(e model.EntityFact) bool { return e.Description != "" })
-	hasConstraints := slices.ContainsFunc(g.Entities, func(e model.EntityFact) bool { return len(e.Constraints) > 0 })
 	headers := []string{"Entity"}
 	if hasDesc {
 		headers = append(headers, "Description")
 	}
-	if hasConstraints {
-		headers = append(headers, "Verified Constraints")
-	}
 	headers = append(headers, "Proven by")
 
 	nameCounts := make(map[string]int, len(g.Entities))
+	hasFields, hasKey := false, false
 	for _, e := range g.Entities {
 		nameCounts[e.Name]++
+		for _, c := range e.Constraints {
+			if len(c.Fields) > 0 {
+				hasFields = true
+			}
+			if c.Key != "" {
+				hasKey = true
+			}
+		}
 	}
 	rows := make([][]string, len(g.Entities))
+	var constraintRows [][]string
 	for i, e := range g.Entities {
 		display := e.Name
 		if nameCounts[e.Name] > 1 && e.Namespace != "" {
@@ -413,14 +407,44 @@ func renderGroupEntitiesMarkdown(g model.DiagramGroup, rootPath, diagramsDir str
 		if hasDesc {
 			row = append(row, EscapeMDHeading(e.Description, true))
 		}
-		if hasConstraints {
-			row = append(row, formatEntityConstraintsCell(e.Constraints))
-		}
 		row = append(row, formatProvenanceLinks(e.Provenance, anchorsByModule, rootPath, diagramsDir, true))
 		rows[i] = row
+
+		for _, c := range e.Constraints {
+			crow := []string{FormatCodeSpan(display, true)}
+			if hasFields {
+				spans := make([]string, len(c.Fields))
+				for j, f := range c.Fields {
+					spans[j] = FormatCodeSpan(f, true)
+				}
+				crow = append(crow, strings.Join(spans, ", "))
+			}
+			if hasKey {
+				keyCell := ""
+				if c.Key != "" {
+					keyCell = FormatCodeSpan(c.Key, true)
+				}
+				crow = append(crow, keyCell)
+			}
+			crow = append(crow, FormatCodeSpan(c.Kind, true), EscapeMDHeading(c.Label, true))
+			constraintRows = append(constraintRows, crow)
+		}
 	}
 	lines = append(lines, "")
-	return append(lines, renderTable(headers, rows, nil)...)
+	lines = append(lines, renderTable(headers, rows, nil)...)
+	if len(constraintRows) > 0 {
+		conHeaders := []string{"Entity"}
+		if hasFields {
+			conHeaders = append(conHeaders, "Fields")
+		}
+		if hasKey {
+			conHeaders = append(conHeaders, "Key")
+		}
+		conHeaders = append(conHeaders, "Kind", "Rule")
+		lines = append(lines, "", "### Verified Constraints", "")
+		lines = append(lines, renderTable(conHeaders, constraintRows, nil)...)
+	}
+	return lines
 }
 
 func renderGroupStatesMarkdown(g model.DiagramGroup, rootPath, diagramsDir string, anchorsByModule map[string]map[string]string) []string {

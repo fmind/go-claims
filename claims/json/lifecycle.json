@@ -3,6 +3,41 @@
     {
       "cases": [
         {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "reject: recording parent evidence before c.Case"
+            },
+            {
+              "status": "passed",
+              "title": "reject: recording parent evidence after c.Case"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "LIFE-CASE-GUARD",
+      "id_explicit": true,
+      "qualname": "TestLifeCaseParentHandleGuard",
+      "section": null,
+      "source": {
+        "path": "claim_lifecycle_test.go"
+      },
+      "status": "implemented",
+      "summary": "Calling `Step`, `Note`, `Record`, or view helpers on the parent `*claims.C` handle before or after `c.Case` fails closed so all sub-case evidence stays isolated on `sub`.",
+      "tags": [
+        "lifecycle",
+        "security"
+      ],
+      "title": "Parameterized claims reject evidence recorded on the parent handle"
+    },
+    {
+      "cases": [
+        {
           "case_id": "all-implemented",
           "params": {
             "case_statuses": [
@@ -72,7 +107,7 @@
       "tags": [
         "lifecycle"
       ],
-      "title": "Parameterized `c.Case` tables roll up worst-case status precedence"
+      "title": "Parameterized cases roll up worst-case status precedence"
     },
     {
       "cases": [
@@ -84,7 +119,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "accept: isolate per-test records across concurrent suites under -race"
+              "title": "Isolate per-test records across concurrent suites under -race"
             }
           ]
         }
@@ -103,7 +138,7 @@
         "determinism",
         "lifecycle"
       ],
-      "title": "Parallel claim tests isolate collectors cleanly under `-race`"
+      "title": "Parallel claim tests isolate collectors cleanly under race detection"
     },
     {
       "cases": [
@@ -119,27 +154,27 @@
             },
             {
               "status": "passed",
-              "title": "Fold mixed lifecycle statuses into counts and ordered `open_items`"
+              "title": "Fold mixed lifecycle statuses into counts and ordered open_items"
             },
             {
               "status": "passed",
-              "title": "state start to `implemented` (declare implemented with passing assertions)"
+              "title": "state start to `implemented` (pass directly)"
             },
             {
               "status": "passed",
-              "title": "state `implemented` to `broken` (assertions fail on active claim)"
+              "title": "state `implemented` to `broken` (assertions fail)"
             },
             {
               "status": "passed",
-              "title": "state `broken` to `implemented` (fix regression on active claim)"
+              "title": "state `broken` to `implemented` (fix regression)"
             },
             {
               "status": "passed",
-              "title": "state start to `skipped` (declare skipped without execution)"
+              "title": "state start to `skipped` (defer (skipped))"
             },
             {
               "status": "passed",
-              "title": "state `skipped` to `implemented` (enable deferred spec with passing assertions)"
+              "title": "state `skipped` to `implemented` (enable and pass)"
             }
           ]
         }
@@ -170,6 +205,10 @@
             {
               "status": "passed",
               "title": "accept: emit indented step checklists, notes, and key-value records"
+            },
+            {
+              "status": "passed",
+              "title": "reject: non-JSON struct values passed to c.Record"
             }
           ]
         }
@@ -183,7 +222,7 @@
         "path": "claim_lifecycle_test.go"
       },
       "status": "implemented",
-      "summary": "Calling `c.Step` inside another step renders indented checklists and nested JSON `children` alongside `c.Note` prose and `c.Record` key-value evidence.",
+      "summary": "Calling `c.Step` inside another step renders indented checklists and nested JSON `children` alongside `c.Note` prose and JSON-safe `c.Record` evidence.",
       "tags": [
         "lifecycle",
         "reporting"
@@ -200,27 +239,23 @@
           "steps": [
             {
               "status": "passed",
-              "title": "state start to `todo` (declare todo with failing assertions)"
+              "title": "state start to `todo` (plan (todo))"
             },
             {
               "status": "passed",
-              "title": "state reject c.Skip in `todo`"
+              "title": "state reject call c.Skip in `todo`"
             },
             {
               "status": "passed",
-              "title": "state `todo` to `implemented` (implement feature and remove Todo marker)"
+              "title": "state `todo` to `implemented` (promote)"
             },
             {
               "status": "passed",
-              "title": "state start to `todo` (declare todo with failing assertions)"
+              "title": "state `todo` to `broken` (unexpected pass)"
             },
             {
               "status": "passed",
-              "title": "state `todo` to `broken` (assertions pass while still todo)"
-            },
-            {
-              "status": "passed",
-              "title": "state `broken` to `implemented` (remove Todo marker after XPASS)"
+              "title": "state `broken` to `implemented` (remove Todo)"
             }
           ]
         }
@@ -238,15 +273,15 @@
       "tags": [
         "lifecycle"
       ],
-      "title": "Planned `todo` claims enforce expected failure until promoted"
+      "title": "Planned todo claims enforce expected failure until promoted"
     }
   ],
   "counts": {
     "broken": 0,
-    "implemented": 5,
+    "implemented": 6,
     "skipped": 0,
     "todo": 0,
-    "total": 5
+    "total": 6
   },
   "description": "Spec-first lifecycle transitions, strict todo execution, parameterized cases, nested steps, and parallel safety.",
   "schema_version": 3,

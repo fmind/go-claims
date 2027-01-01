@@ -292,6 +292,7 @@ func ingestEventSemantics(sem *EventSemantics, prov Provenance, getGroup func(st
 			copyP.ReducedEdges = nil
 			copyP.AllowedEdges = slices.Clone(pf.AllowedEdges)
 			copyP.ExternalDeps = slices.Clone(pf.ExternalDeps)
+			copyP.LayerExceptions = slices.Clone(pf.LayerExceptions)
 			copyP.Policies = slices.Clone(pf.Policies)
 			copyP.IgnoredPackages = slices.Clone(pf.IgnoredPackages)
 			copyP.SkippedDirs = slices.Clone(pf.SkippedDirs)

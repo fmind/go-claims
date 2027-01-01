@@ -2,6 +2,8 @@ package claims_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -102,11 +104,13 @@ func TestArchSystemBoundaries(t *testing.T) {
 				return cmds, nil
 			},
 			claims.Accept("prints schema and version cleanly", func() {
-				if _, stderr, code := runCLICmd(c, c.TempDir(), "version"); code != 0 {
-					c.Fatalf("version exit %d: %s", code, stderr)
+				verOut, stderr, code := runCLICmd(c, c.TempDir(), "version")
+				if code != 0 || strings.TrimSpace(verOut) == "" {
+					c.Fatalf("version exit %d out=%q stderr=%q", code, verOut, stderr)
 				}
-				if _, stderr, code := runCLICmd(c, c.TempDir(), "schema"); code != 0 {
-					c.Fatalf("schema exit %d: %s", code, stderr)
+				schemaOut, stderr, code := runCLICmd(c, c.TempDir(), "schema")
+				if code != 0 || !strings.Contains(schemaOut, `"title": "go-claims v3 report"`) {
+					c.Fatalf("schema exit %d out=%q stderr=%q", code, schemaOut, stderr)
 				}
 			}),
 			claims.Reject("unknown command exits with usage code 2", func() {
@@ -139,6 +143,145 @@ func TestArchSystemBoundaries(t *testing.T) {
 				}
 				_, err := report.Check(c.Context(), report.Options{Root: repo})
 				return err
+			}),
+		)
+	})
+}
+
+func TestArchPackagesPolicyGuards(t *testing.T) {
+	t.Parallel()
+
+	modArchitecture.Test(t, claims.Spec{
+		ID:          "ARCH-PKG-POLICY",
+		Title:       "Package checks reject layer violations, forbidden deps, and external imports",
+		Description: "Package architecture checks fail closed on upward or unclassified layer imports, forbidden direct or transitive dependencies, and unapproved external packages while supporting explicit peer imports.",
+		Tags:        []string{"architecture", "diagrams"},
+	}, func(c *claims.C) {
+		c.Rules(
+			claims.Reject("upward layer imports and unclassified packages", func() {
+				repo := writeTempModule(c, map[string]string{
+					"internal/app/app.go": "package app\nfunc Name() string { return \"app\" }\n",
+					"internal/domain/domain.go": `package domain
+import "example.com/demo/internal/app"
+func Value() string { return app.Name() }
+`,
+					"internal/orphan/orphan.go": "package orphan\nfunc X() {}\n",
+					"claim_layers_test.go": `package demo_test
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/packages"
+)
+func TestLayers(t *testing.T) {
+	(claims.Module{Title: "Layers"}).Test(t, claims.Spec{ID: "LAY-1", Title: "Check layers"}, func(c *claims.C) {
+		packages.Check(c, packages.Spec{
+			Layers: []packages.Layer{
+				{Level: 1, Name: "App", Packages: []string{"internal/app"}},
+				{Level: 0, Name: "Domain", Packages: []string{"internal/domain"}},
+			},
+		})
+	})
+}
+`,
+				})
+				out, code := runGoTestCmd(c, repo, "./...")
+				if code == 0 || !strings.Contains(out, "forbidden layer edge internal/domain -> internal/app") || !strings.Contains(out, "unclassified") {
+					c.Fatalf("expected layer and unclassified package rejection, got code=%d out=%q", code, out)
+				}
+			}),
+			claims.Reject("forbidden direct imports and transitive dependencies", func() {
+				repo := writeTempModule(c, map[string]string{
+					"internal/low/low.go": "package low\nimport \"os/exec\"\nfunc Cmd() *exec.Cmd { return nil }\n",
+					"internal/mid/mid.go": "package mid\nimport \"example.com/demo/internal/low\"\nfunc Run() any { return low.Cmd() }\n",
+					"claim_deps_test.go": `package demo_test
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/packages"
+)
+func TestDeps(t *testing.T) {
+	(claims.Module{Title: "Deps"}).Test(t, claims.Spec{ID: "DEP-1", Title: "Check deps"}, func(c *claims.C) {
+		packages.Check(c, packages.Spec{
+			ForbidImports: []packages.EdgeRule{{From: "internal/low", To: "os/exec"}},
+			ForbidDeps:    []packages.EdgeRule{{From: "internal/mid", To: "os/exec"}},
+			Layers: []packages.Layer{
+				{Level: 1, Name: "Mid", Packages: []string{"internal/mid"}},
+				{Level: 0, Name: "Low", Packages: []string{"internal/low"}},
+			},
+		})
+	})
+}
+`,
+				})
+				out, code := runGoTestCmd(c, repo, "./...")
+				if code == 0 || !strings.Contains(out, "forbidden import") || !strings.Contains(out, "forbidden transitive") {
+					c.Fatalf("expected direct and transitive import rejection, got code=%d out=%q", code, out)
+				}
+			}),
+			claims.Reject("unapproved external dependencies", func() {
+				repo := writeTempModule(c, map[string]string{
+					"internal/ext/ext.go": "package ext\nimport _ \"example.org/thirdparty/pkg\"\n",
+					"claim_ext_test.go": `package demo_test
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/packages"
+)
+func TestExt(t *testing.T) {
+	(claims.Module{Title: "Ext"}).Test(t, claims.Spec{ID: "EXT-1", Title: "Check external"}, func(c *claims.C) {
+		packages.Check(c, packages.Spec{
+			ForbidExternal: []string{"./..."},
+			Layers:         []packages.Layer{{Level: 0, Name: "Ext", Packages: []string{"internal/ext"}}},
+		})
+	})
+}
+`,
+				})
+				out, code := runGoTestCmd(c, repo, "./...")
+				if code == 0 || !strings.Contains(out, "forbidden external") {
+					c.Fatalf("expected external dependency rejection, got code=%d out=%q", code, out)
+				}
+			}),
+			claims.Accept("explicit peer imports and layer exceptions pass cleanly", func() {
+				repo := writeTempModule(c, map[string]string{
+					"internal/domain/domain.go": "package domain\ntype Item struct{ ID string }\n",
+					"internal/a/a.go":           "package a\nimport \"example.com/demo/internal/domain\"\nfunc Wrap(it domain.Item) string { return it.ID }\n",
+					"internal/b/b.go":           "package b\nimport (\n\t\"example.com/demo/internal/a\"\n\t\"example.com/demo/internal/domain\"\n)\nfunc Handle(it domain.Item) string { return a.Wrap(it) }\n",
+					"internal/legacy/legacy.go": "package legacy\nimport \"example.com/demo/internal/a\"\nimport \"example.com/demo/internal/domain\"\nfunc Bridge(it domain.Item) string { return a.Wrap(it) }\n",
+					"claim_peer_test.go": `package demo_test
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/packages"
+)
+func TestPeerPolicy(t *testing.T) {
+	(claims.Module{Title: "Peer"}).Test(t, claims.Spec{ID: "PEER-1", Title: "Allow peer imports and explicit layer exceptions"}, func(c *claims.C) {
+		packages.Check(c, packages.Spec{
+			Group:            "packages",
+			AllowPeerImports: true,
+			ForbidExternal:   []string{"./..."},
+			LayerExceptions: []packages.EdgeRule{
+				{From: "internal/legacy", To: "internal/a"},
+			},
+			Layers: []packages.Layer{
+				{Level: 1, Name: "Adapters", Packages: []string{"internal/a", "internal/b"}},
+				{Level: 0, Name: "Domain", Packages: []string{"internal/domain", "internal/legacy"}},
+			},
+		})
+	})
+}
+`,
+				})
+				if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
+					c.Fatalf("peer and exception policy generate failed: %s", stderr)
+				}
+				pkgMD, err := os.ReadFile(filepath.Join(repo, "claims", "diagrams", "packages.md"))
+				if err != nil {
+					c.Fatal(err)
+				}
+				if !strings.Contains(string(pkgMD), "Allowed edge exceptions: `internal/legacy -> internal/a`") {
+					c.Fatalf("diagrams/packages.md missing Allowed edge exceptions:\n%s", pkgMD)
+				}
 			}),
 		)
 	})

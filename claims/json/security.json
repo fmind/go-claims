@@ -12,11 +12,11 @@
               "children": [
                 {
                   "status": "passed",
-                  "title": "reject: escaping `-dir` outside repository root"
+                  "title": "reject: escaping -dir outside repository root"
                 },
                 {
                   "status": "passed",
-                  "title": "reject: symlinked `-dir` output directory"
+                  "title": "reject: symlinked -dir output directory"
                 },
                 {
                   "status": "passed",
@@ -24,7 +24,7 @@
                 },
                 {
                   "status": "passed",
-                  "title": "reject: tampered `index.json` entries without mutating disk"
+                  "title": "reject: tampered index.json entries without mutating disk"
                 }
               ],
               "status": "passed",
@@ -47,7 +47,7 @@
         "security",
         "storage"
       ],
-      "title": "Storage stays confined via `os.Root` and rejects tampering"
+      "title": "Storage stays confined via os.Root and rejects tampering"
     },
     {
       "cases": [
@@ -67,11 +67,11 @@
             },
             {
               "status": "passed",
-              "title": "reject: direct c.TB access fails to compile"
+              "title": "reject: direct c.TB access at compile time"
             },
             {
               "status": "passed",
-              "title": "reject: plain non-claim `Test*` function inside `claim_*_test.go`"
+              "title": "reject: plain non-claim test function inside a claim test file"
             }
           ]
         }
@@ -90,7 +90,7 @@
         "lifecycle",
         "security"
       ],
-      "title": "Hygiene gates reject outer `testing.T` bypasses and unclaimed tests"
+      "title": "Hygiene gates reject outer testing.T bypasses and unclaimed tests"
     },
     {
       "cases": [
@@ -139,11 +139,11 @@
               "children": [
                 {
                   "status": "passed",
-                  "title": "reject: partial package subset on `generate`"
+                  "title": "reject: partial package subset on generate"
                 },
                 {
                   "status": "passed",
-                  "title": "reject: partial package subset on `check`"
+                  "title": "reject: partial package subset on check"
                 }
               ],
               "status": "passed",
@@ -153,11 +153,15 @@
               "children": [
                 {
                   "status": "passed",
-                  "title": "reject: narrowing `-run` flag on `generate`"
+                  "title": "reject: narrowing -run flag on generate"
                 }
               ],
               "status": "passed",
               "title": "boundary: CLI"
+            },
+            {
+              "status": "passed",
+              "title": "reject: report.Generate rejects narrowing -run flag"
             }
           ]
         }

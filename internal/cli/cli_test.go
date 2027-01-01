@@ -515,7 +515,7 @@ func TestCLIHelpTopicsFlagOrderTimeoutAndPreviewFailure(t *testing.T) {
 		{args: []string{"help", "gen"}, want: "Usage: go-claims generate"},
 		{args: []string{"help", "check"}, want: "Usage: go-claims check"},
 		{args: []string{"help", "preview"}, want: "Usage: go-claims preview"},
-		{args: []string{"help", "version"}, want: "Usage: go-claims version"},
+		{args: []string{"help", "version"}, want: "Usage: go-claims version [-json]"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			t.Parallel()

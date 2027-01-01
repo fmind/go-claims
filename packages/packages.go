@@ -1,12 +1,16 @@
 // Package packages verifies Go production package dependency DAGs, layers,
 // direct/transitive import bans, and external dependency boundaries with zero
 // external dependencies.
+//
+// Separating package analysis from the root [github.com/fmind/go-claims] SDK
+// keeps core test binaries free of go/parser and os/exec. Use [Check] inside
+// claim tests to verify a [Spec] and emit grounded Mermaid package diagrams,
+// or call [Analyze] standalone without a [*claims.C] handle.
 package packages
 
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -79,6 +83,7 @@ type validatedSpec struct {
 	cleanGroup        string
 	title             string
 	rootDir           string
+	goroot            string
 	workspace         workspaceConfig
 	hasLayers         bool
 	exactLayers       map[string]layerPattern
@@ -112,36 +117,36 @@ func (vs validatedSpec) classifyPackage(relDir string) (level int, layerName, ma
 	return 0, "", "", false
 }
 
-func validateAndPrepareSpec(ctx context.Context, modSlug, sinkRoot string, requireGroup bool, spec Spec) (validatedSpec, error) {
+func validateAndPrepareSpec(ctx context.Context, caller, modSlug, sinkRoot string, requireGroup bool, spec Spec) (validatedSpec, error) {
 	if len(spec.Layers) == 0 && len(spec.LayerExceptions) == 0 && len(spec.AllowOnlyEdges) == 0 && len(spec.ForbidImports) == 0 && len(spec.ForbidDeps) == 0 && len(spec.ForbidExternal) == 0 && len(spec.AllowExternal) == 0 {
-		return validatedSpec{}, errors.New("packages.Check: declare at least one layer or policy rule")
+		return validatedSpec{}, fmt.Errorf("%s: declare at least one layer or policy rule", caller)
 	}
 	if len(spec.LayerExceptions) > 0 && len(spec.Layers) == 0 {
-		return validatedSpec{}, errors.New("packages.Check: LayerExceptions requires Layers; use AllowOnlyEdges when Layers is empty")
+		return validatedSpec{}, fmt.Errorf("%s: LayerExceptions requires Layers; use AllowOnlyEdges when Layers is empty", caller)
 	}
 	if len(spec.AllowOnlyEdges) > 0 && len(spec.Layers) > 0 {
-		return validatedSpec{}, errors.New("packages.Check: cannot combine AllowOnlyEdges with Layers; use LayerExceptions for targeted layer exceptions")
+		return validatedSpec{}, fmt.Errorf("%s: cannot combine AllowOnlyEdges with Layers; use LayerExceptions for targeted layer exceptions", caller)
 	}
-	forbidAllExt, scopedForbidExt, err := validateForbidExternalRules(spec.ForbidExternal)
+	forbidAllExt, scopedForbidExt, err := validateForbidExternalRules(caller, spec.ForbidExternal)
 	if err != nil {
 		return validatedSpec{}, err
 	}
 	if forbidAllExt && len(spec.AllowExternal) > 0 {
-		return validatedSpec{}, errors.New("packages.Check: cannot combine whole-module ForbidExternal with AllowExternal; scope ForbidExternal to specific packages or use AllowExternal alone")
+		return validatedSpec{}, fmt.Errorf("%s: cannot combine whole-module ForbidExternal with AllowExternal; scope ForbidExternal to specific packages or use AllowExternal alone", caller)
 	}
-	if err := validateEdgeRules("LayerExceptions", spec.LayerExceptions, true); err != nil {
+	if err := validateEdgeRules(caller, "LayerExceptions", spec.LayerExceptions, true); err != nil {
 		return validatedSpec{}, err
 	}
-	if err := validateEdgeRules("AllowOnlyEdges", spec.AllowOnlyEdges, true); err != nil {
+	if err := validateEdgeRules(caller, "AllowOnlyEdges", spec.AllowOnlyEdges, true); err != nil {
 		return validatedSpec{}, err
 	}
-	if err := validateEdgeRules("ForbidImports", spec.ForbidImports, false); err != nil {
+	if err := validateEdgeRules(caller, "ForbidImports", spec.ForbidImports, false); err != nil {
 		return validatedSpec{}, err
 	}
-	if err := validateEdgeRules("ForbidDeps", spec.ForbidDeps, false); err != nil {
+	if err := validateEdgeRules(caller, "ForbidDeps", spec.ForbidDeps, false); err != nil {
 		return validatedSpec{}, err
 	}
-	if err := validateAllowExternalRules(spec.AllowExternal); err != nil {
+	if err := validateAllowExternalRules(caller, spec.AllowExternal); err != nil {
 		return validatedSpec{}, err
 	}
 
@@ -149,14 +154,14 @@ func validateAndPrepareSpec(ctx context.Context, modSlug, sinkRoot string, requi
 	if requireGroup {
 		cleanGroup, err = sanitize.SanitizeDiagramGroup(spec.Group, modSlug)
 		if err != nil {
-			return validatedSpec{}, fmt.Errorf("packages.Check: %w", err)
+			return validatedSpec{}, fmt.Errorf("%s: %w", caller, err)
 		}
 	}
 
 	rootDir := resolveRootDir(spec.RootDir, sinkRoot)
 	wc, merr := loadWorkspaceConfig(ctx, rootDir)
 	if merr != nil {
-		return validatedSpec{}, fmt.Errorf("packages.Check: %w", merr)
+		return validatedSpec{}, fmt.Errorf("%s: %w", caller, merr)
 	}
 
 	exactLayers := make(map[string]layerPattern)
@@ -164,16 +169,16 @@ func validateAndPrepareSpec(ctx context.Context, modSlug, sinkRoot string, requi
 	var subtreeLayers []layerPattern
 	for _, layer := range spec.Layers {
 		if len(layer.Packages) == 0 {
-			return validatedSpec{}, fmt.Errorf("packages.Check: layer %d (%q) must declare at least one package", layer.Level, layer.Name)
+			return validatedSpec{}, fmt.Errorf("%s: layer %d (%q) must declare at least one package", caller, layer.Level, layer.Name)
 		}
 		for _, p := range layer.Packages {
 			norm, isSubtree, perr := validateLayerPackagePattern(p)
 			if perr != nil {
-				return validatedSpec{}, fmt.Errorf("packages.Check: layer %d (%q): %w", layer.Level, layer.Name, perr)
+				return validatedSpec{}, fmt.Errorf("%s: layer %d (%q): %w", caller, layer.Level, layer.Name, perr)
 			}
 			if !isSubtree {
 				if prev, dup := exactLayers[norm]; dup && prev.level != layer.Level {
-					return validatedSpec{}, fmt.Errorf("packages.Check: package %q assigned to both layer %d and %d", norm, prev.level, layer.Level)
+					return validatedSpec{}, fmt.Errorf("%s: package %q assigned to both layer %d and %d", caller, norm, prev.level, layer.Level)
 				}
 				exactLayers[norm] = layerPattern{pattern: norm, level: layer.Level, name: layer.Name}
 				continue
@@ -181,7 +186,7 @@ func validateAndPrepareSpec(ctx context.Context, modSlug, sinkRoot string, requi
 			prefix := strings.TrimSuffix(norm, "/...")
 			if prev, dup := seenSubtree[prefix]; dup {
 				if prev.level != layer.Level {
-					return validatedSpec{}, fmt.Errorf("packages.Check: subtree %q assigned to both layer %d and %d", norm, prev.level, layer.Level)
+					return validatedSpec{}, fmt.Errorf("%s: subtree %q assigned to both layer %d and %d", caller, norm, prev.level, layer.Level)
 				}
 				continue
 			}
@@ -196,7 +201,7 @@ func validateAndPrepareSpec(ctx context.Context, modSlug, sinkRoot string, requi
 	for _, d := range spec.SkipDirs {
 		clean, serr := validateExactPackagePath("SkipDirs", d, false)
 		if serr != nil {
-			return validatedSpec{}, fmt.Errorf("packages.Check: %w", serr)
+			return validatedSpec{}, fmt.Errorf("%s: %w", caller, serr)
 		}
 		if !explicitSkip[clean] {
 			explicitSkip[clean] = true
@@ -209,7 +214,7 @@ func validateAndPrepareSpec(ctx context.Context, modSlug, sinkRoot string, requi
 	for _, p := range spec.IgnorePackages {
 		clean, ierr := validateExactPackagePath("IgnorePackages", p, true)
 		if ierr != nil {
-			return validatedSpec{}, fmt.Errorf("packages.Check: %w", ierr)
+			return validatedSpec{}, fmt.Errorf("%s: %w", caller, ierr)
 		}
 		if !ignorePkgs[clean] {
 			ignorePkgs[clean] = true
@@ -225,6 +230,7 @@ func validateAndPrepareSpec(ctx context.Context, modSlug, sinkRoot string, requi
 		cleanGroup:        cleanGroup,
 		title:             title,
 		rootDir:           rootDir,
+		goroot:            resolveGOROOT(ctx, rootDir),
 		workspace:         wc,
 		hasLayers:         len(spec.Layers) > 0,
 		exactLayers:       exactLayers,
@@ -311,7 +317,7 @@ func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (ma
 		if vs.ignorePkgs[relDir] || isUnderAnyDir(relDir, vs.explicitSkip) || vs.workspace.matchesIgnoredPackage(relDir) {
 			continue
 		}
-		parsed, perr := parseNonIgnoreDirImports(rootHandle, relDir)
+		parsed, perr := parseNonIgnoreDirImports(rootHandle, relDir, false)
 		if perr != nil {
 			violations = append(violations, relDir+": load error: "+perr.Error())
 			continue
@@ -347,7 +353,7 @@ func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (ma
 			isNestedOrIgnored := isUnderAnySlice(dstRel, scan.nestedMods) || vs.ignorePkgs[dstRel]
 			switch {
 			case inDeps && ((!isActive && (!inMod || isNestedOrIgnored)) ||
-				(isActive && ((!inMod && isExternalImportPath(imp)) || isNestedOrIgnored))):
+				(isActive && ((!inMod && isNonStdlibImport(vs.goroot, imp)) || isNestedOrIgnored))):
 				e.inactiveExtern = append(e.inactiveExtern, imp)
 				inactiveImports[imp] = struct{}{}
 			case inExt && ((inMod && vs.ignorePkgs[dstRel]) || isUnderAnySlice(dstRel, scan.nestedMods)):
@@ -358,7 +364,7 @@ func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (ma
 	}
 
 	if len(inactiveImports) > 0 {
-		depsByImp, depViolations, derr := listImportDeps(ctx, vs.rootDir, vs.workspace, slices.Sorted(maps.Keys(inactiveImports)))
+		depsByImp, depViolations, derr := listImportDeps(ctx, vs.rootDir, vs.goroot, vs.workspace, slices.Sorted(maps.Keys(inactiveImports)))
 		if derr != nil {
 			return nil, treeScanResult{}, nil, fmt.Errorf("resolve build-tag imports in %s: %w", vs.rootDir, derr)
 		}
@@ -498,7 +504,7 @@ func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, 
 			}
 			dstRel, inMod := normalizeTargetPath(impPath, vs.workspace)
 			if !inMod {
-				if isExternalImportPath(impPath) {
+				if isNonStdlibImport(vs.goroot, impPath) {
 					if vs.forbidAllExternal || matchesAnyPathPattern(vs.scopedForbidExt, relDir) {
 						violations = append(violations, relDir+": forbidden external import "+impPath)
 					} else if len(spec.AllowExternal) > 0 && !matchesExternalRule(spec.AllowExternal, relDir, impPath) {
@@ -607,6 +613,9 @@ func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, 
 			forbidExt := vs.forbidAllExternal || matchesAnyPathPattern(vs.scopedForbidExt, src)
 			for _, dep := range slices.Sorted(maps.Keys(allDeps[src])) {
 				depRel, inMod := normalizeTargetPath(dep, vs.workspace)
+				if !inMod && (seenPkgs[dep] || vs.ignorePkgs[dep]) {
+					depRel, inMod = dep, true
+				}
 				if inMod && depRel == src {
 					continue
 				}
@@ -618,7 +627,7 @@ func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, 
 					violations = append(violations, src+": forbidden transitive dependency "+src+" -> "+display)
 				}
 				if forbidExt && !entries[src].imports[dep] {
-					if !inMod && isExternalImportPath(dep) {
+					if !inMod && isNonStdlibImport(vs.goroot, dep) {
 						violations = append(violations, src+": forbidden transitive external dependency "+src+" -> "+dep)
 					} else if inMod && isUnderAnySlice(depRel, scan.nestedMods) && !vs.ignorePkgs[depRel] {
 						violations = append(violations, src+": forbidden transitive nested-module dependency "+src+" -> "+dep)
@@ -695,19 +704,31 @@ func buildPackagesFact(ev evaluatedGraph, scan treeScanResult, vs validatedSpec,
 		}
 	}
 
-	rawAllowed := spec.LayerExceptions
-	if len(rawAllowed) == 0 {
-		rawAllowed = spec.AllowOnlyEdges
+	normalizeEdgeFacts := func(rules []EdgeRule, label string) ([]model.PackageEdge, error) {
+		if len(rules) == 0 {
+			return nil, nil
+		}
+		edges := make([]model.PackageEdge, 0, len(rules))
+		for _, r := range rules {
+			edges = append(edges, model.PackageEdge{
+				From: normRulePath(r.From),
+				To:   normRulePath(r.To),
+			})
+		}
+		slices.SortFunc(edges, cmpPackageEdge)
+		edges = slices.Compact(edges)
+		if len(edges) > sanitize.MaxPackageExceptions {
+			return nil, fmt.Errorf("%s count %d exceeds limit %d", label, len(edges), sanitize.MaxPackageExceptions)
+		}
+		return edges, nil
 	}
-	var allowedEdgeFacts []model.PackageEdge
-	for _, r := range rawAllowed {
-		allowedEdgeFacts = append(allowedEdgeFacts, model.PackageEdge{
-			From: normRulePath(r.From),
-			To:   normRulePath(r.To),
-		})
+	layerExceptionFacts, err := normalizeEdgeFacts(spec.LayerExceptions, "layer exceptions")
+	if err != nil {
+		return model.PackagesFact{}, err
 	}
-	if len(allowedEdgeFacts) > sanitize.MaxPackageExceptions {
-		return model.PackagesFact{}, fmt.Errorf("allowed edges count %d exceeds limit %d", len(allowedEdgeFacts), sanitize.MaxPackageExceptions)
+	allowedEdgeFacts, err := normalizeEdgeFacts(spec.AllowOnlyEdges, "allowed edges")
+	if err != nil {
+		return model.PackagesFact{}, err
 	}
 
 	allSkipped := make([]string, 0, len(vs.declaredSkipDirs)+len(scan.skippedGoMod))
@@ -718,7 +739,7 @@ func buildPackagesFact(ev evaluatedGraph, scan treeScanResult, vs validatedSpec,
 	ignored := slices.Clone(vs.declaredIgnored)
 	slices.Sort(ignored)
 
-	policies := buildVerifiedPolicies(spec, vs.forbidAllExternal, vs.scopedForbidExt)
+	policies := buildVerifiedPolicies(spec, vs.forbidAllExternal, vs.scopedForbidExt, len(layerExceptionFacts))
 	if len(policies) > sanitize.MaxPackagePolicies {
 		return model.PackagesFact{}, fmt.Errorf("policies count %d exceeds limit %d", len(policies), sanitize.MaxPackagePolicies)
 	}
@@ -728,6 +749,7 @@ func buildPackagesFact(ev evaluatedGraph, scan treeScanResult, vs validatedSpec,
 		DirectEdges:     directEdges,
 		ExternalDeps:    extDeps,
 		IgnoredPackages: ignored,
+		LayerExceptions: layerExceptionFacts,
 		NestedModules:   scan.nestedMods,
 		Packages:        pkgRecords,
 		Policies:        policies,
@@ -765,7 +787,7 @@ func edgesToRules(edges []model.PackageEdge) []EdgeRule {
 // Analyze verifies Go production package imports standalone (without *claims.C) and returns
 // the verified acyclic dependency graph and policies.
 func Analyze(ctx context.Context, spec Spec) (Result, error) {
-	vs, err := validateAndPrepareSpec(ctx, "", "", false, spec)
+	vs, err := validateAndPrepareSpec(ctx, "packages.Analyze", "", "", false, spec)
 	if err != nil {
 		return Result{}, err
 	}
@@ -808,7 +830,7 @@ func Check(c *claims.C, spec Spec) {
 		return
 	}
 
-	vs, err := validateAndPrepareSpec(c.Context(), sink.ModuleSlug(), sink.RepoRoot(), true, spec)
+	vs, err := validateAndPrepareSpec(c.Context(), "packages.Check", sink.ModuleSlug(), sink.RepoRoot(), true, spec)
 	if err != nil {
 		sink.FatalMisuse(err.Error())
 		return

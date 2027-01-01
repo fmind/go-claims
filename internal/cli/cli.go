@@ -27,8 +27,8 @@ const usageText = `Usage: go-claims <command> [flags] [packages...] [-- <go test
 Commands:
   generate (gen)  Run go test and write deterministic claims/ reports
   check           Verify committed claims/ reports match test execution
-  diff            Show semantic intent changes between committed and live or two report dirs
-  preview         Print rendered Markdown or JSON to stdout without writing disk
+  diff            Show semantic intent changes between committed claims/ and live tests, or two dirs
+  preview         Print rendered Markdown or JSON to stdout without writing to disk
   schema          Print the embedded Draft 2020-12 JSON Schema v3
   version         Print the go-claims version
   help            Show this help message (supports help <command>)
@@ -135,7 +135,7 @@ func runVersionCmd(rest []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(&parseBuf)
 	jsonOut := fs.Bool("json", false, "output version as JSON")
 	fs.Usage = func() {
-		parseBuf.WriteString("Usage: go-claims version\n\nPrint the go-claims version\n\nFlags:\n")
+		parseBuf.WriteString("Usage: go-claims version [-json]\n\nPrint the go-claims version\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 
@@ -249,7 +249,7 @@ func setReportUsage(fs *flag.FlagSet, buf *bytes.Buffer, mode string) {
 			desc = "Verify committed claims/ reports match test execution (read-only)."
 			example = "  go-claims check ./...\n  go-claims check -json ./...\n  go-claims check -test-json -race ./... -- -shuffle=on"
 		case "preview":
-			desc = "Print rendered Markdown or JSON to stdout without writing disk (read-only, allows -run)."
+			desc = "Print rendered Markdown or JSON to stdout without writing to disk (read-only, allows -run)."
 			example = "  go-claims preview -run TestAdminAssignsRole ./...\n  go-claims preview -format json -run TestAdminAssignsRole ./..."
 		}
 		_, _ = fmt.Fprintf(buf, "Usage: go-claims %s [flags] [packages...] [-- <go test flags>]\n\n%s\n\nFlags:\n", mode, desc)

@@ -564,6 +564,10 @@ func sanitizePackagesFact(pf PackagesFact, strict bool, scrubber *sanitize.PathS
 	if err != nil {
 		return PackagesFact{}, false, err
 	}
+	layerExceptions, err := sanitizePackageEdgesStrict(pf.LayerExceptions, "packages layer_exceptions", sanitize.MaxPackageExceptions, nil, true, strict, scrubber, secrets)
+	if err != nil {
+		return PackagesFact{}, false, err
+	}
 	extDeps, err := sanitizePackageEdgesStrict(pf.ExternalDeps, "packages external_deps", sanitize.MaxExternalDeps, nil, false, strict, scrubber, secrets)
 	if err != nil {
 		return PackagesFact{}, false, err
@@ -598,6 +602,7 @@ func sanitizePackagesFact(pf PackagesFact, strict bool, scrubber *sanitize.PathS
 		DirectEdges:     directEdges,
 		ExternalDeps:    extDeps,
 		IgnoredPackages: ignoredPkgs,
+		LayerExceptions: layerExceptions,
 		NestedModules:   nestedMods,
 		Packages:        pkgs,
 		Policies:        policies,

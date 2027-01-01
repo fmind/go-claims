@@ -190,6 +190,9 @@ func describePackagesChange(a, b PackagesFact) string {
 	if d := formatSetDelta("allowed_edges", a.AllowedEdges, b.AllowedEdges); d != "" {
 		parts = append(parts, d)
 	}
+	if d := formatSetDelta("layer_exceptions", a.LayerExceptions, b.LayerExceptions); d != "" {
+		parts = append(parts, d)
+	}
 	if d := formatSetDelta("external_deps", a.ExternalDeps, b.ExternalDeps); d != "" {
 		parts = append(parts, d)
 	}

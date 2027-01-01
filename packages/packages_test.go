@@ -778,7 +778,7 @@ func TestDefaultGroupAndDocClean(t *testing.T) {
 
 func OK() bool { return true }
 `,
-			"pkg_alt_windows.go": `//go:build windows
+			"pkg_alt_plan9.go": `//go:build plan9
 
 package rootpkg
 
@@ -806,7 +806,7 @@ func TestInactiveBuildTagTransitiveForbidDeps(t *testing.T) {
 `,
 		}
 		if out, code := runTempPackageTest(t, "", inactiveDepsFiles); code == 0 || !strings.Contains(out, "forbidden transitive dependency . -> os/exec") {
-			t.Fatalf("expected ForbidDeps to catch transitive os/exec behind inactive windows build tag (code=%d):\n%s", code, out)
+			t.Fatalf("expected ForbidDeps to catch transitive os/exec behind inactive plan9 build tag (code=%d):\n%s", code, out)
 		}
 
 		// Inactive cgo file importing pseudo-package "C" must not fail go list when ForbidDeps targets unrelated os/exec.
@@ -1358,6 +1358,28 @@ func TestRejectMeta(t *testing.T) {
 		if len(res.DirectEdges) != 2 || len(res.NestedModules) != 0 {
 			t.Fatalf("unexpected workspace edges/nested: %+v", res)
 		}
+		// Accessing a go.work workspace through a symlinked ancestor (like macOS /var -> /private/var)
+		// must canonicalize RootDir so go list matches GOWORK cleanly.
+		symRoot := filepath.Join(t.TempDir(), "ws-link")
+		if err := os.Symlink(root, symRoot); err != nil {
+			t.Fatal(err)
+		}
+		symRes, serr := packages.Analyze(t.Context(), packages.Spec{
+			RootDir:        symRoot,
+			Title:          "Workspace DAG",
+			ForbidExternal: []string{"./..."},
+			Layers: []packages.Layer{
+				{Level: 2, Name: "CLI", Packages: []string{"cmd/app"}},
+				{Level: 1, Name: "Surfaces", Packages: []string{"surfaces/..."}},
+				{Level: 0, Name: "Core", Packages: []string{"."}},
+			},
+		})
+		if serr != nil {
+			t.Fatalf("Analyze(go.work via symlinked root) failed: %v", serr)
+		}
+		if !slices.Equal(symRes.Packages, wantPkgs) {
+			t.Fatalf("symlinked go.work Packages = %v, want %v", symRes.Packages, wantPkgs)
+		}
 		// Repeated Analyze calls must return deterministic DirectEdges order.
 		for range 10 {
 			again, aerr := packages.Analyze(t.Context(), packages.Spec{
@@ -1447,10 +1469,10 @@ func TestRejectMeta(t *testing.T) {
 		// External dependency outside rootDir shipping both an optional custom-tag adapter (missing module)
 		// and a normal active file.
 		extDir := writeMod(map[string]string{
-			"go.mod":         "module example.com/extlib\n\ngo 1.27\n",
-			"ext.go":         "package extlib\n\nfunc Value() int { return 1 }\n",
-			"jsoniter.go":    "//go:build jsoniter\n\npackage extlib\n\nimport _ \"example.com/missing/jsoniter\"\n",
-			"win_default.go": "//go:build windows\n\npackage extlib\n\nimport \"strings\"\n\nvar _ = strings.TrimSpace\n",
+			"go.mod":           "module example.com/extlib\n\ngo 1.27\n",
+			"ext.go":           "package extlib\n\nfunc Value() int { return 1 }\n",
+			"jsoniter.go":      "//go:build jsoniter\n\npackage extlib\n\nimport _ \"example.com/missing/jsoniter\"\n",
+			"plan9_default.go": "//go:build plan9\n\npackage extlib\n\nimport \"strings\"\n\nvar _ = strings.TrimSpace\n",
 		})
 
 		root := writeMod(map[string]string{
@@ -1465,13 +1487,13 @@ func Core() int { return extlib.Value() }
 
 func Other() {}
 `,
-			"cmd/other/other_win.go": `//go:build windows
+			"cmd/other/other_plan9.go": `//go:build plan9
 
 package other
 
-import "example.com/unlisted/winpkg"
+import "example.com/unlisted/plan9pkg"
 
-var _ = winpkg.X
+var _ = plan9pkg.X
 `,
 		})
 
@@ -1488,8 +1510,8 @@ var _ = winpkg.X
 			t.Fatalf("scoped ForbidDeps failed on third-party custom tag or unrelated package: %v", err)
 		}
 
-		// Adding a cross-OS //go:build windows forbidden import inside extlib IS still caught.
-		if err := os.WriteFile(filepath.Join(extDir, "win_default.go"), []byte("//go:build windows\n\npackage extlib\n\nimport _ \"os/exec\"\n"), 0o644); err != nil {
+		// Adding a cross-OS //go:build plan9 forbidden import inside extlib IS still caught on all hosts.
+		if err := os.WriteFile(filepath.Join(extDir, "plan9_default.go"), []byte("//go:build plan9\n\npackage extlib\n\nimport _ \"os/exec\"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := packages.Analyze(t.Context(), packages.Spec{
@@ -1508,11 +1530,11 @@ var _ = winpkg.X
 			"internal/app/app.go": "package app\n\nimport \"example.com/demo/internal/ign\"\n\nfunc Run() { ign.Do() }\n",
 			"internal/ign/ign.go": "package ign\n\nfunc Do() {}\n",
 		})
-		extWinFile := filepath.Join(t.TempDir(), "win_exec.go")
-		if err := os.WriteFile(extWinFile, []byte("//go:build windows\n\npackage ign\n\nimport _ \"os/exec\"\n"), 0o644); err != nil {
+		extPlan9File := filepath.Join(t.TempDir(), "plan9_exec.go")
+		if err := os.WriteFile(extPlan9File, []byte("//go:build plan9\n\npackage ign\n\nimport _ \"os/exec\"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(extWinFile, filepath.Join(symRoot, "internal", "ign", "win_sym.go")); err != nil {
+		if err := os.Symlink(extPlan9File, filepath.Join(symRoot, "internal", "ign", "plan9_sym.go")); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := packages.Analyze(t.Context(), packages.Spec{
@@ -1523,6 +1545,112 @@ var _ = winpkg.X
 			Layers:         []packages.Layer{{Level: 0, Packages: []string{"internal/app"}}},
 		}); err == nil || !strings.Contains(err.Error(), "symlinked Go file") {
 			t.Fatalf("expected fail-closed symlink error for IgnoredGoFiles, got %v", err)
+		}
+
+		// LayerExceptions permits an explicit upward edge while continuing to reject unlisted upward edges.
+		excRoot := writeMod(map[string]string{
+			"internal/app/app.go":       "package app\n\nfunc Name() string { return \"app\" }\n",
+			"internal/legacy/legacy.go": "package legacy\n\nimport \"example.com/demo/internal/app\"\n\nfunc Bridge() string { return app.Name() }\n",
+		})
+		excSpec := packages.Spec{
+			RootDir: excRoot,
+			Layers: []packages.Layer{
+				{Level: 1, Name: "App", Packages: []string{"internal/app"}},
+				{Level: 0, Name: "Legacy", Packages: []string{"internal/legacy"}},
+			},
+		}
+		if _, err := packages.Analyze(t.Context(), excSpec); err == nil || !strings.Contains(err.Error(), "forbidden layer edge internal/legacy -> internal/app") {
+			t.Fatalf("expected upward layer edge failure without LayerExceptions, got %v", err)
+		}
+		excSpec.LayerExceptions = []packages.EdgeRule{{From: "internal/legacy", To: "internal/app"}}
+		if res, err := packages.Analyze(t.Context(), excSpec); err != nil {
+			t.Fatalf("Analyze(with LayerExceptions) failed: %v", err)
+		} else if !slices.Contains(res.DirectEdges, packages.EdgeRule{From: "internal/legacy", To: "internal/app"}) {
+			t.Fatalf("Analyze(with LayerExceptions) missing excepted edge: %+v", res.DirectEdges)
+		}
+
+		// Analyze validation errors report packages.Analyze prefix.
+		if _, err := packages.Analyze(t.Context(), packages.Spec{RootDir: excRoot}); err == nil || !strings.Contains(err.Error(), "packages.Analyze:") {
+			t.Fatalf("expected packages.Analyze error prefix, got %v", err)
+		}
+
+		// Out-of-repo go.work use entries and symlinked go.work use directories must fail closed.
+		outsideMod := writeMod(map[string]string{
+			"go.mod": "module example.com/outside\n\ngo 1.27\n",
+			"out.go": "package outside\n\nfunc V() int { return 1 }\n",
+		})
+		escWS := writeMod(map[string]string{
+			"go.work": "go 1.27\n\nuse (\n\t.\n\t" + outsideMod + "\n)\n",
+			"a.go":    "package demo\n\nfunc A() int { return 1 }\n",
+		})
+		if _, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir: escWS,
+			Layers:  []packages.Layer{{Level: 0, Packages: []string{"."}}},
+		}); err == nil || !strings.Contains(err.Error(), "escapes root directory") {
+			t.Fatalf("expected out-of-repo go.work use failure, got %v", err)
+		}
+
+		symTargetMod := writeMod(map[string]string{
+			"go.mod": "module example.com/symmod\n\ngo 1.27\n",
+			"s.go":   "package symmod\n\nfunc S() int { return 1 }\n",
+		})
+		symWS := writeMod(map[string]string{
+			"go.work": "go 1.27\n\nuse (\n\t.\n\t./sublink\n)\n",
+			"a.go":    "package demo\n\nfunc A() int { return 1 }\n",
+		})
+		if err := os.Symlink(symTargetMod, filepath.Join(symWS, "sublink")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir:  symWS,
+			SkipDirs: []string{"sublink"},
+			Layers:   []packages.Layer{{Level: 0, Packages: []string{"."}}},
+		}); err == nil || !strings.Contains(err.Error(), "regular non-symlink directory") {
+			t.Fatalf("expected symlinked go.work use dir failure, got %v", err)
+		}
+
+		// Dotless non-stdlib local modules must not bypass ForbidExternal or cross-OS ForbidDeps.
+		dotlessDir := writeMod(map[string]string{
+			"go.mod":       "module mydep\n\ngo 1.27\n",
+			"dep.go":       "package mydep\n\nfunc OK() int { return 1 }\n",
+			"dep_plan9.go": "//go:build plan9\n\npackage mydep\n\nimport _ \"os/exec\"\n",
+		})
+		dotlessRoot := writeMod(map[string]string{
+			"go.mod": "module example.com/dotlessapp\n\ngo 1.27\n\nrequire mydep v0.0.0\n\nreplace mydep => " + dotlessDir + "\n",
+			"app.go": "package app\n\nimport \"mydep\"\n\nfunc Run() int { return mydep.OK() }\n",
+		})
+		if _, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir:        dotlessRoot,
+			ForbidExternal: []string{"./..."},
+			Layers:         []packages.Layer{{Level: 0, Packages: []string{"."}}},
+		}); err == nil || !strings.Contains(err.Error(), "forbidden external import mydep") {
+			t.Fatalf("expected dotless non-stdlib module rejected by ForbidExternal, got %v", err)
+		}
+		if _, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir:    dotlessRoot,
+			ForbidDeps: []packages.EdgeRule{{From: ".", To: "os/exec"}},
+			Layers:     []packages.Layer{{Level: 0, Packages: []string{"."}}},
+		}); err == nil || !strings.Contains(err.Error(), "forbidden transitive dependency . -> os/exec") {
+			t.Fatalf("expected dotless non-stdlib module cross-OS ForbidDeps violation, got %v", err)
+		}
+
+		// OS-only external subpackage with an optional custom build-tag file (missing module) must not spuriously fail ForbidDeps.
+		osOnlyExtDir := writeMod(map[string]string{
+			"go.mod":                 "module example.com/osonlyext\n\ngo 1.27\n",
+			"sub/plan9_only.go":      "//go:build plan9\n\npackage sub\n\nimport \"strings\"\n\nvar _ = strings.TrimSpace\n",
+			"sub/custom_jsoniter.go": "//go:build jsoniter\n\npackage sub\n\nimport _ \"example.com/missing/jsoniter\"\n",
+		})
+		osOnlyRoot := writeMod(map[string]string{
+			"go.mod":       "module example.com/osonlyapp\n\ngo 1.27\n\nrequire example.com/osonlyext v0.0.0\n\nreplace example.com/osonlyext => " + osOnlyExtDir + "\n",
+			"app.go":       "package app\n\nfunc Run() int { return 1 }\n",
+			"app_plan9.go": "//go:build plan9\n\npackage app\n\nimport _ \"example.com/osonlyext/sub\"\n",
+		})
+		if _, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir:    osOnlyRoot,
+			ForbidDeps: []packages.EdgeRule{{From: ".", To: "os/exec"}},
+			Layers:     []packages.Layer{{Level: 0, Packages: []string{"."}}},
+		}); err != nil {
+			t.Fatalf("OS-only external subpackage with optional custom tag failed ForbidDeps: %v", err)
 		}
 	})
 }

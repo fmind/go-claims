@@ -57,6 +57,29 @@ func TestGenerateCheckAndPreviewFromStdin(t *testing.T) {
 		t.Fatalf("unexpected JSON preview result=%+v out=%q", jres, previewJSONBuf.String())
 	}
 
+	// Markdown preview renders Markdown even when NoMarkdown is true on Options.
+	var mdNoMD bytes.Buffer
+	if _, err := report.Preview(t.Context(), report.Options{
+		Root:       repo,
+		Dir:        "claims",
+		NoMarkdown: true,
+		Stdin:      strings.NewReader(stream),
+	}, report.PreviewMarkdown, &mdNoMD); err != nil {
+		t.Fatalf("Preview(Markdown, NoMarkdown=true) error: %v", err)
+	}
+	if !strings.Contains(mdNoMD.String(), "DEMO-1: Demo works") {
+		t.Fatalf("Preview(Markdown, NoMarkdown=true) missing rendered claim:\n%s", mdNoMD.String())
+	}
+
+	// Partial-run errors unwrap underlying cause via errors.Unwrap.
+	if _, err := report.Check(t.Context(), report.Options{
+		Root:  repo,
+		Dir:   "claims",
+		Stdin: strings.NewReader(""),
+	}); err == nil || errors.Unwrap(err) == nil {
+		t.Fatalf("Check(empty stdin) expected wrapped partial-run error, got %v", err)
+	}
+
 	// Generate writes paired Markdown and JSON.
 	gres, err := report.Generate(t.Context(), report.Options{
 		Root:  repo,

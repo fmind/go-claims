@@ -118,7 +118,7 @@ func readGOFLAGS(ctx context.Context, repoRoot string) (string, error) {
 	if raw := strings.TrimSpace(os.Getenv("GOFLAGS")); raw != "" {
 		return raw, nil
 	}
-	cmdCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	out, err := runGoCmd(cmdCtx, repoRoot, []string{"env", "GOFLAGS"})
 	if err != nil {

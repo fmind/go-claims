@@ -180,6 +180,7 @@ type PackagesFact struct {
 	DirectEdges     []PackageEdge `json:"direct_edges"`
 	ExternalDeps    []PackageEdge `json:"external_deps,omitzero"`
 	IgnoredPackages []string      `json:"ignored_packages,omitzero"`
+	LayerExceptions []PackageEdge `json:"layer_exceptions,omitzero"`
 	NestedModules   []string      `json:"nested_modules,omitzero"`
 	Packages        []PackageInfo `json:"packages"`
 	Policies        []string      `json:"policies,omitzero"`

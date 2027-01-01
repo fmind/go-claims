@@ -219,11 +219,15 @@ func pkgPreferredID(pkgPath string) string {
 	return sanitize.MermaidID(pkgPath)
 }
 
-func pkgLayerPreferredID(level int) string {
-	if level < 0 {
-		return "layer_m" + strconv.Itoa(-level)
+func hasPackageLayers(pkgs []model.PackageInfo) bool {
+	layerLevels := make(map[int]struct{}, len(pkgs))
+	for _, pkg := range pkgs {
+		if pkg.LayerName != "" {
+			return true
+		}
+		layerLevels[pkg.Layer] = struct{}{}
 	}
-	return "layer_" + strconv.Itoa(level)
+	return len(layerLevels) >= 2
 }
 
 func renderPackagesMermaid(pf model.PackagesFact) string {
@@ -232,52 +236,21 @@ func renderPackagesMermaid(pf model.PackagesFact) string {
 	fmt.Fprintf(&b, "  accTitle: %s\n", safeMermaidLabel(pf.Title, 120, "Package Architecture"))
 	b.WriteString("  accDescr: Transitive reduction of the verified acyclic Go package dependency graph.\n")
 
-	type layerGroup struct {
-		level int
-		name  string
-		pkgs  []model.PackageInfo
-	}
-	var groups []layerGroup
-	groupIdx := make(map[int]int)
-	for _, pkg := range pf.Packages {
-		idx, exists := groupIdx[pkg.Layer]
-		if !exists {
-			idx = len(groups)
-			groupIdx[pkg.Layer] = idx
-			groups = append(groups, layerGroup{level: pkg.Layer, name: pkg.LayerName})
+	sortedPkgs := slices.Clone(pf.Packages)
+	slices.SortFunc(sortedPkgs, func(a, b model.PackageInfo) int {
+		if c := cmp.Compare(b.Layer, a.Layer); c != 0 {
+			return c
 		}
-		if groups[idx].name == "" && pkg.LayerName != "" {
-			groups[idx].name = pkg.LayerName
-		}
-		groups[idx].pkgs = append(groups[idx].pkgs, pkg)
-	}
-	slices.SortFunc(groups, func(a, b layerGroup) int {
-		return cmp.Compare(b.level, a.level)
+		return cmp.Compare(a.Path, b.Path)
 	})
 
+	showLayer := hasPackageLayers(sortedPkgs)
+
 	ids := newMermaidIDAllocator()
-	if len(groups) >= 2 {
-		for _, grp := range groups {
-			subID := ids.id("layer:"+strconv.Itoa(grp.level), pkgLayerPreferredID(grp.level))
-			title := "L" + strconv.Itoa(grp.level)
-			if grp.name != "" {
-				title += ": " + grp.name
-			}
-			fmt.Fprintf(&b, "  subgraph %s[\"%s\"]\n", subID, safeMermaidLabel(title, 80, subID))
-			for _, pkg := range grp.pkgs {
-				nodeID := ids.id(pkg.Path, pkgPreferredID(pkg.Path))
-				label := safeMermaidLabel(pkgNodeLabel(pkg, false), 120, nodeID)
-				fmt.Fprintf(&b, "    %s[\"%s\"]\n", nodeID, label)
-			}
-			b.WriteString("  end\n")
-		}
-	} else {
-		showLayer := len(groups) == 1 && groups[0].name != ""
-		for _, pkg := range pf.Packages {
-			nodeID := ids.id(pkg.Path, pkgPreferredID(pkg.Path))
-			label := safeMermaidLabel(pkgNodeLabel(pkg, showLayer), 120, nodeID)
-			fmt.Fprintf(&b, "  %s[\"%s\"]\n", nodeID, label)
-		}
+	for _, pkg := range sortedPkgs {
+		nodeID := ids.id(pkg.Path, pkgPreferredID(pkg.Path))
+		label := safeMermaidLabel(pkgNodeLabel(pkg, showLayer), 120, nodeID)
+		fmt.Fprintf(&b, "  %s[\"%s\"]\n", nodeID, label)
 	}
 	for _, edge := range pf.ReducedEdges {
 		fromID := ids.id(edge.From, pkgPreferredID(edge.From))
@@ -287,18 +260,66 @@ func renderPackagesMermaid(pf model.PackagesFact) string {
 	return b.String()
 }
 
-func erRelationConnector(r model.EntityRelationship) string {
+func isUniqueEntityField(e model.EntityFact, fieldName string) bool {
+	if fieldName == "" {
+		return false
+	}
+	seenKeyConstraint := false
+	for _, c := range e.Constraints {
+		if c.Key != model.KeyPK && c.Key != model.KeyUK {
+			continue
+		}
+		if !slices.Contains(c.Fields, fieldName) {
+			continue
+		}
+		seenKeyConstraint = true
+		if len(c.Fields) == 1 {
+			return true
+		}
+	}
+	if seenKeyConstraint {
+		return false
+	}
+	pkCount, ukCount := 0, 0
+	var fieldHasPK, fieldHasUK bool
+	for _, a := range e.Attributes {
+		hasPK := slices.Contains(a.Keys, model.KeyPK)
+		hasUK := slices.Contains(a.Keys, model.KeyUK)
+		if hasPK {
+			pkCount++
+		}
+		if hasUK {
+			ukCount++
+		}
+		if a.Name == fieldName {
+			fieldHasPK = hasPK
+			fieldHasUK = hasUK
+		}
+	}
+	return (fieldHasPK && pkCount == 1) || (fieldHasUK && ukCount == 1)
+}
+
+func erRelationConnector(e model.EntityFact, r model.EntityRelationship) string {
+	isScalarRef := r.ForeignKey || r.TargetField != ""
 	line := "--"
-	if r.Optional || r.ForeignKey {
+	if r.Optional || isScalarRef {
 		line = ".."
+	}
+	left := "||"
+	if isScalarRef {
+		if !r.Many && isUniqueEntityField(e, r.FromField) {
+			left = "|o"
+		} else {
+			left = "}o"
+		}
 	}
 	switch {
 	case r.Many:
-		return "||" + line + "o{"
+		return left + line + "o{"
 	case r.Optional:
-		return "||" + line + "o|"
+		return left + line + "o|"
 	default:
-		return "||" + line + "||"
+		return left + line + "||"
 	}
 }
 
@@ -368,18 +389,15 @@ func renderEntitiesMermaid(groupTitle string, entities []model.EntityFact) strin
 		entityIDFor(e.Namespace, e.Name)
 	}
 
-	resolveRelTarget := func(r model.EntityRelationship) (entityIDKey, bool) {
+	resolveRelTarget := func(r model.EntityRelationship) entityIDKey {
 		exact := entityIDKey{namespace: r.ToNamespace, name: r.To}
 		if promotedExact[exact] {
-			return exact, true
+			return exact
 		}
 		if r.ToNamespace == "" && len(nsByName[r.To]) == 1 {
-			return promotedByName[r.To], true
+			return promotedByName[r.To]
 		}
-		if r.ForeignKey || r.TargetField != "" || r.FromField != "" {
-			return exact, true
-		}
-		return entityIDKey{}, false
+		return exact
 	}
 
 	var b strings.Builder
@@ -391,16 +409,13 @@ func renderEntitiesMermaid(groupTitle string, entities []model.EntityFact) strin
 	for _, e := range entities {
 		fromID := entityIDFor(e.Namespace, e.Name)
 		for _, r := range e.Relationships {
-			targetKey, isEdge := resolveRelTarget(r)
-			if !isEdge {
-				continue
-			}
+			targetKey := resolveRelTarget(r)
 			toID := entityIDFor(targetKey.namespace, targetKey.name)
 			label := safeMermaidLabel(r.Label, 48, "references")
 			if r.TargetField != "" {
 				label = safeMermaidLabel(r.Label+" ("+r.TargetField+")", 48, "references")
 			}
-			edgeLine := fmt.Sprintf("  %s %s %s : %q\n", fromID, erRelationConnector(r), toID, label)
+			edgeLine := fmt.Sprintf("  %s %s %s : %q\n", fromID, erRelationConnector(e, r), toID, label)
 			if seenRel[edgeLine] {
 				continue
 			}
@@ -430,22 +445,6 @@ func renderEntitiesMermaid(groupTitle string, entities []model.EntityFact) strin
 				}
 			}
 			if a.Nullable {
-				b.WriteString(` "nullable"`)
-			}
-			b.WriteByte('\n')
-		}
-		for _, r := range e.Relationships {
-			if _, isEdge := resolveRelTarget(r); isEdge {
-				continue
-			}
-			attrCount++
-			typeTok := sanitizeERType(r.To)
-			if r.Many {
-				typeTok = sanitizeERType(r.To + "[]")
-			}
-			attrName := sanitizeERAttrName(r.Label)
-			fmt.Fprintf(&b, "    %s %s", typeTok, attrName)
-			if r.Optional {
 				b.WriteString(` "nullable"`)
 			}
 			b.WriteByte('\n')

@@ -325,7 +325,7 @@ func unwrapNullableWrapperType(t reflect.Type) (reflect.Type, bool) {
 	return nil, false
 }
 
-func unwrapFKBaseType(t reflect.Type, allowSlice bool) reflect.Type {
+func unwrapFKBaseType(t reflect.Type, allowSlice bool) (base reflect.Type, isMany bool) {
 	visited := make(map[reflect.Type]bool)
 	for t != nil && !visited[t] {
 		visited[t] = true
@@ -334,20 +334,21 @@ func unwrapFKBaseType(t reflect.Type, allowSlice bool) reflect.Type {
 			t = t.Elem()
 		case reflect.Slice, reflect.Array:
 			if !allowSlice || t.Elem().Kind() == reflect.Uint8 {
-				return t
+				return t, isMany
 			}
+			isMany = true
 			t = t.Elem()
 		case reflect.Struct:
 			if inner, ok := unwrapNullableWrapperType(t); ok {
 				t = inner
 				continue
 			}
-			return t
+			return t, isMany
 		default:
-			return t
+			return t, isMany
 		}
 	}
-	return t
+	return t, isMany
 }
 
 // shortTypeName strips module/package path prefixes from simple generic type names
@@ -515,8 +516,8 @@ func extractEntityFactFromType(t reflect.Type, name, description string, fields 
 		if !ok {
 			return model.EntityFact{}, nil, nil, nil, &entityExtractError{err: fmt.Errorf("relationship target attribute %q not found on struct %s", targetField, targetName)}
 		}
-		srcBase := unwrapFKBaseType(srcInfo.fieldType, true)
-		dstBase := unwrapFKBaseType(dstInfo.fieldType, false)
+		srcBase, srcMany := unwrapFKBaseType(srcInfo.fieldType, true)
+		dstBase, _ := unwrapFKBaseType(dstInfo.fieldType, false)
 		if srcBase != dstBase {
 			return model.EntityFact{}, nil, nil, nil, &entityExtractError{err: fmt.Errorf("relationship %s.%s (%s) is incompatible with %s.%s (%s)",
 				entityName, srcInfo.displayName, srcBase, targetName, dstInfo.displayName, dstBase)}
@@ -528,7 +529,7 @@ func extractEntityFactFromType(t reflect.Type, name, description string, fields 
 			From:        entityName,
 			FromField:   srcInfo.displayName,
 			Label:       label,
-			Many:        rel.Many,
+			Many:        rel.Many || srcMany,
 			Optional:    optional,
 			TargetField: dstInfo.displayName,
 			To:          targetName,

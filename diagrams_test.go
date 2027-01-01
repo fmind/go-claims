@@ -440,10 +440,8 @@ func TestOrderPackages(t *testing.T) {
 		"# Packages",
 		"[Claims](../README.md)",
 		"flowchart TB",
-		`subgraph layer_1["L1: App"]`,
-		`internal_app["internal/app"]`,
-		`subgraph layer_0["L0: Domain"]`,
-		`internal_domain["internal/domain"]`,
+		`internal_app["L1: internal/app"]`,
+		`internal_domain["L0: internal/domain"]`,
 		"internal_app --> internal_domain",
 		"`zero external dependencies`",
 		"`forbid internal/domain -> net/http`",
@@ -451,6 +449,9 @@ func TestOrderPackages(t *testing.T) {
 		if !strings.Contains(pkgMD, want) {
 			t.Fatalf("claims/diagrams/packages.md missing %q:\n%s", want, pkgMD)
 		}
+	}
+	if strings.Contains(pkgMD, "subgraph layer_") {
+		t.Fatalf("claims/diagrams/packages.md should omit TB subgraphs:\n%s", pkgMD)
 	}
 
 	ordersMDBytes, err := os.ReadFile(filepath.Join(repo, "claims", "diagrams", "orders.md"))
@@ -473,11 +474,20 @@ func TestOrderPackages(t *testing.T) {
 		"UUID ref",
 		`string customer_id FK "nullable"`,
 		`string note "nullable"`,
-		`Order ||..o| User : "belongs to (id)"`,
-		"reject [PK] `id`: duplicate id",
-		"reject [UK] `email`: duplicate email",
-		"reject [FK] `customer_id`: unknown customer_id",
-		"reject `total_cents`: non-positive total",
+		`Order }o..o| User : "belongs to (id)"`,
+		"### Verified Rules",
+		"### Verified Constraints",
+		"| `id`",
+		"| `PK`",
+		"| `email`",
+		"| `UK`",
+		"| `customer_id`",
+		"| `FK`",
+		"| `total_cents`",
+		"duplicate id",
+		"duplicate email",
+		"unknown customer_id",
+		"non-positive total",
 		"[ORD-FLOW](../orders.md#",
 		"[ORD-STATE](../orders.md#",
 		"## States",
@@ -507,7 +517,7 @@ func TestOrderPackages(t *testing.T) {
 	if strings.Count(ordersMD, `["Checkout Client"]`) != 1 {
 		t.Fatalf("claims/diagrams/orders.md did not merge bidirectional Checkout Client peer:\n%s", ordersMD)
 	}
-	if strings.Count(ordersMD, `Order ||`) != 1 {
+	if strings.Count(ordersMD, `Order }o`) != 1 {
 		t.Fatalf("claims/diagrams/orders.md duplicated merged FK relationship edge:\n%s", ordersMD)
 	}
 	for _, forbid := range []string{"subgraph tier_", "Raw", "internal", "PlannedRefund", "paid --> paid", "participant Buyer as Buyer", secret} {
@@ -1078,7 +1088,7 @@ func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { ret
 		"string field",
 		"Address ship_to",
 		"string label",
-		`Invoice ||--|| ExternalAccount : "billed to (id)"`,
+		`Invoice }o..|| ExternalAccount : "billed to (id)"`,
 		`Invoice ||..o| RecursiveEmbed : "has tree"`,
 	} {
 		if !strings.Contains(billingMD, want) {

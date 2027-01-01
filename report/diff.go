@@ -111,7 +111,7 @@ func Diff(ctx context.Context, opts Options) (DiffResult, error) {
 		opts,
 		"build failed during go test; claims diff failed",
 		"test suite failed; claims diff failed",
-		"cannot diff reports on partial run (%s)",
+		"cannot diff reports on partial run (%w)",
 		"zero claims executed",
 	)
 	if err != nil {

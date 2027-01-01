@@ -2,7 +2,6 @@ package claims_test
 
 import (
 	"bytes"
-	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -23,13 +22,12 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 
 	modSecurity.Test(t, claims.Spec{
 		ID:          "SEC-CONFINE",
-		Title:       "Storage stays confined via `os.Root` and rejects tampering",
+		Title:       "Storage stays confined via os.Root and rejects tampering",
 		Description: "All file operations run through `os.Root` with `Lstat` checks, failing closed on escaping `-dir` paths, symlinks, unowned files, and path-traversal index entries.",
 		Tags:        []string{"security", "storage"},
 	}, func(c *claims.C) {
-		tamperSeq := c.Sequence(claims.SequenceSpec{Group: "security", Title: "Reject tampered index without mutating disk"})
 		storageBoundary.Verify(c,
-			claims.Reject("escaping `-dir` outside repository root", func() {
+			claims.Reject("escaping -dir outside repository root", func() {
 				repo := writeFixtureModule(c, "security_ok", nil)
 				_, errOut, code := runCLICmd(c, repo, "generate", "-dir", "../escape", "./...")
 				if code != 2 || !strings.Contains(errOut, "subdirectory inside repo root") {
@@ -39,7 +37,7 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 					c.Fatalf("escaping -dir created path outside repo root: err=%v", err)
 				}
 			}),
-			claims.Reject("symlinked `-dir` output directory", func() {
+			claims.Reject("symlinked -dir output directory", func() {
 				repo := writeFixtureModule(c, "security_ok", nil)
 				outside := c.TempDir()
 				if err := os.Symlink(outside, filepath.Join(repo, "symclaims")); err != nil {
@@ -67,7 +65,7 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 					c.Fatalf("unowned file was modified: err=%v got=%q", err, string(after))
 				}
 			}),
-			claims.Reject("tampered `index.json` entries without mutating disk", func() {
+			claims.Reject("tampered index.json entries without mutating disk", func() {
 				tamperedRepo := writeFixtureModule(c, "security_ok", nil)
 				tamperedPath := filepath.Join(tamperedRepo, "claims", "json", "index.json")
 				if err := os.MkdirAll(filepath.Dir(tamperedPath), 0o755); err != nil {
@@ -77,18 +75,14 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 				if err := os.WriteFile(tamperedPath, []byte(tampered), 0o644); err != nil {
 					c.Fatal(err)
 				}
-				done := tamperSeq.Call("Developer", "CLI", "go-claims generate ./...")
 				_, errOut, code := runCLICmd(c, tamperedRepo, "generate", "./...")
 				if code == 0 || !strings.Contains(errOut, "index.json") {
-					done("unexpected pass", nil)
 					c.Fatalf("expected tampered index.json rejection, got code=%d err=%q", code, errOut)
 				}
 				after, rerr := os.ReadFile(tamperedPath)
 				if rerr != nil || string(after) != tampered {
-					done("disk modified", rerr)
 					c.Fatalf("tampered index.json was modified or unreadable: err=%v got=%q", rerr, string(after))
 				}
-				done("rejected invalid index.json (disk unchanged)", errors.New("tampered index.json rejected"))
 			}),
 		)
 	})
@@ -172,7 +166,6 @@ func TestSecPartialRunGuards(t *testing.T) {
 		Description: "Running `generate` or `check` on a subset of packages or with `-run` exits non-zero without altering committed reports.",
 		Tags:        []string{"cli", "security"},
 	}, func(c *claims.C) {
-		guardSeq := c.Sequence(claims.SequenceSpec{Group: "security", Title: "Reject partial runs without modifying claims"})
 		repo := writeFixtureModule(c, "security_partial", nil)
 		if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
 			c.Fatalf("baseline generate failed: %s", stderr)
@@ -186,41 +179,45 @@ func TestSecPartialRunGuards(t *testing.T) {
 		}
 
 		goTestBoundary.Verify(c,
-			claims.Reject("partial package subset on `generate`", func() {
-				done := guardSeq.Call("Developer", "CLI", "go-claims generate ./pkg/a")
-				_, errOut, code := runCLICmd(c, repo, "generate", "./pkg/a")
-				if code == 0 || !strings.Contains(errOut, "partial run") {
-					done("unexpected pass", nil)
-					c.Fatalf("expected partial package generate rejection, got code=%d err=%q", code, errOut)
+			claims.Reject("partial package subset on generate", func() {
+				_, err := report.Generate(c.Context(), report.Options{
+					Root:     repo,
+					Patterns: []string{"./pkg/a"},
+				})
+				if err == nil || !strings.Contains(err.Error(), "partial run") {
+					c.Fatalf("expected partial package generate rejection, got err=%v", err)
 				}
 				assertUnchanged()
-				done("rejected partial run (disk unchanged)", errors.New("partial package generate rejected"))
 			}),
-			claims.Reject("partial package subset on `check`", func() {
-				done := guardSeq.Call("Developer", "CLI", "go-claims check ./pkg/a")
-				_, errOut, code := runCLICmd(c, repo, "check", "./pkg/a")
-				if code == 0 || !strings.Contains(errOut, "partial run") {
-					done("unexpected pass", nil)
-					c.Fatalf("expected partial package check rejection, got code=%d err=%q", code, errOut)
+			claims.Reject("partial package subset on check", func() {
+				_, err := report.Check(c.Context(), report.Options{
+					Root:     repo,
+					Patterns: []string{"./pkg/a"},
+				})
+				if err == nil || !strings.Contains(err.Error(), "partial run") {
+					c.Fatalf("expected partial package check rejection, got err=%v", err)
 				}
 				assertUnchanged()
-				done("rejected partial run (disk unchanged)", errors.New("partial package check rejected"))
 			}),
 		)
 
 		cliBoundary.Verify(c,
-			claims.RejectErr("narrowing `-run` flag on `generate`", func() error {
-				done := guardSeq.Call("Developer", "CLI", "go-claims generate ./... -- -run TestA")
+			claims.Reject("narrowing -run flag on generate", func() {
+				_, errOut, code := runCLICmd(c, repo, "generate", "./...", "--", "-run", "TestA")
+				if code != 2 || !strings.Contains(errOut, "narrowing flag") {
+					c.Fatalf("expected CLI exit 2 narrowing flag rejection, got code=%d err=%q", code, errOut)
+				}
+				assertUnchanged()
+			}),
+		)
+
+		c.Rules(
+			claims.RejectErr("report.Generate rejects narrowing -run flag", func() error {
 				_, err := report.Generate(c.Context(), report.Options{
 					Root:     repo,
 					TestArgs: []string{"-run", "TestA"},
 				})
-				if err != nil {
-					assertUnchanged()
-					done("rejected -run (disk unchanged)", err)
-				} else {
-					done("unexpected pass", nil)
-				}
+				assertUnchanged()
 				return err
 			}, report.ErrNarrowingFlag),
 		)
@@ -232,7 +229,7 @@ func TestSecClaimTestHygieneGate(t *testing.T) {
 
 	modSecurity.Test(t, claims.Spec{
 		ID:          "SEC-HYGIENE",
-		Title:       "Hygiene gates reject outer `testing.T` bypasses and unclaimed tests",
+		Title:       "Hygiene gates reject outer testing.T bypasses and unclaimed tests",
 		Description: "Full-run verification audits test and helper packages with stdlib `go/ast` so outer `testing.T` calls, helper passes, and unclaimed `Test*` functions fail closed, while `c.TB` is unexported at compile time.",
 		Tags:        []string{"lifecycle", "security"},
 	}, func(c *claims.C) {
@@ -281,7 +278,7 @@ func TestOuterTHelperPass(t *testing.T) {
 					c.Fatalf("expected outer t reference rejection, got code=%d stderr=%q", code, stderr)
 				}
 			}),
-			claims.Reject("direct c.TB access fails to compile", func() {
+			claims.Reject("direct c.TB access at compile time", func() {
 				repo := writeTempModule(c, map[string]string{
 					"claim_bad_tb_test.go": `package demo_test
 
@@ -302,7 +299,7 @@ func TestDirectTB(t *testing.T) {
 					c.Fatalf("expected compile-time c.TB undefined error, got code=%d out=%q", code, out)
 				}
 			}),
-			claims.Reject("plain non-claim `Test*` function inside `claim_*_test.go`", func() {
+			claims.Reject("plain non-claim test function inside a claim test file", func() {
 				repo := writeTempModule(c, map[string]string{
 					"claim_mixed_test.go": `package demo_test
 

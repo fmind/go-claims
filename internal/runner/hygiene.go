@@ -596,6 +596,30 @@ func (hf *hygieneFile) inferOuterVar(expr ast.Expr, scope *hygieneScope, aliases
 		if method, ok := hf.funcLitCapturesOuterT(x, scope); ok {
 			return outerVar{kind: outerVarCaptured, captured: method}
 		}
+	case *ast.UnaryExpr:
+		if x.Op == token.AND || x.Op == token.ARROW {
+			if v := hf.inferOuterVar(x.X, scope, aliases); v.kind != outerVarNone {
+				return outerVar{kind: outerVarCaptured, captured: v.captured}
+			}
+		}
+	case *ast.CompositeLit:
+		isNonStruct := isKeyedNonStructComposite(x.Type)
+		for _, elt := range x.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if isNonStruct {
+					if v := hf.inferOuterVar(kv.Key, scope, aliases); v.kind != outerVarNone {
+						return outerVar{kind: outerVarCaptured, captured: v.captured}
+					}
+				}
+				if v := hf.inferOuterVar(kv.Value, scope, aliases); v.kind != outerVarNone {
+					return outerVar{kind: outerVarCaptured, captured: v.captured}
+				}
+				continue
+			}
+			if v := hf.inferOuterVar(elt, scope, aliases); v.kind != outerVarNone {
+				return outerVar{kind: outerVarCaptured, captured: v.captured}
+			}
+		}
 	}
 	return outerVar{}
 }
@@ -979,7 +1003,7 @@ func (hf *hygieneFile) walkExpr(expr ast.Expr, inClaim bool, scope *hygieneScope
 			case outerVarCaptured:
 				file, line := hf.formatPos(x.Pos())
 				if v.captured == "" {
-					walkErr = fmt.Errorf("%s:%d in %s: closure capturing outer testing handle inside claim body bypasses lifecycle/scrubbing; pass c (*claims.C) instead", file, line, hf.pkg)
+					walkErr = fmt.Errorf("%s:%d in %s: value capturing outer testing handle inside claim body bypasses lifecycle/scrubbing; pass c (*claims.C) instead", file, line, hf.pkg)
 					return false
 				}
 				hint := outerTMethodHints[v.captured]

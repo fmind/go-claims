@@ -528,4 +528,68 @@ func TestHTTPSeqHarvestParityAndResponseLabelPanic(t *testing.T) {
 			t.Fatalf("expected both WithResponseLabel panics to close sequence calls with failed panic return:\n%s", got)
 		}
 	})
+
+	t.Run("WrapTransport forwards CloseIdleConnections to underlying transport", func(t *testing.T) {
+		t.Parallel()
+		testSrc := `package demo_test
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/httpseq"
+)
+
+type closeableRT struct {
+	closed bool
+}
+
+func (c *closeableRT) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func (c *closeableRT) CloseIdleConnections() {
+	c.closed = true
+}
+
+type plainRT struct{}
+
+func (plainRT) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func TestWrapTransportCloseIdleConnections(t *testing.T) {
+	(claims.Module{Slug: "httpclose", Title: "HTTPClose"}).Test(t, claims.Spec{
+		ID:    "HSEQ-CLOSE",
+		Title: "WrapTransport forwards CloseIdleConnections cleanly",
+	}, func(c *claims.C) {
+		seq := c.Sequence(claims.SequenceSpec{Group: "httpclose", Title: "Close idle"})
+		inner := &closeableRT{}
+		client := &http.Client{Transport: httpseq.WrapTransport(seq, "Client", "API", inner)}
+		req, err := http.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/ping", nil)
+		if err != nil {
+			c.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			c.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		client.CloseIdleConnections()
+		if !inner.closed {
+			c.Fatal("WrapTransport did not forward CloseIdleConnections to underlying transport")
+		}
+
+		// Calling CloseIdleConnections on a wrapped plain RoundTripper or default transport must not panic.
+		(&http.Client{Transport: httpseq.WrapTransport(seq, "Client", "Plain", plainRT{})}).CloseIdleConnections()
+		(&http.Client{Transport: httpseq.WrapTransport(seq, "Client", "Default", nil)}).CloseIdleConnections()
+	})
+}
+`
+		got, code := runTempHTTPSeqTest(t, testSrc)
+		if code != 0 {
+			t.Fatalf("CloseIdleConnections test failed (code=%d):\n%s", code, got)
+		}
+	})
 }

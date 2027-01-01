@@ -344,7 +344,7 @@ func Generate(ctx context.Context, opts Options) (Result, error) {
 		opts,
 		"build failed during go test; refusing to overwrite committed claims",
 		"test suite failed; refusing to overwrite committed claims",
-		"refusing to write reports on partial run (%s)",
+		"refusing to write reports on partial run (%w)",
 		"zero claims executed; refusing to overwrite committed claims",
 	)
 	if err != nil {
@@ -366,7 +366,7 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 		opts,
 		"build failed during go test; claims verification failed",
 		"test suite failed; claims verification failed",
-		"cannot verify reports on partial run (%s)",
+		"cannot verify reports on partial run (%w)",
 		"zero claims executed",
 	)
 	if err != nil {
@@ -461,7 +461,7 @@ func Preview(ctx context.Context, opts Options, format PreviewFormat, w io.Write
 	}
 	mods, idx, diagrams, err := model.BuildReportsWithDiagrams(stream.Events, model.BuildOptions{
 		IncludeSourceLines: opts.SourceLines,
-		Markdown:           !opts.NoMarkdown,
+		Markdown:           fmtKind == PreviewMarkdown || !opts.NoMarkdown,
 		RepoRoot:           opts.Root,
 	})
 	if err != nil {

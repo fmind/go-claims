@@ -4,14 +4,15 @@ System I/O boundaries, zero-dependency package layers, and confined runtime exec
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
-|     2 |           2 |    0 |       0 |      0 |
+|     3 |           3 |    0 |       0 |      0 |
 
 ## Overview
 
-| Status        | ID                                                                                            | Title                                                       | Source                                                                                           |
-| ------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| [implemented] | [ARCH-BOUNDARIES](#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts) | CLI, Go toolchain, and storage boundaries enforce contracts | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchSystemBoundaries`)       |
-| [implemented] | [ARCH-LAYERS](#arch-layers-packages-follow-a-one-way-stdlib-only-layer-dag)                   | Packages follow a one-way stdlib-only layer DAG             | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackageLayersAndPolicy`) |
+| Status        | ID                                                                                                             | Title                                                                        | Source                                                                                           |
+| ------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| [implemented] | [ARCH-BOUNDARIES](#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts)                  | CLI, Go toolchain, and storage boundaries enforce contracts                  | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchSystemBoundaries`)       |
+| [implemented] | [ARCH-LAYERS](#arch-layers-packages-follow-a-one-way-stdlib-only-layer-dag)                                    | Packages follow a one-way stdlib-only layer DAG                              | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackageLayersAndPolicy`) |
+| [implemented] | [ARCH-PKG-POLICY](#arch-pkg-policy-package-checks-reject-layer-violations-forbidden-deps-and-external-imports) | Package checks reject layer violations, forbidden deps, and external imports | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackagesPolicyGuards`)   |
 
 ## ARCH-BOUNDARIES: CLI, Go toolchain, and storage boundaries enforce contracts
 
@@ -49,3 +50,20 @@ Metadata:
 - Source: [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackageLayersAndPolicy`)
 - Tags: `architecture`
 - Diagrams: [Packages](diagrams/packages.md)
+
+## ARCH-PKG-POLICY: Package checks reject layer violations, forbidden deps, and external imports
+
+Package architecture checks fail closed on upward or unclassified layer imports, forbidden direct or transitive dependencies, and unapproved external packages while supporting explicit peer imports.
+
+Steps:
+
+- [x] reject: upward layer imports and unclassified packages
+- [x] reject: forbidden direct imports and transitive dependencies
+- [x] reject: unapproved external dependencies
+- [x] accept: explicit peer imports and layer exceptions pass cleanly
+
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackagesPolicyGuards`)
+- Tags: `architecture` `diagrams`

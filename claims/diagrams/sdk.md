@@ -27,8 +27,49 @@ erDiagram
   }
 ```
 
-| Entity   | Description                                         | Verified Constraints                                                    | Proven by                                                                                                                                        |
-| -------- | --------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Case`   | Parameterized sub-case metadata inside a claim.     | reject `Params`: unsupported non-JSON struct params                     | [VIEW-SDK](../views.md#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants) ([`claim_views_test.go`](../../claim_views_test.go)) |
-| `Module` | Shared report-level metadata for a suite of claims. | reject `Slug`: reserved module slugs like readme or index               | [VIEW-SDK](../views.md#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants) ([`claim_views_test.go`](../../claim_views_test.go)) |
-| `Spec`   | Behavioral claim specification metadata.            | reject `Title`: blank claim title; reject [PK] `ID`: duplicate claim ID | [VIEW-SDK](../views.md#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants) ([`claim_views_test.go`](../../claim_views_test.go)) |
+| Entity   | Description                                         | Proven by                                                                                   |
+| -------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `Case`   | Parameterized sub-case metadata inside a claim.     | [VIEW-SDK](../views.md#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants) |
+| `Module` | Shared report-level metadata for a suite of claims. | [VIEW-SDK](../views.md#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants) |
+| `Spec`   | Behavioral claim specification metadata.            | [VIEW-SDK](../views.md#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants) |
+
+### Verified Constraints
+
+| Entity   | Fields   | Key  | Kind     | Rule                                       |
+| -------- | -------- | ---- | -------- | ------------------------------------------ |
+| `Case`   | `Params` |      | `reject` | unsupported non-JSON struct params         |
+| `Module` | `Slug`   |      | `reject` | reserved module slugs like readme or index |
+| `Spec`   | `Title`  |      | `reject` | blank claim title                          |
+| `Spec`   | `ID`     | `PK` | `reject` | duplicate claim ID                         |
+
+## States
+
+### ClaimLifecycle
+
+```mermaid
+stateDiagram-v2
+  accTitle: ClaimLifecycle states
+  accDescr: State transitions verified by observing real states before and after execution.
+  [*] --> skipped : defer (skipped)
+  [*] --> implemented : pass directly
+  [*] --> todo : plan (todo)
+  broken --> implemented : fix regression
+  broken --> implemented : remove Todo
+  implemented --> broken : assertions fail
+  skipped --> implemented : enable and pass
+  todo --> implemented : promote
+  todo --> broken : unexpected pass
+```
+
+| From          | Trigger         | To            | Outcome              | Proven by                                                                                                   |
+| ------------- | --------------- | ------------- | -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `[*]`         | defer (skipped) | `skipped`     | transition           | [LIFE-STATES](../lifecycle.md#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items) |
+| `[*]`         | pass directly   | `implemented` | transition           | [LIFE-STATES](../lifecycle.md#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items) |
+| `[*]`         | plan (todo)     | `todo`        | transition           | [LIFE-TODO](../lifecycle.md#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)          |
+| `broken`      | fix regression  | `implemented` | transition           | [LIFE-STATES](../lifecycle.md#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items) |
+| `broken`      | remove Todo     | `implemented` | transition           | [LIFE-TODO](../lifecycle.md#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)          |
+| `implemented` | assertions fail | `broken`      | transition           | [LIFE-STATES](../lifecycle.md#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items) |
+| `skipped`     | enable and pass | `implemented` | transition           | [LIFE-STATES](../lifecycle.md#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items) |
+| `todo`        | promote         | `implemented` | transition           | [LIFE-TODO](../lifecycle.md#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)          |
+| `todo`        | unexpected pass | `broken`      | transition           | [LIFE-TODO](../lifecycle.md#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)          |
+| `todo`        | call c.Skip     | `todo`        | rejected (unchanged) | [LIFE-TODO](../lifecycle.md#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)          |

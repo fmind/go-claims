@@ -294,14 +294,16 @@
     "entity_fact": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["attributes", "name"],
+      "required": ["attributes", "constraints", "name"],
       "properties": {
         "attributes": {
           "type": "array",
+          "minItems": 1,
           "items": { "$ref": "#/$defs/entity_attribute" }
         },
         "constraints": {
           "type": "array",
+          "minItems": 1,
           "items": { "$ref": "#/$defs/entity_constraint" }
         },
         "description": { "type": "string", "minLength": 1 },
@@ -429,6 +431,11 @@
           "type": "array",
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
+        },
+        "layer_exceptions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/package_edge" }
         },
         "nested_modules": {
           "type": "array",

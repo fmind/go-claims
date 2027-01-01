@@ -1,8 +1,6 @@
 package claims_test
 
 import (
-	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,21 +22,17 @@ func TestPrivRedactSecretsPathsAndUnicode(t *testing.T) {
 		Description: "Redaction runs eagerly before `testing.TB.Attr` emission while preserving readable placeholders, safe identifier names, and non-secret AI token metrics.",
 		Tags:        []string{"privacy", "security"},
 	}, func(c *claims.C) {
-		redactSeq := c.Sequence(claims.SequenceSpec{Group: "privacy", Title: "Scrub sensitive test evidence before emission"})
 		secret := "synth-secret-value-48291"
 		repo := writeFixtureModule(c, "privacy_redact", nil, "__SECRET__", secret)
 		var rawStream string
 		var tree map[string][]byte
 
 		c.Step("Scrub secrets, host paths, ANSI/bidi Unicode, and HTML comments before `testing.TB.Attr` emission", func() {
-			done := redactSeq.Call("Developer", "CLI", "go-claims generate -test-json ./...")
 			out, stderr, code := runCLICmd(c, repo, "generate", "-test-json", "./...")
 			if code != 0 {
-				done("generate failed", fmt.Errorf("exit %d: %s", code, stderr))
 				c.Fatalf("generate -test-json failed: %s", stderr)
 			}
 			rawStream = out
-			done("scrubbed stream and claims/", nil)
 
 			tree = readDirTree(c, filepath.Join(repo, "claims"))
 			for _, forbidden := range []string{secret, repo, "\x1b", "\u202e", "<!-- hidden -->"} {
@@ -84,18 +78,14 @@ func TestPrivTransientSecretsScrubErrorsParamsAndPanics(t *testing.T) {
 		Description: "Masked secrets and structured credential errors (including unexported fields) are harvested eagerly across truncated records, `c.Fatalf`/`c.Logf`, and recovered panics before emission.",
 		Tags:        []string{"privacy", "security"},
 	}, func(c *claims.C) {
-		transientSeq := c.Sequence(claims.SequenceSpec{Group: "privacy", Title: "Harvest transient and panic secrets before emission"})
 		c.Step("Scrub masked and truncated-record secrets from raw `testing.TB.Attr` streams, sibling params, and failure reasons", func() {
 			paramSecret := "synth-runtime-secret-66420"
 			lateSecret := "synth-late-cap-secret-91357"
 			repo := writeFixtureModule(c, "privacy_transient", nil, "__PARAM_SECRET__", paramSecret, "__LATE_SECRET__", lateSecret)
-			done := transientSeq.Call("Developer", "CLI", "go-claims generate -draft -test-json ./...")
 			rawStream, stderr, code := runCLICmd(c, repo, "generate", "-draft", "-test-json", "./...")
 			if code != 0 {
-				done("generate failed", fmt.Errorf("exit %d: %s", code, stderr))
 				c.Fatalf("generate -draft -test-json failed: %s", stderr)
 			}
-			done("scrubbed stream, reason, and sibling params", nil)
 
 			if strings.Contains(rawStream, paramSecret) || strings.Contains(rawStream, lateSecret) {
 				c.Fatalf("transient secret leaked into raw testing.TB.Attr stream")
@@ -143,13 +133,10 @@ func TestPanicHarvest(t *testing.T) {
 }
 `,
 			})
-			done := transientSeq.Call("Developer", "go test -json", "go test -json ./... (panic authErr)")
 			out, code := runGoTestCmd(c, repo, "-json", "./...")
 			if code == 0 {
-				done("unexpected pass", nil)
 				c.Fatal("expected panicking test to fail")
 			}
-			done("redacted panic output (***)", errors.New("test panicked"))
 			if strings.Contains(out, panicSecret) {
 				c.Fatalf("raw structured panic secret leaked:\n%s", out)
 			}

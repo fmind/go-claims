@@ -1918,6 +1918,45 @@ func TestCapturedInterfaceConversion(t *testing.T) {
 `,
 				wantErr: "captured outer testing.Output",
 			},
+			{
+				name: "pre-claim struct literal capturing outer t",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestCapturedStructLit(t *testing.T) {
+	env := &struct{ tb testing.TB }{tb: t}
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-17", Title: "Bad"}, func(c *claims.C) {
+		env.tb.Log("bypass")
+	})
+}
+`,
+				wantErr: "value capturing outer testing handle",
+			},
+			{
+				name: "pre-claim slice literal capturing outer t",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestCapturedSliceLit(t *testing.T) {
+	ts := []*testing.T{t}
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-18", Title: "Bad"}, func(c *claims.C) {
+		ts[0].Log("bypass")
+	})
+}
+`,
+				wantErr: "value capturing outer testing handle",
+			},
+			{
+				name: "pre-claim pointer to outer t",
+				src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestCapturedPtrToT(t *testing.T) {
+	tp := &t
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-19", Title: "Bad"}, func(c *claims.C) {
+		_ = (*tp).TempDir()
+	})
+}
+`,
+				wantErr: "value capturing outer testing handle",
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1950,8 +1989,9 @@ func TestRangeShadowClosureOK(t *testing.T) {
 		t = "ok"
 		return t
 	}
+	cfg := struct{ t string }{t: "ok"}
 	(claims.Module{Title: "Good"}).Test(t, claims.Spec{ID: "G-1", Title: "Good"}, func(c *claims.C) {
-		if checkTags() != 2 || namedRet() != "ok" {
+		if checkTags() != 2 || namedRet() != "ok" || cfg.t != "ok" {
 			c.Fatal("unexpected")
 		}
 	})

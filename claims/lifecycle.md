@@ -4,19 +4,35 @@ Spec-first lifecycle transitions, strict todo execution, parameterized cases, ne
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
-|     5 |           5 |    0 |       0 |      0 |
+|     6 |           6 |    0 |       0 |      0 |
 
 ## Overview
 
-| Status        | ID                                                                                           | Title                                                              | Source                                                                                        |
-| ------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| [implemented] | [LIFE-CASES](#life-cases-parameterized-ccase-tables-roll-up-worst-case-status-precedence)    | Parameterized `c.Case` tables roll up worst-case status precedence | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParameterizedCases`)        |
-| [implemented] | [LIFE-PARALLEL](#life-parallel-parallel-claim-tests-isolate-collectors-cleanly-under--race)  | Parallel claim tests isolate collectors cleanly under `-race`      | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParallelRaceFree`)          |
-| [implemented] | [LIFE-STATES](#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items) | Claim statuses fold deterministically into counts and open items   | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStatesAndOpenItems`)        |
-| [implemented] | [LIFE-STEPS](#life-steps-nested-steps-notes-and-records-emit-structured-evidence)            | Nested steps, notes, and records emit structured evidence          | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStepsAndNestedRecording`)   |
-| [implemented] | [LIFE-TODO](#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)          | Planned `todo` claims enforce expected failure until promoted      | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeTodoStrictExpectedFailure`) |
+| Status        | ID                                                                                                     | Title                                                                | Source                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [implemented] | [LIFE-CASE-GUARD](#life-case-guard-parameterized-claims-reject-evidence-recorded-on-the-parent-handle) | Parameterized claims reject evidence recorded on the parent handle   | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeCaseParentHandleGuard`)     |
+| [implemented] | [LIFE-CASES](#life-cases-parameterized-cases-roll-up-worst-case-status-precedence)                     | Parameterized cases roll up worst-case status precedence             | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParameterizedCases`)        |
+| [implemented] | [LIFE-PARALLEL](#life-parallel-parallel-claim-tests-isolate-collectors-cleanly-under-race-detection)   | Parallel claim tests isolate collectors cleanly under race detection | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParallelRaceFree`)          |
+| [implemented] | [LIFE-STATES](#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items)           | Claim statuses fold deterministically into counts and open items     | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStatesAndOpenItems`)        |
+| [implemented] | [LIFE-STEPS](#life-steps-nested-steps-notes-and-records-emit-structured-evidence)                      | Nested steps, notes, and records emit structured evidence            | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStepsAndNestedRecording`)   |
+| [implemented] | [LIFE-TODO](#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)                    | Planned todo claims enforce expected failure until promoted          | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeTodoStrictExpectedFailure`) |
 
-## LIFE-CASES: Parameterized `c.Case` tables roll up worst-case status precedence
+## LIFE-CASE-GUARD: Parameterized claims reject evidence recorded on the parent handle
+
+Calling `Step`, `Note`, `Record`, or view helpers on the parent `*claims.C` handle before or after `c.Case` fails closed so all sub-case evidence stays isolated on `sub`.
+
+Steps:
+
+- [x] reject: recording parent evidence before c.Case
+- [x] reject: recording parent evidence after c.Case
+
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeCaseParentHandleGuard`)
+- Tags: `lifecycle` `security`
+
+## LIFE-CASES: Parameterized cases roll up worst-case status precedence
 
 Multiple `c.Case` entries render one parameter matrix while rolling up `broken > todo > skipped > implemented` precedence into the parent claim.
 
@@ -33,13 +49,13 @@ Metadata:
 - Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParameterizedCases`)
 - Tags: `lifecycle`
 
-## LIFE-PARALLEL: Parallel claim tests isolate collectors cleanly under `-race`
+## LIFE-PARALLEL: Parallel claim tests isolate collectors cleanly under race detection
 
 Concurrent `Module.Test` suites isolate collectors and records per test so `-race` passes with no lost or mixed output.
 
 Steps:
 
-- [x] accept: isolate per-test records across concurrent suites under -race
+- [x] Isolate per-test records across concurrent suites under -race
 
 Metadata:
 
@@ -54,27 +70,28 @@ Each claim and sub-case status (`implemented`, `todo`, `skipped`, `broken`) fold
 Steps:
 
 - [x] reject: undeclared status values
-- [x] Fold mixed lifecycle statuses into counts and ordered `open_items`
-- [x] state start to `implemented` (declare implemented with passing assertions)
-- [x] state `implemented` to `broken` (assertions fail on active claim)
-- [x] state `broken` to `implemented` (fix regression on active claim)
-- [x] state start to `skipped` (declare skipped without execution)
-- [x] state `skipped` to `implemented` (enable deferred spec with passing assertions)
+- [x] Fold mixed lifecycle statuses into counts and ordered open_items
+- [x] state start to `implemented` (pass directly)
+- [x] state `implemented` to `broken` (assertions fail)
+- [x] state `broken` to `implemented` (fix regression)
+- [x] state start to `skipped` (defer (skipped))
+- [x] state `skipped` to `implemented` (enable and pass)
 
 Metadata:
 
 - Status: [implemented]
 - Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStatesAndOpenItems`)
 - Tags: `lifecycle`
-- Diagrams: [Lifecycle](diagrams/lifecycle.md)
+- Diagrams: [SDK](diagrams/sdk.md)
 
 ## LIFE-STEPS: Nested steps, notes, and records emit structured evidence
 
-Calling `c.Step` inside another step renders indented checklists and nested JSON `children` alongside `c.Note` prose and `c.Record` key-value evidence.
+Calling `c.Step` inside another step renders indented checklists and nested JSON `children` alongside `c.Note` prose and JSON-safe `c.Record` evidence.
 
 Steps:
 
 - [x] accept: emit indented step checklists, notes, and key-value records
+- [x] reject: non-JSON struct values passed to c.Record
 
 Metadata:
 
@@ -82,22 +99,21 @@ Metadata:
 - Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStepsAndNestedRecording`)
 - Tags: `lifecycle` `reporting`
 
-## LIFE-TODO: Planned `todo` claims enforce expected failure until promoted
+## LIFE-TODO: Planned todo claims enforce expected failure until promoted
 
 Strict `todo` enforcement keeps failing specs green, rejects `c.Skip`, turns unexpected passes `broken`, and promotes cleanly to `implemented` once `claims.Todo` is removed.
 
 Steps:
 
-- [x] state start to `todo` (declare todo with failing assertions)
-- [x] state reject c.Skip in `todo`
-- [x] state `todo` to `implemented` (implement feature and remove Todo marker)
-- [x] state start to `todo` (declare todo with failing assertions)
-- [x] state `todo` to `broken` (assertions pass while still todo)
-- [x] state `broken` to `implemented` (remove Todo marker after XPASS)
+- [x] state start to `todo` (plan (todo))
+- [x] state reject call c.Skip in `todo`
+- [x] state `todo` to `implemented` (promote)
+- [x] state `todo` to `broken` (unexpected pass)
+- [x] state `broken` to `implemented` (remove Todo)
 
 Metadata:
 
 - Status: [implemented]
 - Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeTodoStrictExpectedFailure`)
 - Tags: `lifecycle`
-- Diagrams: [Lifecycle](diagrams/lifecycle.md)
+- Diagrams: [SDK](diagrams/sdk.md)

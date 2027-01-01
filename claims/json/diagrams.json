@@ -2,177 +2,6 @@
   "groups": [
     {
       "kinds": [
-        "states"
-      ],
-      "slug": "lifecycle",
-      "states": [
-        {
-          "name": "ClaimLifecycle",
-          "provenance": [
-            {
-              "claim_id": "LIFE-STATES",
-              "module_slug": "lifecycle",
-              "source": {
-                "path": "claim_lifecycle_test.go"
-              }
-            },
-            {
-              "claim_id": "LIFE-TODO",
-              "module_slug": "lifecycle",
-              "source": {
-                "path": "claim_lifecycle_test.go"
-              }
-            }
-          ],
-          "transitions": [
-            {
-              "from": "[*]",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-STATES",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "implemented",
-              "trigger": "declare implemented with passing assertions"
-            },
-            {
-              "from": "[*]",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-STATES",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "skipped",
-              "trigger": "declare skipped without execution"
-            },
-            {
-              "from": "[*]",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-TODO",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "todo",
-              "trigger": "declare todo with failing assertions"
-            },
-            {
-              "from": "broken",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-STATES",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "implemented",
-              "trigger": "fix regression on active claim"
-            },
-            {
-              "from": "broken",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-TODO",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "implemented",
-              "trigger": "remove Todo marker after XPASS"
-            },
-            {
-              "from": "implemented",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-STATES",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "broken",
-              "trigger": "assertions fail on active claim"
-            },
-            {
-              "from": "skipped",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-STATES",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "implemented",
-              "trigger": "enable deferred spec with passing assertions"
-            },
-            {
-              "from": "todo",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-TODO",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "broken",
-              "trigger": "assertions pass while still todo"
-            },
-            {
-              "from": "todo",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-TODO",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "to": "implemented",
-              "trigger": "implement feature and remove Todo marker"
-            },
-            {
-              "from": "todo",
-              "provenance": [
-                {
-                  "claim_id": "LIFE-TODO",
-                  "module_slug": "lifecycle",
-                  "source": {
-                    "path": "claim_lifecycle_test.go"
-                  }
-                }
-              ],
-              "rejected": true,
-              "to": "todo",
-              "trigger": "c.Skip"
-            }
-          ]
-        }
-      ],
-      "title": "Lifecycle"
-    },
-    {
-      "kinds": [
         "packages"
       ],
       "packages": [
@@ -401,242 +230,6 @@
       "title": "Packages"
     },
     {
-      "kinds": [
-        "sequences"
-      ],
-      "sequences": [
-        {
-          "messages": [
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims generate -draft -test-json ./...",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "scrubbed stream, reason, and sibling params",
-              "to": "Developer"
-            },
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go test -json ./... (panic authErr)",
-              "status": "failed",
-              "to": "go test -json"
-            },
-            {
-              "from": "go test -json",
-              "kind": "return",
-              "label": "redacted panic output (***)",
-              "status": "failed",
-              "to": "Developer"
-            }
-          ],
-          "provenance": [
-            {
-              "claim_id": "PRIV-TRANSIENT",
-              "module_slug": "privacy",
-              "source": {
-                "path": "claim_privacy_test.go"
-              }
-            }
-          ],
-          "title": "Harvest transient and panic secrets before emission"
-        },
-        {
-          "messages": [
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims generate -test-json ./...",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "scrubbed stream and claims/",
-              "to": "Developer"
-            }
-          ],
-          "provenance": [
-            {
-              "claim_id": "PRIV-REDACT",
-              "module_slug": "privacy",
-              "source": {
-                "path": "claim_privacy_test.go"
-              }
-            }
-          ],
-          "title": "Scrub sensitive test evidence before emission"
-        }
-      ],
-      "slug": "privacy",
-      "title": "Privacy"
-    },
-    {
-      "kinds": [
-        "sequences"
-      ],
-      "sequences": [
-        {
-          "messages": [
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go test -json -count=1 ./...",
-              "to": "go test -json"
-            },
-            {
-              "from": "go test -json",
-              "kind": "return",
-              "label": "NDJSON event stream",
-              "to": "Developer"
-            },
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "Generate(opts with Stdin)",
-              "to": "Report"
-            },
-            {
-              "from": "Report",
-              "kind": "call",
-              "label": "write claims via os.Root",
-              "to": "Storage"
-            },
-            {
-              "from": "Storage",
-              "kind": "return",
-              "label": "wrote claims/",
-              "to": "Report"
-            },
-            {
-              "from": "Report",
-              "kind": "return",
-              "label": "1 module, 1 claim",
-              "to": "Developer"
-            },
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims check ./...",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "in sync",
-              "to": "Developer"
-            }
-          ],
-          "provenance": [
-            {
-              "claim_id": "RPT-PAIRED",
-              "module_slug": "reporting",
-              "source": {
-                "path": "claim_reporting_test.go"
-              }
-            }
-          ],
-          "title": "Generate and verify synced claims"
-        },
-        {
-          "messages": [
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims diff ./...",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "no changes",
-              "to": "Developer"
-            },
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims diff ./...",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "claim and entity deltas",
-              "to": "Developer"
-            },
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims diff -json ./...",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "JSON delta (has_changes=true)",
-              "to": "Developer"
-            },
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims diff -base claims -head claims-head",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "offline claim and entity deltas",
-              "to": "Developer"
-            }
-          ],
-          "provenance": [
-            {
-              "claim_id": "RPT-DIFF",
-              "module_slug": "reporting",
-              "source": {
-                "path": "claim_reporting_test.go"
-              }
-            }
-          ],
-          "title": "Semantic diff against live tests and offline dirs"
-        },
-        {
-          "messages": [
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims check ./...",
-              "status": "failed",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "exit 1 (drift, disk unchanged)",
-              "status": "failed",
-              "to": "Developer"
-            }
-          ],
-          "provenance": [
-            {
-              "claim_id": "RPT-PAIRED",
-              "module_slug": "reporting",
-              "source": {
-                "path": "claim_reporting_test.go"
-              }
-            }
-          ],
-          "title": "Verify drift detection without mutating disk"
-        }
-      ],
-      "slug": "reporting",
-      "title": "Reporting"
-    },
-    {
       "entities": [
         {
           "attributes": [
@@ -770,103 +363,175 @@
         }
       ],
       "kinds": [
-        "entities"
+        "entities",
+        "states"
       ],
       "slug": "sdk",
-      "title": "SDK"
-    },
-    {
-      "kinds": [
-        "sequences"
-      ],
-      "sequences": [
+      "states": [
         {
-          "messages": [
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims generate ./pkg/a",
-              "status": "failed",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "rejected partial run (disk unchanged)",
-              "status": "failed",
-              "to": "Developer"
-            },
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims check ./pkg/a",
-              "status": "failed",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "rejected partial run (disk unchanged)",
-              "status": "failed",
-              "to": "Developer"
-            },
-            {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims generate ./... -- -run TestA",
-              "status": "failed",
-              "to": "CLI"
-            },
-            {
-              "from": "CLI",
-              "kind": "return",
-              "label": "rejected -run (disk unchanged)",
-              "status": "failed",
-              "to": "Developer"
-            }
-          ],
+          "name": "ClaimLifecycle",
           "provenance": [
             {
-              "claim_id": "SEC-PARTIAL",
-              "module_slug": "security",
+              "claim_id": "LIFE-STATES",
+              "module_slug": "lifecycle",
               "source": {
-                "path": "claim_security_test.go"
+                "path": "claim_lifecycle_test.go"
+              }
+            },
+            {
+              "claim_id": "LIFE-TODO",
+              "module_slug": "lifecycle",
+              "source": {
+                "path": "claim_lifecycle_test.go"
               }
             }
           ],
-          "title": "Reject partial runs without modifying claims"
-        },
-        {
-          "messages": [
+          "transitions": [
             {
-              "from": "Developer",
-              "kind": "call",
-              "label": "go-claims generate ./...",
-              "status": "failed",
-              "to": "CLI"
+              "from": "[*]",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "skipped",
+              "trigger": "defer (skipped)"
             },
             {
-              "from": "CLI",
-              "kind": "return",
-              "label": "rejected invalid index.json (disk unchanged)",
-              "status": "failed",
-              "to": "Developer"
-            }
-          ],
-          "provenance": [
+              "from": "[*]",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "pass directly"
+            },
             {
-              "claim_id": "SEC-CONFINE",
-              "module_slug": "security",
-              "source": {
-                "path": "claim_security_test.go"
-              }
+              "from": "[*]",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "todo",
+              "trigger": "plan (todo)"
+            },
+            {
+              "from": "broken",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "fix regression"
+            },
+            {
+              "from": "broken",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "remove Todo"
+            },
+            {
+              "from": "implemented",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "broken",
+              "trigger": "assertions fail"
+            },
+            {
+              "from": "skipped",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-STATES",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "enable and pass"
+            },
+            {
+              "from": "todo",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "implemented",
+              "trigger": "promote"
+            },
+            {
+              "from": "todo",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "to": "broken",
+              "trigger": "unexpected pass"
+            },
+            {
+              "from": "todo",
+              "provenance": [
+                {
+                  "claim_id": "LIFE-TODO",
+                  "module_slug": "lifecycle",
+                  "source": {
+                    "path": "claim_lifecycle_test.go"
+                  }
+                }
+              ],
+              "rejected": true,
+              "to": "todo",
+              "trigger": "call c.Skip"
             }
-          ],
-          "title": "Reject tampered index without mutating disk"
+          ]
         }
       ],
-      "slug": "security",
-      "title": "Security"
+      "title": "SDK"
     },
     {
       "boundaries": [
@@ -906,7 +571,7 @@
             },
             {
               "kind": "reject",
-              "label": "narrowing `-run` flag on `generate`"
+              "label": "narrowing -run flag on generate"
             },
             {
               "kind": "reject",
@@ -942,11 +607,11 @@
             },
             {
               "kind": "reject",
-              "label": "partial package subset on `check`"
+              "label": "partial package subset on check"
             },
             {
               "kind": "reject",
-              "label": "partial package subset on `generate`"
+              "label": "partial package subset on generate"
             }
           ],
           "transport": "subprocess"
@@ -978,7 +643,7 @@
             },
             {
               "kind": "reject",
-              "label": "escaping `-dir` outside repository root"
+              "label": "escaping -dir outside repository root"
             },
             {
               "kind": "reject",
@@ -986,11 +651,11 @@
             },
             {
               "kind": "reject",
-              "label": "symlinked `-dir` output directory"
+              "label": "symlinked -dir output directory"
             },
             {
               "kind": "reject",
-              "label": "tampered `index.json` entries without mutating disk"
+              "label": "tampered index.json entries without mutating disk"
             }
           ],
           "transport": "os.Root"

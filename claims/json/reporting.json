@@ -45,7 +45,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "accept: aggregate claims from separate packages into one index without TestMain"
+              "title": "Aggregate claims from separate packages into one index without TestMain"
             }
           ]
         }
@@ -64,7 +64,7 @@
         "cli",
         "reporting"
       ],
-      "title": "Cross-package test streams aggregate cleanly without `TestMain`"
+      "title": "Cross-package test streams aggregate cleanly without TestMain"
     },
     {
       "cases": [
@@ -85,7 +85,7 @@
             },
             {
               "status": "passed",
-              "title": "Verify `check` passes in sync and reports unified diffs on drift without modifying disk"
+              "title": "Verify check passes in sync and reports unified diffs on drift without modifying disk"
             }
           ]
         }
@@ -139,7 +139,7 @@
         "cli",
         "reporting"
       ],
-      "title": "`preview` avoids disk writes and `-no-markdown` emits JSON only"
+      "title": "Preview skips disk writes and JSON-only mode omits Markdown"
     },
     {
       "cases": [
@@ -151,7 +151,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "accept: prune removed modules while preserving CONTEXT.md and custom files"
+              "title": "Prune removed modules while preserving CONTEXT.md and custom files"
             }
           ]
         }
@@ -182,7 +182,7 @@
           "steps": [
             {
               "status": "passed",
-              "title": "accept: emit byte-identical Markdown and JSON across three -shuffle seeds"
+              "title": "Emit byte-identical Markdown and JSON across three -shuffle seeds"
             }
           ]
         }
@@ -202,7 +202,7 @@
         "determinism",
         "reporting"
       ],
-      "title": "Generated reports are byte-identical across `-shuffle` seeds"
+      "title": "Generated reports stay byte-identical across shuffled test runs"
     }
   ],
   "counts": {

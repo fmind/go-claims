@@ -95,14 +95,57 @@
         "architecture"
       ],
       "title": "Packages follow a one-way stdlib-only layer DAG"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "reject: upward layer imports and unclassified packages"
+            },
+            {
+              "status": "passed",
+              "title": "reject: forbidden direct imports and transitive dependencies"
+            },
+            {
+              "status": "passed",
+              "title": "reject: unapproved external dependencies"
+            },
+            {
+              "status": "passed",
+              "title": "accept: explicit peer imports and layer exceptions pass cleanly"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "ARCH-PKG-POLICY",
+      "id_explicit": true,
+      "qualname": "TestArchPackagesPolicyGuards",
+      "section": null,
+      "source": {
+        "path": "claim_architecture_test.go"
+      },
+      "status": "implemented",
+      "summary": "Package architecture checks fail closed on upward or unclassified layer imports, forbidden direct or transitive dependencies, and unapproved external packages while supporting explicit peer imports.",
+      "tags": [
+        "architecture",
+        "diagrams"
+      ],
+      "title": "Package checks reject layer violations, forbidden deps, and external imports"
     }
   ],
   "counts": {
     "broken": 0,
-    "implemented": 2,
+    "implemented": 3,
     "skipped": 0,
     "todo": 0,
-    "total": 2
+    "total": 3
   },
   "description": "System I/O boundaries, zero-dependency package layers, and confined runtime execution.",
   "schema_version": 3,

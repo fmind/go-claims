@@ -1,21 +1,12 @@
 {
   "counts": {
     "broken": 0,
-    "implemented": 22,
+    "implemented": 26,
     "skipped": 0,
     "todo": 0,
-    "total": 22
+    "total": 26
   },
   "diagrams": [
-    {
-      "claims": 2,
-      "kinds": [
-        "states"
-      ],
-      "markdown": "diagrams/lifecycle.md",
-      "slug": "lifecycle",
-      "title": "Lifecycle"
-    },
     {
       "claims": 1,
       "kinds": [
@@ -26,40 +17,14 @@
       "title": "Packages"
     },
     {
-      "claims": 2,
+      "claims": 3,
       "kinds": [
-        "sequences"
-      ],
-      "markdown": "diagrams/privacy.md",
-      "slug": "privacy",
-      "title": "Privacy"
-    },
-    {
-      "claims": 2,
-      "kinds": [
-        "sequences"
-      ],
-      "markdown": "diagrams/reporting.md",
-      "slug": "reporting",
-      "title": "Reporting"
-    },
-    {
-      "claims": 1,
-      "kinds": [
-        "entities"
+        "entities",
+        "states"
       ],
       "markdown": "diagrams/sdk.md",
       "slug": "sdk",
       "title": "SDK"
-    },
-    {
-      "claims": 2,
-      "kinds": [
-        "sequences"
-      ],
-      "markdown": "diagrams/security.md",
-      "slug": "security",
-      "title": "Security"
     },
     {
       "claims": 3,
@@ -77,10 +42,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 2,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 2
+        "total": 3
       },
       "json": "json/architecture.json",
       "markdown": "architecture.md",
@@ -91,10 +56,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 5,
+        "implemented": 6,
         "skipped": 0,
         "todo": 0,
-        "total": 5
+        "total": 6
       },
       "json": "json/lifecycle.json",
       "markdown": "lifecycle.md",
@@ -147,10 +112,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 3,
+        "implemented": 5,
         "skipped": 0,
         "todo": 0,
-        "total": 3
+        "total": 5
       },
       "json": "json/views.json",
       "markdown": "views.md",
@@ -165,10 +130,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 2,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 2
+        "total": 3
       },
       "tag": "architecture"
     },
@@ -195,10 +160,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 3,
+        "implemented": 6,
         "skipped": 0,
         "todo": 0,
-        "total": 3
+        "total": 6
       },
       "tag": "diagrams"
     },
@@ -215,10 +180,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 6,
+        "implemented": 7,
         "skipped": 0,
         "todo": 0,
-        "total": 6
+        "total": 7
       },
       "tag": "lifecycle"
     },
@@ -255,20 +220,20 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 1,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 1
+        "total": 3
       },
       "tag": "sdk"
     },
     {
       "counts": {
         "broken": 0,
-        "implemented": 6,
+        "implemented": 7,
         "skipped": 0,
         "todo": 0,
-        "total": 6
+        "total": 7
       },
       "tag": "security"
     },

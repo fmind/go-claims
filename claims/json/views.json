@@ -10,7 +10,42 @@
           "steps": [
             {
               "status": "passed",
-              "title": "accept: exclude todo and runtime-skipped entities while compiling passing entities"
+              "title": "accept: emit PK, UK, FK badges and accurate ER cardinality for foreign keys"
+            },
+            {
+              "status": "passed",
+              "title": "reject: entities without fields, without constraints, or with mismatched FK types"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-ENTITY-REL",
+      "id_explicit": true,
+      "qualname": "TestViewsEntityKeysAndForeignKeyCardinality",
+      "section": null,
+      "source": {
+        "path": "claim_views_test.go"
+      },
+      "status": "implemented",
+      "summary": "Verified `claims.Rel[T]` foreign keys earn `FK` badges and emit many-to-one (`}o..||` or `}o..o|`), slice many-to-many (`}o..o{`), or strict zero-or-one (`|o..||` / `|o..o|`) cardinality for single-field unique keys (`PK`/`UK`), while composite-key FKs stay many-to-one and invalid declarations fail closed.",
+      "tags": [
+        "diagrams",
+        "sdk"
+      ],
+      "title": "Entity descriptors verify keys and render accurate foreign-key cardinality"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Exclude todo and runtime-skipped entities while compiling passing entities"
             }
           ]
         }
@@ -40,7 +75,11 @@
           "steps": [
             {
               "status": "passed",
-              "title": "accept: capture client and server HTTP hops into grounded Mermaid sequences"
+              "title": "accept: capture 2xx and 5xx HTTP flows, freeze with Stop, and scrub credentials"
+            },
+            {
+              "status": "passed",
+              "title": "reject: empty sequences with zero messages on passing claims"
             }
           ]
         }
@@ -54,12 +93,12 @@
         "path": "claim_views_test.go"
       },
       "status": "implemented",
-      "summary": "Optional `httpseq.WrapHandler` and `httpseq.WrapTransport` adapters compose purely on `Sequence.Call` to capture live HTTP request and response flows without sharing one sequence across an async TCP hop.",
+      "summary": "Optional `httpseq.WrapHandler` and `httpseq.WrapTransport` adapters compose on `Sequence.Call` to capture 2xx and 5xx HTTP flows, support `seq.Stop()` and secret redaction, and fail closed when a sequence records zero messages.",
       "tags": [
         "diagrams",
         "http"
       ],
-      "title": "`httpseq` wraps HTTP handlers and transports on `Sequence.Call`"
+      "title": "Sequences and httpseq adapters capture HTTP flows and enforce bounds"
     },
     {
       "cases": [
@@ -121,14 +160,49 @@
         "sdk"
       ],
       "title": "Authoring structs enforce slug, ID, and parameter invariants"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "accept: record terminal exits, RejectErr guards, and unreached declared states"
+            },
+            {
+              "status": "passed",
+              "title": "reject: undeclared states, unused observers, and mutated rejected states"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-STATES",
+      "id_explicit": true,
+      "qualname": "TestViewsStateMachineGuardsAndTerminal",
+      "section": null,
+      "source": {
+        "path": "claim_views_test.go"
+      },
+      "status": "implemented",
+      "summary": "State diagrams record terminal `End` transitions, `RejectErr` guards, and unreached declared states while failing closed on undeclared states, mutated rejected states, or unused observers.",
+      "tags": [
+        "diagrams",
+        "sdk"
+      ],
+      "title": "State machines verify terminal exits, unreached states, and closed sets"
     }
   ],
   "counts": {
     "broken": 0,
-    "implemented": 3,
+    "implemented": 5,
     "skipped": 0,
     "todo": 0,
-    "total": 3
+    "total": 5
   },
   "description": "Grounded Mermaid diagram compilation across boundaries, packages, entities, states, and sequences.",
   "schema_version": 3,

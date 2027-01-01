@@ -27,7 +27,6 @@ Metadata:
 - Status: [implemented]
 - Source: [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivRedactSecretsPathsAndUnicode`)
 - Tags: `privacy` `security`
-- Diagrams: [Privacy](diagrams/privacy.md)
 
 ## PRIV-TRANSIENT: Transient secrets scrub failure reasons, sibling params, and panics
 
@@ -43,4 +42,3 @@ Metadata:
 - Status: [implemented]
 - Source: [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivTransientSecretsScrubErrorsParamsAndPanics`)
 - Tags: `privacy` `security`
-- Diagrams: [Privacy](diagrams/privacy.md)

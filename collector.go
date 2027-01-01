@@ -1,6 +1,7 @@
 package claims
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -180,19 +181,35 @@ func (col *collector) addNote(text string) {
 	col.records = append(col.records, pendingRecord{kind: "text_str", rawVal: bounded})
 }
 
+func (col *collector) harvestTruncatedRecordLocked(key string, value any) error {
+	unclippedKey := sanitize.StripHTMLComments(sanitize.StripUnsafeUnicode(key, false))
+	clippedKey := sanitize.SanitizeSingleLine(unclippedKey, col.scrubber, sanitize.MaxKeyLen, nil)
+	forceMask := sanitize.ShouldMaskEntry(key, value, unwrapMaskedValue) ||
+		sanitize.ShouldMaskEntry(unclippedKey, value, unwrapMaskedValue) ||
+		sanitize.ShouldMaskEntry(clippedKey, value, unwrapMaskedValue)
+	var truncated bool
+	if forceMask {
+		truncated = sanitize.RecordSecret(value, col.secrets, unwrapMaskedValue)
+	} else {
+		truncated = sanitize.HarvestSecretsStrict(value, col.secrets, unclippedKey, unwrapMaskedValue)
+	}
+	if truncated {
+		return errors.New("secret value exceeded secret-harvesting depth, node, byte, or line limit; pass individual secret values instead")
+	}
+	return nil
+}
+
 func (col *collector) addRecord(key string, value any) error {
 	col.mu.Lock()
 	defer col.mu.Unlock()
 	col.recordedEvidence = true
 	if col.recordsTruncated {
-		sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
-		return nil
+		return col.harvestTruncatedRecordLocked(key, value)
 	}
 	if len(col.records) >= sanitize.MaxRecordsPerCase {
-		sanitize.HarvestSecrets(value, col.secrets, key, unwrapMaskedValue)
 		col.records = append(col.records, pendingRecord{kind: "text_str", rawVal: sanitize.TruncationMarker})
 		col.recordsTruncated = true
-		return nil
+		return col.harvestTruncatedRecordLocked(key, value)
 	}
 	cleanKey, norm, ok, err := normalizeEntry(key, value, col.scrubber, col.secrets)
 	if err != nil {

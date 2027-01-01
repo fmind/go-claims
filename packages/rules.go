@@ -141,61 +141,61 @@ func isExternalImportPath(raw string) bool {
 	return true
 }
 
-func validateRuleEndpoint(kind, field, raw string, allowBareStar bool) error {
+func validateRuleEndpoint(caller, kind, field, raw string, allowBareStar bool) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return fmt.Errorf("packages.Check: %s rule requires non-empty %s", kind, field)
+		return fmt.Errorf("%s: %s rule requires non-empty %s", caller, kind, field)
 	}
 	if trimmed == "*" {
 		if !allowBareStar {
-			return fmt.Errorf("packages.Check: %s %s %q must be an exact path or end in '/...' (no wildcards)", kind, field, raw)
+			return fmt.Errorf("%s: %s %s %q must be an exact path or end in '/...' (no wildcards)", caller, kind, field, raw)
 		}
 		return nil
 	}
 	if trimmed == "**" || trimmed == "..." || strings.Contains(trimmed, "*") {
-		return fmt.Errorf("packages.Check: %s %s %q must be an exact path or end in '/...' (no wildcards)", kind, field, raw)
+		return fmt.Errorf("%s: %s %s %q must be an exact path or end in '/...' (no wildcards)", caller, kind, field, raw)
 	}
 	slashed := strings.ReplaceAll(trimmed, "\\", "/")
 	if prefix, isSubtree := strings.CutSuffix(slashed, "/..."); isSubtree {
 		if strings.TrimSpace(prefix) == "" {
-			return fmt.Errorf("packages.Check: %s %s %q requires a prefix before '/...'", kind, field, raw)
+			return fmt.Errorf("%s: %s %s %q requires a prefix before '/...'", caller, kind, field, raw)
 		}
 	}
 	return nil
 }
 
-func validateEdgeRules(kind string, rules []EdgeRule, forbidWildcardAll bool) error {
+func validateEdgeRules(caller, kind string, rules []EdgeRule, forbidWildcardAll bool) error {
 	for _, r := range rules {
-		if err := validateRuleEndpoint(kind, "From", r.From, true); err != nil {
+		if err := validateRuleEndpoint(caller, kind, "From", r.From, true); err != nil {
 			return err
 		}
-		if err := validateRuleEndpoint(kind, "To", r.To, !forbidWildcardAll); err != nil {
+		if err := validateRuleEndpoint(caller, kind, "To", r.To, !forbidWildcardAll); err != nil {
 			return err
 		}
 		from := normRulePath(r.From)
 		to := normRulePath(r.To)
 		if forbidWildcardAll && isWholeModulePattern(from) && isWholeModulePattern(to) {
-			return fmt.Errorf("packages.Check: %s rule cannot use wildcard From=%q To=%q", kind, r.From, r.To)
+			return fmt.Errorf("%s: %s rule cannot use wildcard From=%q To=%q", caller, kind, r.From, r.To)
 		}
 	}
 	return nil
 }
 
-func validateAllowExternalRules(rules []EdgeRule) error {
+func validateAllowExternalRules(caller string, rules []EdgeRule) error {
 	for _, r := range rules {
-		if err := validateRuleEndpoint("AllowExternal", "From", r.From, true); err != nil {
+		if err := validateRuleEndpoint(caller, "AllowExternal", "From", r.From, true); err != nil {
 			return err
 		}
-		if err := validateRuleEndpoint("AllowExternal", "To", r.To, false); err != nil {
+		if err := validateRuleEndpoint(caller, "AllowExternal", "To", r.To, false); err != nil {
 			return err
 		}
 		normTo := normRulePath(r.To)
 		if isWholeModulePattern(normTo) {
-			return fmt.Errorf("packages.Check: AllowExternal To %q cannot match all external imports", r.To)
+			return fmt.Errorf("%s: AllowExternal To %q cannot match all external imports", caller, r.To)
 		}
 		base := strings.TrimSuffix(normTo, "/...")
 		if !isExternalImportPath(base) {
-			return fmt.Errorf("packages.Check: AllowExternal To %q must be an external import path (domain in first path segment)", r.To)
+			return fmt.Errorf("%s: AllowExternal To %q must be an external import path (domain in first path segment)", caller, r.To)
 		}
 	}
 	return nil
@@ -240,10 +240,10 @@ func validateLayerPackagePattern(raw string) (norm string, isSubtree bool, err e
 	return norm, false, nil
 }
 
-func validateForbidExternalRules(rules []string) (forbidAll bool, scoped []string, err error) {
+func validateForbidExternalRules(caller string, rules []string) (forbidAll bool, scoped []string, err error) {
 	seen := make(map[string]bool, len(rules))
 	for _, raw := range rules {
-		if err := validateRuleEndpoint("ForbidExternal", "package", raw, true); err != nil {
+		if err := validateRuleEndpoint(caller, "ForbidExternal", "package", raw, true); err != nil {
 			return false, nil, err
 		}
 		norm := normRulePath(raw)
@@ -252,7 +252,7 @@ func validateForbidExternalRules(rules []string) (forbidAll bool, scoped []strin
 			continue
 		}
 		if norm == "" || norm == ".." || strings.HasPrefix(norm, "../") {
-			return false, nil, fmt.Errorf("packages.Check: invalid ForbidExternal path %q", raw)
+			return false, nil, fmt.Errorf("%s: invalid ForbidExternal path %q", caller, raw)
 		}
 		if !seen[norm] {
 			seen[norm] = true
@@ -319,14 +319,14 @@ func matchesExternalRule(rules []EdgeRule, src, imp string) bool {
 	return false
 }
 
-func buildVerifiedPolicies(spec Spec, forbidAllExternal bool, scopedForbidExt []string) []string {
+func buildVerifiedPolicies(spec Spec, forbidAllExternal bool, scopedForbidExt []string, layerExceptionCount int) []string {
 	var policies []string
 	if len(spec.Layers) > 0 {
 		switch {
 		case spec.AllowPeerImports:
 			policies = append(policies, "layered tiers (peer imports allowed)")
-		case len(spec.LayerExceptions) > 0:
-			policies = append(policies, fmt.Sprintf("layered tiers with %d edge exception(s)", len(spec.LayerExceptions)))
+		case layerExceptionCount > 0:
+			policies = append(policies, fmt.Sprintf("layered tiers with %d edge exception(s)", layerExceptionCount))
 		default:
 			policies = append(policies, "strict acyclic layers")
 		}

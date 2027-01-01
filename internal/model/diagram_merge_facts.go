@@ -285,6 +285,9 @@ func mergePackagesFact(dst *PackagesFact, src PackagesFact, prov Provenance) err
 	if dst.AllowedEdges, err = mergePackageEdgesStrict(dst.AllowedEdges, src.AllowedEdges, "allowed_edges", sanitize.MaxPackageExceptions, nil, true); err != nil {
 		return err
 	}
+	if dst.LayerExceptions, err = mergePackageEdgesStrict(dst.LayerExceptions, src.LayerExceptions, "layer_exceptions", sanitize.MaxPackageExceptions, nil, true); err != nil {
+		return err
+	}
 	if dst.ExternalDeps, err = mergePackageEdgesStrict(dst.ExternalDeps, src.ExternalDeps, "external_deps", sanitize.MaxExternalDeps, nil, false); err != nil {
 		return err
 	}
@@ -342,6 +345,7 @@ func sortPackagesFact(pf *PackagesFact) error {
 	slices.SortFunc(pf.DirectEdges, cmpEdge)
 	slices.SortFunc(pf.ReducedEdges, cmpEdge)
 	slices.SortFunc(pf.AllowedEdges, cmpEdge)
+	slices.SortFunc(pf.LayerExceptions, cmpEdge)
 	slices.SortFunc(pf.ExternalDeps, cmpEdge)
 	slices.Sort(pf.Policies)
 	slices.Sort(pf.IgnoredPackages)

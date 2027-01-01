@@ -1411,9 +1411,10 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 					System: "OldApp",
 					Kinds:  []string{model.KindEntities, model.KindPackages},
 					Packages: []model.PackagesFact{{
-						Title:        "Arch",
-						Packages:     []model.PackageInfo{{Path: "a"}, {Path: "b"}},
-						AllowedEdges: []model.PackageEdge{{From: "a", To: "b"}},
+						Title:           "Arch",
+						Packages:        []model.PackageInfo{{Path: "a"}, {Path: "b"}},
+						AllowedEdges:    []model.PackageEdge{{From: "a", To: "b"}},
+						LayerExceptions: []model.PackageEdge{{From: "a", To: "b"}},
 					}},
 					Entities: []model.EntityFact{{
 						Name: "Order",
@@ -1434,9 +1435,10 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 					System: "NewApp",
 					Kinds:  []string{model.KindEntities, model.KindPackages},
 					Packages: []model.PackagesFact{{
-						Title:        "Arch",
-						Packages:     []model.PackageInfo{{Path: "a"}, {Path: "b"}},
-						AllowedEdges: []model.PackageEdge{{From: "b", To: "a"}},
+						Title:           "Arch",
+						Packages:        []model.PackageInfo{{Path: "a"}, {Path: "b"}},
+						AllowedEdges:    []model.PackageEdge{{From: "b", To: "a"}},
+						LayerExceptions: []model.PackageEdge{{From: "b", To: "a"}},
 					}},
 					Entities: []model.EntityFact{{
 						Name: "Order",
@@ -1450,7 +1452,7 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 		}
 		sysDiff := model.ComputeSemanticDiff(sysBase, sysHead)
 		if !sysDiff.HasChanges || len(sysDiff.DiagramChanges) != 3 {
-			t.Fatalf("expected 3 diagram changes (boundaries system, allowed_edges, attribute order), got %+v", sysDiff.DiagramChanges)
+			t.Fatalf("expected 3 diagram changes (boundaries system, allowed_edges/layer_exceptions, attribute order), got %+v", sysDiff.DiagramChanges)
 		}
 		details := make(map[string]string, len(sysDiff.DiagramChanges))
 		for _, dc := range sysDiff.DiagramChanges {
@@ -1459,8 +1461,8 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 		if details[model.KindBoundaries] != "OldApp -> NewApp" {
 			t.Fatalf("boundaries system detail = %q, want %q", details[model.KindBoundaries], "OldApp -> NewApp")
 		}
-		if !strings.Contains(details[model.KindPackages], "allowed_edges") {
-			t.Fatalf("packages detail missing allowed_edges: %q", details[model.KindPackages])
+		if !strings.Contains(details[model.KindPackages], "allowed_edges") || !strings.Contains(details[model.KindPackages], "layer_exceptions") {
+			t.Fatalf("packages detail missing allowed_edges or layer_exceptions: %q", details[model.KindPackages])
 		}
 		if details[model.KindEntities] != "attribute order" {
 			t.Fatalf("entities detail = %q, want %q", details[model.KindEntities], "attribute order")

@@ -18,7 +18,7 @@ var modLifecycle = claims.Module{
 }
 
 var claimLifecycle = claims.StateMachine[string]{
-	Group:  "lifecycle",
+	Group:  "sdk",
 	Name:   "ClaimLifecycle",
 	States: []string{"todo", "implemented", "skipped", "broken"},
 }
@@ -36,140 +36,126 @@ func readSingleClaimStatus(c *claims.C, raw []byte) string {
 	return mod.Claims[0].Status
 }
 
+func readClaimStatusFromFile(c *claims.C, path string) string {
+	c.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		c.Fatalf("read %s: %v", path, err)
+	}
+	return readSingleClaimStatus(c, raw)
+}
+
 func TestLifeTodoStrictExpectedFailure(t *testing.T) {
 	t.Parallel()
 
 	modLifecycle.Test(t, claims.Spec{
 		ID:          "LIFE-TODO",
-		Title:       "Planned `todo` claims enforce expected failure until promoted",
+		Title:       "Planned todo claims enforce expected failure until promoted",
 		Description: "Strict `todo` enforcement keeps failing specs green, rejects `c.Skip`, turns unexpected passes `broken`, and promotes cleanly to `implemented` once `claims.Todo` is removed.",
 		Tags:        []string{"lifecycle"},
 	}, func(c *claims.C) {
-		var status string
-		sm := claimLifecycle.Observe(c, func() string { return status })
+		repo := writeFixtureModule(c, "lifecycle_todo", nil)
+		planJSON := filepath.Join(repo, "claims", "json", "plan.json")
+		planTest := filepath.Join(repo, "claim_todo_test.go")
 
-		sm.Start("declare todo with failing assertions", "todo", func() error {
-			repo := writeFixtureModule(c, "lifecycle_todo", nil)
+		sm := claimLifecycle.Observe(c, func() string { return readClaimStatusFromFile(c, planJSON) })
+
+		sm.Start("plan (todo)", "todo", func() error {
 			_, stderr, code := runCLICmd(c, repo, "generate", "-draft", "./...")
 			if code != 0 {
 				return fmt.Errorf("draft generate failed (code %d): %s", code, stderr)
 			}
-			data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "plan.json"))
-			if err != nil {
-				return err
-			}
-			status = readSingleClaimStatus(c, data)
 			return nil
 		})
 
-		sm.Reject("todo", "c.Skip", func() {
-			repo := writeTempModule(c, map[string]string{
-				"claim_todoskip_test.go": `package demo_test
-
-import (
-	"testing"
-	"github.com/fmind/go-claims"
-)
-
-func TestTodoSkip(t *testing.T) {
-	(claims.Module{Title: "Plan"}).Test(t, claims.Spec{
-		ID:     "PLAN-SKIP",
-		Title:  "Todo must not skip",
-		Status: claims.Todo,
-	}, func(c *claims.C) {
-		c.Skip("not allowed")
-	})
-}
-`,
-			})
-			out, code := runGoTestCmd(c, repo, "./...")
-			if code == 0 || !strings.Contains(out, "todo claim must not call Skip") {
-				c.Fatalf("expected todo Skip rejection, got code=%d out=%q", code, out)
+		sm.Reject("todo", "call c.Skip", func() {
+			orig, err := os.ReadFile(planTest)
+			if err != nil {
+				c.Fatal(err)
+			}
+			skipSrc := strings.ReplaceAll(string(orig), `c.Fatal("not implemented yet")`, `c.Skip("not allowed")`)
+			if err := os.WriteFile(planTest, []byte(skipSrc), 0o644); err != nil {
+				c.Fatal(err)
+			}
+			defer func() {
+				if werr := os.WriteFile(planTest, orig, 0o644); werr != nil {
+					c.Fatal(werr)
+				}
+			}()
+			_, stderr, code := runCLICmd(c, repo, "generate", "-draft", "./...")
+			if code == 0 || !strings.Contains(stderr, "todo claim must not call Skip") {
+				c.Fatalf("expected todo Skip rejection, got code=%d stderr=%q", code, stderr)
 			}
 		})
 
-		sm.Transition("todo", "implement feature and remove Todo marker", "implemented", func() error {
-			repo := writeFixtureModule(c, "lifecycle_todo", nil)
-			planPath := filepath.Join(repo, "claim_todo_test.go")
-			raw, err := os.ReadFile(planPath)
+		sm.Transition("todo", "promote", "implemented", func() error {
+			raw, err := os.ReadFile(planTest)
 			if err != nil {
 				return err
 			}
 			implemented := strings.ReplaceAll(string(raw), "Status: claims.Todo,", "Status: claims.Implemented,")
 			implemented = strings.ReplaceAll(implemented, `c.Fatal("not implemented yet")`, `c.Note("feature shipped")`)
-			if err := os.WriteFile(planPath, []byte(implemented), 0o644); err != nil {
+			if err := os.WriteFile(planTest, []byte(implemented), 0o644); err != nil {
 				return err
 			}
 			_, stderr, code := runCLICmd(c, repo, "generate", "./...")
 			if code != 0 {
 				return fmt.Errorf("direct promotion generate failed (code %d): %s", code, stderr)
 			}
-			data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "plan.json"))
-			if err != nil {
-				return err
-			}
-			status = readSingleClaimStatus(c, data)
 			return nil
 		})
 
-		var xpassStatus string
+		xpassRepo := writeFixtureModule(c, "lifecycle_todo", nil)
+		if _, stderr, code := runCLICmd(c, xpassRepo, "generate", "-draft", "./..."); code != 0 {
+			c.Fatalf("baseline xpass draft generate failed (code %d): %s", code, stderr)
+		}
+		xpassStatus := readClaimStatusFromFile(c, filepath.Join(xpassRepo, "claims", "json", "plan.json"))
 		xpassSM := claimLifecycle.Observe(c, func() string { return xpassStatus })
 
-		xpassSM.Start("declare todo with failing assertions", "todo", func() error {
-			repo := writeFixtureModule(c, "lifecycle_todo", nil)
-			_, stderr, code := runCLICmd(c, repo, "generate", "-draft", "./...")
-			if code != 0 {
-				return fmt.Errorf("draft generate failed (code %d): %s", code, stderr)
-			}
-			data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "plan.json"))
+		xpassSM.Transition("todo", "unexpected pass", "broken", func() error {
+			xpassTest := filepath.Join(xpassRepo, "claim_todo_test.go")
+			raw, err := os.ReadFile(xpassTest)
 			if err != nil {
 				return err
 			}
-			xpassStatus = readSingleClaimStatus(c, data)
-			return nil
-		})
-
-		xpassSM.Transition("todo", "assertions pass while still todo", "broken", func() error {
-			repo := writeFixtureModule(c, "lifecycle_xpass", nil)
-			out, code := runGoTestCmd(c, repo, "./...")
+			passing := strings.ReplaceAll(string(raw), `c.Fatal("not implemented yet")`, `c.Note("passing while still todo")`)
+			if err := os.WriteFile(xpassTest, []byte(passing), 0o644); err != nil {
+				return err
+			}
+			out, code := runGoTestCmd(c, xpassRepo, "./...")
 			if code == 0 {
 				return fmt.Errorf("expected plain go test to fail on unexpected todo pass, got code 0:\n%s", out)
 			}
 			if !strings.Contains(out, "unexpectedly passed") {
-				return fmt.Errorf("expected explicit XPASS failure message, got:\n%s", out)
+				return fmt.Errorf("expected explicit unexpected-pass failure message, got:\n%s", out)
 			}
-			previewOut, _, _ := runCLICmd(c, repo, "preview", "-format", "json", "./...")
+			previewOut, _, _ := runCLICmd(c, xpassRepo, "preview", "-format", "json", "./...")
 			_, jsonBody, ok := strings.Cut(previewOut, "--- preview: json/plan.json ---\n")
 			if !ok {
 				return fmt.Errorf("expected plan.json in preview output:\n%s", previewOut)
 			}
 			xpassStatus = readSingleClaimStatus(c, []byte(jsonBody))
-			if _, _, genCode := runCLICmd(c, repo, "generate", "-draft", "./..."); genCode == 0 {
+			if _, _, genCode := runCLICmd(c, xpassRepo, "generate", "-draft", "./..."); genCode == 0 {
 				return errors.New("expected generate to fail on unexpected todo pass")
 			}
 			return nil
 		})
 
-		xpassSM.Transition("broken", "remove Todo marker after XPASS", "implemented", func() error {
-			repo := writeFixtureModule(c, "lifecycle_xpass", nil)
-			planPath := filepath.Join(repo, "claim_xpass_test.go")
-			raw, err := os.ReadFile(planPath)
+		xpassSM.Transition("broken", "remove Todo", "implemented", func() error {
+			xpassTest := filepath.Join(xpassRepo, "claim_todo_test.go")
+			raw, err := os.ReadFile(xpassTest)
 			if err != nil {
 				return err
 			}
 			promoted := strings.ReplaceAll(string(raw), "Status: claims.Todo,", "Status: claims.Implemented,")
-			if err := os.WriteFile(planPath, []byte(promoted), 0o644); err != nil {
+			if err := os.WriteFile(xpassTest, []byte(promoted), 0o644); err != nil {
 				return err
 			}
-			_, stderr, code := runCLICmd(c, repo, "generate", "./...")
+			_, stderr, code := runCLICmd(c, xpassRepo, "generate", "./...")
 			if code != 0 {
 				return fmt.Errorf("promoted generate failed (code %d): %s", code, stderr)
 			}
-			data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "plan.json"))
-			if err != nil {
-				return err
-			}
-			xpassStatus = readSingleClaimStatus(c, data)
+			xpassStatus = readClaimStatusFromFile(c, filepath.Join(xpassRepo, "claims", "json", "plan.json"))
 			return nil
 		})
 	})
@@ -210,8 +196,7 @@ func TestBadStatus(t *testing.T) {
 			}),
 		)
 
-		byID := make(map[string]string)
-		c.Step("Fold mixed lifecycle statuses into counts and ordered `open_items`", func() {
+		c.Step("Fold mixed lifecycle statuses into counts and ordered open_items", func() {
 			repo := writeFixtureModule(c, "lifecycle_states", nil)
 			_, stderr, code := runCLICmd(c, repo, "generate", "./...")
 			if code != 0 {
@@ -246,31 +231,36 @@ func TestBadStatus(t *testing.T) {
 				idx.OpenItems[1].ID != "ST-SKIP" || idx.OpenItems[1].Status != "skipped" || idx.OpenItems[1].Reason == nil || *idx.OpenItems[1].Reason != "deferred to v2" {
 				c.Fatalf("unexpected open_items (expected todo then skipped): %+v", idx.OpenItems)
 			}
-			statesData, err := os.ReadFile(filepath.Join(repo, "claims", "json", "states.json"))
-			if err != nil {
-				c.Fatal(err)
-			}
-			var mod struct {
-				Claims []struct {
-					ID     string `json:"id"`
-					Status string `json:"status"`
-				} `json:"claims"`
-			}
-			if err := json.Unmarshal(statesData, &mod); err != nil {
-				c.Fatalf("decode states.json: %v", err)
-			}
-			for _, cl := range mod.Claims {
-				byID[cl.ID] = cl.Status
-			}
 		})
 
 		var activeStatus string
 		activeSM := claimLifecycle.Observe(c, func() string { return activeStatus })
-		activeSM.Start("declare implemented with passing assertions", "implemented", func() error {
-			activeStatus = byID["ST-OK"]
+		activeSM.Start("pass directly", "implemented", func() error {
+			repo := writeTempModule(c, map[string]string{
+				"claim_active_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestActivePass(t *testing.T) {
+	(claims.Module{Slug: "active", Title: "Active"}).Test(t, claims.Spec{
+		ID:    "ACT-1",
+		Title: "Active claim passes",
+	}, func(c *claims.C) {
+		c.Note("ok")
+	})
+}
+`,
+			})
+			if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
+				return fmt.Errorf("active generate failed: %s", stderr)
+			}
+			activeStatus = readClaimStatusFromFile(c, filepath.Join(repo, "claims", "json", "active.json"))
 			return nil
 		})
-		activeSM.Transition("implemented", "assertions fail on active claim", "broken", func() error {
+		activeSM.Transition("implemented", "assertions fail", "broken", func() error {
 			repo := writeTempModule(c, map[string]string{
 				"claim_fail_test.go": `package demo_test
 
@@ -355,7 +345,7 @@ func TestOpenSkipped(t *testing.T) {
 			activeStatus = readSingleClaimStatus(c, []byte(failBody))
 			return nil
 		})
-		activeSM.Transition("broken", "fix regression on active claim", "implemented", func() error {
+		activeSM.Transition("broken", "fix regression", "implemented", func() error {
 			repo := writeTempModule(c, map[string]string{
 				"claim_fail_test.go": `package demo_test
 
@@ -378,21 +368,38 @@ func TestActiveRegression(t *testing.T) {
 			if code != 0 {
 				return fmt.Errorf("fixed active claim generate failed: %s", stderr)
 			}
-			data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "fail.json"))
-			if err != nil {
-				return err
-			}
-			activeStatus = readSingleClaimStatus(c, data)
+			activeStatus = readClaimStatusFromFile(c, filepath.Join(repo, "claims", "json", "fail.json"))
 			return nil
 		})
 
 		var skipStatus string
 		skipSM := claimLifecycle.Observe(c, func() string { return skipStatus })
-		skipSM.Start("declare skipped without execution", "skipped", func() error {
-			skipStatus = byID["ST-SKIP"]
+		skipSM.Start("defer (skipped)", "skipped", func() error {
+			repo := writeTempModule(c, map[string]string{
+				"claim_defer_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestDeferredSpec(t *testing.T) {
+	(claims.Module{Slug: "defer", Title: "Defer"}).Test(t, claims.Spec{
+		ID:     "DEF-1",
+		Title:  "Deferred behavior",
+		Status: claims.Skipped,
+		Reason: "deferred",
+	}, nil)
+}
+`,
+			})
+			if _, stderr, code := runCLICmd(c, repo, "generate", "-draft", "./..."); code != 0 {
+				return fmt.Errorf("deferred generate failed: %s", stderr)
+			}
+			skipStatus = readClaimStatusFromFile(c, filepath.Join(repo, "claims", "json", "defer.json"))
 			return nil
 		})
-		skipSM.Transition("skipped", "enable deferred spec with passing assertions", "implemented", func() error {
+		skipSM.Transition("skipped", "enable and pass", "implemented", func() error {
 			repo := writeTempModule(c, map[string]string{
 				"claim_enable_test.go": `package demo_test
 
@@ -415,11 +422,7 @@ func TestEnabledDeferred(t *testing.T) {
 			if code != 0 {
 				return fmt.Errorf("enabled deferred spec generate failed: %s", stderr)
 			}
-			data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "enable.json"))
-			if err != nil {
-				return err
-			}
-			skipStatus = readSingleClaimStatus(c, data)
+			skipStatus = readClaimStatusFromFile(c, filepath.Join(repo, "claims", "json", "enable.json"))
 			return nil
 		})
 	})
@@ -430,7 +433,7 @@ func TestLifeParameterizedCases(t *testing.T) {
 
 	modLifecycle.Test(t, claims.Spec{
 		ID:          "LIFE-CASES",
-		Title:       "Parameterized `c.Case` tables roll up worst-case status precedence",
+		Title:       "Parameterized cases roll up worst-case status precedence",
 		Description: "Multiple `c.Case` entries render one parameter matrix while rolling up `broken > todo > skipped > implemented` precedence into the parent claim.",
 		Tags:        []string{"lifecycle"},
 	}, func(c *claims.C) {
@@ -529,13 +532,67 @@ func TestMatrix(t *testing.T) {
 	})
 }
 
+func TestLifeCaseParentHandleGuard(t *testing.T) {
+	t.Parallel()
+
+	modLifecycle.Test(t, claims.Spec{
+		ID:          "LIFE-CASE-GUARD",
+		Title:       "Parameterized claims reject evidence recorded on the parent handle",
+		Description: "Calling `Step`, `Note`, `Record`, or view helpers on the parent `*claims.C` handle before or after `c.Case` fails closed so all sub-case evidence stays isolated on `sub`.",
+		Tags:        []string{"lifecycle", "security"},
+	}, func(c *claims.C) {
+		c.Rules(
+			claims.Reject("recording parent evidence before c.Case", func() {
+				repo := writeTempModule(c, map[string]string{
+					"claim_parent_before_test.go": `package demo_test
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+func TestParentBefore(t *testing.T) {
+	(claims.Module{Title: "Guard"}).Test(t, claims.Spec{ID: "GRD-B", Title: "Parent before case"}, func(c *claims.C) {
+		c.Note("leaked on parent")
+		c.Case(claims.Case{Name: "one"}, func(sub *claims.C) { sub.Note("ok") })
+	})
+}
+`,
+				})
+				out, code := runGoTestCmd(c, repo, "./...")
+				if code == 0 || !strings.Contains(out, "cannot call Case after parent") {
+					c.Fatalf("expected parent-before-case rejection, got code=%d out=%q", code, out)
+				}
+			}),
+			claims.Reject("recording parent evidence after c.Case", func() {
+				repo := writeTempModule(c, map[string]string{
+					"claim_parent_after_test.go": `package demo_test
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+func TestParentAfter(t *testing.T) {
+	(claims.Module{Title: "Guard"}).Test(t, claims.Spec{ID: "GRD-A", Title: "Parent after case"}, func(c *claims.C) {
+		c.Case(claims.Case{Name: "one"}, func(sub *claims.C) { sub.Note("ok") })
+		c.Record("after", 1)
+	})
+}
+`,
+				})
+				out, code := runGoTestCmd(c, repo, "./...")
+				if code == 0 || !strings.Contains(out, "sub-case *claims.C") {
+					c.Fatalf("expected parent-after-case rejection, got code=%d out=%q", code, out)
+				}
+			}),
+		)
+	})
+}
+
 func TestLifeStepsAndNestedRecording(t *testing.T) {
 	t.Parallel()
 
 	modLifecycle.Test(t, claims.Spec{
 		ID:          "LIFE-STEPS",
 		Title:       "Nested steps, notes, and records emit structured evidence",
-		Description: "Calling `c.Step` inside another step renders indented checklists and nested JSON `children` alongside `c.Note` prose and `c.Record` key-value evidence.",
+		Description: "Calling `c.Step` inside another step renders indented checklists and nested JSON `children` alongside `c.Note` prose and JSON-safe `c.Record` evidence.",
 		Tags:        []string{"lifecycle", "reporting"},
 	}, func(c *claims.C) {
 		c.Rules(
@@ -593,6 +650,26 @@ func TestLifeStepsAndNestedRecording(t *testing.T) {
 					c.Fatalf("expected Note and Record in json/steps.json, got %+v", cs.Records)
 				}
 			}),
+			claims.Reject("non-JSON struct values passed to c.Record", func() {
+				repo := writeTempModule(c, map[string]string{
+					"claim_badrec_test.go": `package demo_test
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+type opaque struct{ X int }
+func TestBadRecord(t *testing.T) {
+	(claims.Module{Title: "Rec"}).Test(t, claims.Spec{ID: "REC-BAD", Title: "Reject non-JSON record"}, func(c *claims.C) {
+		c.Record("obj", opaque{X: 1})
+	})
+}
+`,
+				})
+				out, code := runGoTestCmd(c, repo, "./...")
+				if code == 0 || !strings.Contains(out, "JSON-safe") {
+					c.Fatalf("expected non-JSON c.Record rejection, got code=%d out=%q", code, out)
+				}
+			}),
 		)
 	})
 }
@@ -602,53 +679,51 @@ func TestLifeParallelRaceFree(t *testing.T) {
 
 	modLifecycle.Test(t, claims.Spec{
 		ID:          "LIFE-PARALLEL",
-		Title:       "Parallel claim tests isolate collectors cleanly under `-race`",
+		Title:       "Parallel claim tests isolate collectors cleanly under race detection",
 		Description: "Concurrent `Module.Test` suites isolate collectors and records per test so `-race` passes with no lost or mixed output.",
 		Tags:        []string{"determinism", "lifecycle"},
 	}, func(c *claims.C) {
-		c.Rules(
-			claims.Accept("isolate per-test records across concurrent suites under -race", func() {
-				repo := writeFixtureModule(c, "lifecycle_parallel", nil)
-				_, stderr, code := runCLICmd(c, repo, "generate", "-race", "./...")
-				if code != 0 {
-					c.Fatalf("generate -race failed: %s", stderr)
+		c.Step("Isolate per-test records across concurrent suites under -race", func() {
+			repo := writeFixtureModule(c, "lifecycle_parallel", nil)
+			_, stderr, code := runCLICmd(c, repo, "generate", "-race", "./...")
+			if code != 0 {
+				c.Fatalf("generate -race failed: %s", stderr)
+			}
+			data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "par.json"))
+			if err != nil {
+				c.Fatal(err)
+			}
+			var mod struct {
+				Claims []struct {
+					ID    string `json:"id"`
+					Cases []struct {
+						Records []struct {
+							Key   string `json:"key"`
+							Value string `json:"value"`
+						} `json:"records"`
+					} `json:"cases"`
+				} `json:"claims"`
+			}
+			if err := json.Unmarshal(data, &mod); err != nil {
+				c.Fatalf("decode par.json: %v\n%s", err, data)
+			}
+			owners := make(map[string]string, len(mod.Claims))
+			for _, cl := range mod.Claims {
+				if len(cl.Cases) != 1 || len(cl.Cases[0].Records) != 1 || cl.Cases[0].Records[0].Key != "owner" {
+					c.Fatalf("unexpected records for %s: %+v", cl.ID, cl.Cases)
 				}
-				data, err := os.ReadFile(filepath.Join(repo, "claims", "json", "par.json"))
-				if err != nil {
-					c.Fatal(err)
-				}
-				var mod struct {
-					Claims []struct {
-						ID    string `json:"id"`
-						Cases []struct {
-							Records []struct {
-								Key   string `json:"key"`
-								Value string `json:"value"`
-							} `json:"records"`
-						} `json:"cases"`
-					} `json:"claims"`
-				}
-				if err := json.Unmarshal(data, &mod); err != nil {
-					c.Fatalf("decode par.json: %v\n%s", err, data)
-				}
-				owners := make(map[string]string, len(mod.Claims))
-				for _, cl := range mod.Claims {
-					if len(cl.Cases) != 1 || len(cl.Cases[0].Records) != 1 || cl.Cases[0].Records[0].Key != "owner" {
-						c.Fatalf("unexpected records for %s: %+v", cl.ID, cl.Cases)
-					}
-					owners[cl.ID] = cl.Cases[0].Records[0].Value
-				}
-				if len(owners) != 2 {
-					c.Fatalf("expected 2 parallel claims, got %+v", owners)
-				}
-				seen := make(map[string]bool, 2)
-				for _, v := range owners {
-					seen[v] = true
-				}
-				if !seen["one"] || !seen["two"] {
-					c.Fatalf("expected distinct owners one and two, got %+v", owners)
-				}
-			}),
-		)
+				owners[cl.ID] = cl.Cases[0].Records[0].Value
+			}
+			if len(owners) != 2 {
+				c.Fatalf("expected 2 parallel claims, got %+v", owners)
+			}
+			seen := make(map[string]bool, 2)
+			for _, v := range owners {
+				seen[v] = true
+			}
+			if !seen["one"] || !seen["two"] {
+				c.Fatalf("expected distinct owners one and two, got %+v", owners)
+			}
+		})
 	})
 }

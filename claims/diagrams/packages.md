@@ -15,29 +15,17 @@ Metadata:
 flowchart TB
   accTitle: Package Architecture
   accDescr: Transitive reduction of the verified acyclic Go package dependency graph.
-  subgraph layer_5["L5: CLI Entrypoint"]
-    cmd_go_claims["cmd/go-claims"]
-  end
-  subgraph layer_4["L4: CLI Frontend"]
-    internal_cli["internal/cli"]
-  end
-  subgraph layer_3["L3: Public Adapters"]
-    httpseq["httpseq"]
-    packages["packages"]
-    report["report"]
-  end
-  subgraph layer_2["L2: SDK and Engines"]
-    root_pkg["root (.)"]
-    internal_render["internal/render"]
-    internal_runner["internal/runner"]
-    internal_storage["internal/storage"]
-  end
-  subgraph layer_1["L1: Data Model"]
-    internal_model["internal/model"]
-  end
-  subgraph layer_0["L0: Sanitization"]
-    internal_sanitize["internal/sanitize"]
-  end
+  cmd_go_claims["L5: cmd/go-claims"]
+  internal_cli["L4: internal/cli"]
+  httpseq["L3: httpseq"]
+  packages["L3: packages"]
+  report["L3: report"]
+  root_pkg["L2: root (.)"]
+  internal_render["L2: internal/render"]
+  internal_runner["L2: internal/runner"]
+  internal_storage["L2: internal/storage"]
+  internal_model["L1: internal/model"]
+  internal_sanitize["L0: internal/sanitize"]
   cmd_go_claims --> internal_cli
   internal_cli --> report
   httpseq --> root_pkg

@@ -1164,3 +1164,59 @@ func TestOnlyTodo(t *testing.T) {
 		t.Fatalf("expected check on all-todo suite to suggest -draft, got:\n%s", stderr)
 	}
 }
+
+func TestTruncatedRecordHarvestsCommentSplitKeysAndFailsClosedOnOverflow(t *testing.T) {
+	t.Parallel()
+
+	splitSecret := "synth-trunc-comment-secret-8841"
+	repo := writeTempModule(t, map[string]string{
+		"claim_trunc_test.go": `package demo_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "trunc", Title: "Trunc"}
+
+func TestTruncatedRecordCommentKeyScrub(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:    "TR-1",
+		Title: "Truncated records still scrub comment-split sensitive keys",
+	}, func(c *claims.C) {
+		for i := range 50 {
+			c.Record(fmt.Sprintf("k%02d", i), i)
+		}
+		c.Record("api<!--x-->_key", "` + splitSecret + `")
+		c.Note("echo ` + splitSecret + `")
+	})
+}
+
+func TestTruncatedRecordHarvestOverflowFailsClosed(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:    "TR-2",
+		Title: "Truncated record exceeding secret-harvesting bounds fails closed",
+	}, func(c *claims.C) {
+		for i := range 50 {
+			c.Record(fmt.Sprintf("k%02d", i), i)
+		}
+		oversized := strings.Repeat("x", 70*1024)
+		c.Record("api_key", oversized)
+	})
+}
+`,
+	})
+	out, code := runGoTestCmd(t, repo, "-json", "./...")
+	if code == 0 {
+		t.Fatalf("expected TestTruncatedRecordHarvestOverflowFailsClosed to fail closed, got code 0:\n%s", out)
+	}
+	if strings.Contains(out, splitSecret) {
+		t.Fatalf("truncated record comment-split secret leaked:\n%s", out)
+	}
+	if !strings.Contains(out, "exceeded secret-harvesting") {
+		t.Fatalf("expected fail-closed harvest overflow error on truncated record, got:\n%s", out)
+	}
+}

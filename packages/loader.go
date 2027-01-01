@@ -318,6 +318,31 @@ func readGoModFileAt(ctx context.Context, root *os.Root, rootDir, relDir string)
 	}, nil
 }
 
+func rejectWorkDirSymlinks(root *os.Root, relSlash string) error {
+	if relSlash == "." {
+		return nil
+	}
+	cur := ""
+	for part := range strings.SplitSeq(relSlash, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("go.work use path contains invalid segment %q", part)
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		info, err := root.Lstat(cur)
+		if err != nil {
+			return fmt.Errorf("stat go.work use directory %q: %w", cur, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("go.work use directory %q must be a regular non-symlink directory", cur)
+		}
+	}
+	return nil
+}
+
 func loadWorkspaceConfig(ctx context.Context, rootDir string) (workspaceConfig, error) {
 	root, err := os.OpenRoot(rootDir)
 	if err != nil {
@@ -352,13 +377,19 @@ func loadWorkspaceConfig(ctx context.Context, rootDir string) (workspaceConfig, 
 				}
 				rel, rerr := filepath.Rel(rootDir, abs)
 				if rerr != nil {
-					continue
+					return workspaceConfig{}, fmt.Errorf("go.work use path %q escapes root directory %s: %w", disk, rootDir, rerr)
 				}
 				relSlash := filepath.ToSlash(filepath.Clean(rel))
-				if relSlash == ".." || strings.HasPrefix(relSlash, "../") || seenDirs[relSlash] {
+				if relSlash == ".." || strings.HasPrefix(relSlash, "../") {
+					return workspaceConfig{}, fmt.Errorf("go.work use path %q escapes root directory %s", disk, rootDir)
+				}
+				if seenDirs[relSlash] {
 					continue
 				}
 				seenDirs[relSlash] = true
+				if serr := rejectWorkDirSymlinks(root, relSlash); serr != nil {
+					return workspaceConfig{}, serr
+				}
 				mod, merr := readGoModFileAt(ctx, root, rootDir, relSlash)
 				if merr != nil {
 					return workspaceConfig{}, merr
@@ -467,14 +498,48 @@ func filterNonTestGoFilenames(names []string) []string {
 	return out
 }
 
+func resolveGOROOT(ctx context.Context, rootDir string) string {
+	raw, err := runGoOutput(ctx, rootDir, "", "env", "GOROOT")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func isStdlibImportPath(goroot, imp string) bool {
+	if imp == "C" {
+		return true
+	}
+	if !isValidGoListImportArg(imp) || isExternalImportPath(imp) {
+		return false
+	}
+	if imp == "cmd" || strings.HasPrefix(imp, "cmd/") || imp == "vendor" || goroot == "" {
+		return false
+	}
+	dir := filepath.Join(goroot, "src", filepath.FromSlash(imp))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonStdlibImport(goroot, imp string) bool {
+	return imp != "" && imp != "C" && !isStdlibImportPath(goroot, imp)
+}
+
 func resolveStdlibVendorImport(ctx context.Context, rootDir string, gorootCache *string, imp string) string {
 	if strings.HasPrefix(imp, "vendor/") || !isExternalImportPath(imp) {
 		return imp
 	}
 	if *gorootCache == "" {
-		if raw, err := runGoOutput(ctx, rootDir, "", "env", "GOROOT"); err == nil {
-			*gorootCache = strings.TrimSpace(string(raw))
-		}
+		*gorootCache = resolveGOROOT(ctx, rootDir)
 	}
 	if *gorootCache == "" {
 		return imp
@@ -491,7 +556,7 @@ func resolveStdlibVendorImport(ctx context.Context, rootDir string, gorootCache 
 // as well as cross-OS IgnoredGoFiles inside actively imported non-audited packages
 // (external dependencies, nested modules, or ignored internal packages), while keeping
 // stdlib-vendored imports classified as stdlib and validating every import path before go list.
-func listImportDeps(ctx context.Context, rootDir string, wc workspaceConfig, importPaths []string) (depsByImport map[string][]string, violations []string, err error) {
+func listImportDeps(ctx context.Context, rootDir, goroot string, wc workspaceConfig, importPaths []string) (depsByImport map[string][]string, violations []string, err error) {
 	if len(importPaths) == 0 {
 		return nil, nil, nil
 	}
@@ -499,7 +564,7 @@ func listImportDeps(ctx context.Context, rootDir string, wc workspaceConfig, imp
 	directGraph := make(map[string]map[string]struct{})
 	visited := make(map[string]bool)
 	var queue []string
-	var gorootCache string
+	gorootCache := goroot
 
 	enqueue := func(imp string) {
 		if imp == "" || imp == "C" || visited[imp] {
@@ -558,7 +623,7 @@ func listImportDeps(ctx context.Context, rootDir string, wc workspaceConfig, imp
 				for _, imp := range pkg.Imports {
 					depSet[imp] = struct{}{}
 					if !pkg.Standard {
-						if _, inMod := normalizeTargetPath(imp, wc); inMod || isExternalImportPath(imp) {
+						if _, inMod := normalizeTargetPath(imp, wc); inMod || isNonStdlibImport(gorootCache, imp) {
 							enqueue(imp)
 						}
 					}
@@ -575,11 +640,11 @@ func listImportDeps(ctx context.Context, rootDir string, wc workspaceConfig, imp
 				}
 				var parsed parsedDirInfo
 				var perr error
+				_, isLocal := resolveLoadedPkgRelDir(pkg, wc, rootDir)
 				if pkg.Error == nil {
-					_, isLocal := resolveLoadedPkgRelDir(pkg, wc, rootDir)
 					parsed, perr = parseNamedGoFiles(root, ".", ignoredProdFiles, !isLocal)
 				} else {
-					parsed, perr = parseNonIgnoreDirImports(root, ".")
+					parsed, perr = parseNonIgnoreDirImports(root, ".", !isLocal)
 				}
 				_ = root.Close()
 				if perr != nil {
@@ -991,7 +1056,7 @@ func parseNamedGoFiles(root *os.Root, relDir string, filenames []string, default
 // parseNonIgnoreDirImports parses imports of all non-`_test.go` `.go` files in relDir whose
 // build constraints are not literally `//go:build ignore`, catching imports behind non-active
 // GOOS/GOARCH/custom build tags as well as packages whose files are all behind non-active tags.
-func parseNonIgnoreDirImports(root *os.Root, relDir string) (parsedDirInfo, error) {
+func parseNonIgnoreDirImports(root *os.Root, relDir string, defaultBuildOnly bool) (parsedDirInfo, error) {
 	entries, err := fs.ReadDir(root.FS(), relDir)
 	if err != nil {
 		return parsedDirInfo{}, err
@@ -1004,7 +1069,7 @@ func parseNonIgnoreDirImports(root *os.Root, relDir string) (parsedDirInfo, erro
 		}
 		filenames = append(filenames, name)
 	}
-	return parseNamedGoFiles(root, relDir, filenames, false)
+	return parseNamedGoFiles(root, relDir, filenames, defaultBuildOnly)
 }
 
 func resolveRootDir(override, sinkRoot string) string {
@@ -1034,6 +1099,9 @@ func resolveRootDir(override, sinkRoot string) string {
 		chosen = "."
 	}
 	if abs, err := filepath.Abs(chosen); err == nil {
+		if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+			return resolved
+		}
 		return abs
 	}
 	return chosen

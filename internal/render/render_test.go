@@ -1323,24 +1323,24 @@ func TestRenderDiagramsMarkdownSanitizesAdversarialMermaidLabels(t *testing.T) {
 	}
 	pkgMMD := blockMap["packages"]
 	for _, want := range []string{
-		`subgraph layer_2["L2: Root"]`,
-		`root_pkg["root (.)"]`,
-		`subgraph layer_1["L1: Mid"]`,
-		`internal_a_b["internal/a-b"]`,
-		`internal_a_b_2["internal/a_b"]`,
-		`subgraph layer_0["L0: Reserved"]`,
-		`subgraph_node["subgraph"]`,
+		`root_pkg["L2: root (.)"]`,
+		`internal_a_b["L1: internal/a-b"]`,
+		`internal_a_b_2["L1: internal/a_b"]`,
+		`subgraph_node["L0: subgraph"]`,
 		`internal_a_b --> subgraph_node`,
 	} {
 		if !strings.Contains(pkgMMD, want) {
 			t.Fatalf("packages diagram missing %q:\n%s", want, pkgMMD)
 		}
 	}
+	if strings.Contains(pkgMMD, "subgraph layer_") {
+		t.Fatalf("packages diagram should use flat layer-labeled nodes instead of TB subgraphs:\n%s", pkgMMD)
+	}
 	entityMMD := blockMap["entities"]
 	for _, want := range []string{
 		"string f_123_bad",
-		`Address billing_address "nullable"`,
-		`Record ||..|| ExternalAccount : "account"`,
+		`Record ||..o| Address : "billing_address"`,
+		`Record }o..|| ExternalAccount : "account"`,
 	} {
 		if !strings.Contains(entityMMD, want) {
 			t.Fatalf("entities diagram missing %q:\n%s", want, entityMMD)
@@ -1533,11 +1533,46 @@ func TestRenderIndexAndDiagramsMarkdownWithAllViewDetails(t *testing.T) {
 					{Name: "user_id", Type: "string", Keys: []string{"FK"}},
 				},
 				Relationships: []model.EntityRelationship{
-					{From: "Order", To: "User", Label: "owner", TargetField: "id", Optional: true},
-					{From: "Order", To: "User", Label: "watchers", TargetField: "id", Many: true},
-					{From: "Order", To: "User", Label: "creator", TargetField: "id"},
+					{From: "Order", FromField: "user_id", To: "User", Label: "owner", TargetField: "id", Optional: true},
+					{From: "Order", FromField: "user_id", To: "User", Label: "watchers", TargetField: "id", Many: true},
+					{From: "Order", FromField: "user_id", To: "User", Label: "creator", TargetField: "id"},
 				},
 				Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindReject, Label: "blank id", Fields: []string{"id"}, Key: "PK"}},
+				Provenance:  prov,
+			},
+			{
+				Name: "UserProfile",
+				Attributes: []model.EntityAttribute{
+					{Name: "user_id", Type: "string", Keys: []string{"FK", "PK"}},
+				},
+				Relationships: []model.EntityRelationship{
+					{From: "UserProfile", FromField: "user_id", To: "User", Label: "extends", TargetField: "id", ForeignKey: true},
+				},
+				Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindReject, Label: "dup user_id", Fields: []string{"user_id"}, Key: "PK"}},
+				Provenance:  prov,
+			},
+			{
+				Name: "UserBadge",
+				Attributes: []model.EntityAttribute{
+					{Name: "id", Type: "string", Keys: []string{"PK"}},
+					{Name: "user_id", Type: "string", Keys: []string{"FK", "UK"}, Nullable: true},
+				},
+				Relationships: []model.EntityRelationship{
+					{From: "UserBadge", FromField: "user_id", To: "User", Label: "assigned to", TargetField: "id", ForeignKey: true, Optional: true},
+				},
+				Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindReject, Label: "dup badge user", Fields: []string{"user_id"}, Key: "UK"}},
+				Provenance:  prov,
+			},
+			{
+				Name: "TeamMember",
+				Attributes: []model.EntityAttribute{
+					{Name: "team_id", Type: "string", Keys: []string{"PK"}},
+					{Name: "user_id", Type: "string", Keys: []string{"FK", "PK"}},
+				},
+				Relationships: []model.EntityRelationship{
+					{From: "TeamMember", FromField: "user_id", To: "User", Label: "member", TargetField: "id", ForeignKey: true},
+				},
+				Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindReject, Label: "dup membership", Fields: []string{"team_id", "user_id"}, Key: "PK"}},
 				Provenance:  prov,
 			},
 		},
@@ -1577,7 +1612,7 @@ func TestRenderIndexAndDiagramsMarkdownWithAllViewDetails(t *testing.T) {
 	}
 	for _, want := range []string{
 		"[Orders](diagrams/orders.md)",
-		"1 boundary, 2 entities, 1 constraint, 1 state diagram (3 transitions, 1 rejected guard, 1 unreached state), 1 sequence (2 messages)",
+		"1 boundary, 5 entities, 4 constraints, 1 state diagram (3 transitions, 1 rejected guard, 1 unreached state), 1 sequence (2 messages)",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Fatalf("README missing %q:\n%s", want, readme)
@@ -1592,18 +1627,26 @@ func TestRenderIndexAndDiagramsMarkdownWithAllViewDetails(t *testing.T) {
 		`system["OrderApp"]`,
 		"[ORD-1](../orders.md#ord-1-checkout)",
 		"[`claim_orders_test.go`](../../claim_orders_test.go)",
+		"### Verified Rules",
+		"### Verified Constraints",
 		"Unreached declared states: `cancelled`",
 		"rejected (unchanged)",
 		"terminal",
 		"- Errors observed: 1",
 		"participant Client",
-		`||..o|`,
-		`||--o{`,
-		`||--||`,
+		`Order }o..o| User : "owner (id)"`,
+		`Order }o..o{ User : "watchers (id)"`,
+		`Order }o..|| User : "creator (id)"`,
+		`UserProfile |o..|| User : "extends (id)"`,
+		`UserBadge |o..o| User : "assigned to (id)"`,
+		`TeamMember }o..|| User : "member (id)"`,
 	} {
 		if !strings.Contains(groupMD, want) {
 			t.Fatalf("diagrams/orders.md missing %q:\n%s", want, groupMD)
 		}
+	}
+	if strings.Contains(groupMD, "| [ORD-1](../orders.md#ord-1-checkout) ([`claim_orders_test.go`](../../claim_orders_test.go)) |") {
+		t.Fatalf("table Proven by cell should omit redundant source file suffix:\n%s", groupMD)
 	}
 	if strings.Contains(groupMD, "participant Client as Client") {
 		t.Fatalf("diagrams/orders.md emitted redundant participant alias:\n%s", groupMD)
@@ -1705,5 +1748,50 @@ func TestRenderIndentedFenceEscapeAndOpenItemsBeforeDiagrams(t *testing.T) {
 	diagPos := strings.Index(readme, "## Diagrams")
 	if openPos < 0 || diagPos < 0 || openPos >= diagPos {
 		t.Fatalf("expected ## Open Items before ## Diagrams in README (open=%d diag=%d):\n%s", openPos, diagPos, readme)
+	}
+
+	// Layerless AllowOnlyEdges renders "Allowed edges:" and omits the Layer table column,
+	// while layered LayerExceptions renders "Allowed edge exceptions:" and keeps the Layer column.
+	pkgGroup := model.DiagramGroup{
+		Slug:  "pkgs",
+		Title: "Packages",
+		Kinds: []string{model.KindPackages},
+		Packages: []model.PackagesFact{
+			{
+				Title:        "Flat Allowlist",
+				Packages:     []model.PackageInfo{{Path: "a", Description: "Pkg A."}, {Path: "b", Description: "Pkg B."}},
+				DirectEdges:  []model.PackageEdge{{From: "a", To: "b"}},
+				ReducedEdges: []model.PackageEdge{{From: "a", To: "b"}},
+				AllowedEdges: []model.PackageEdge{{From: "a", To: "b"}},
+			},
+			{
+				Title:           "Layered With Exception",
+				Packages:        []model.PackageInfo{{Path: "app", Layer: 1, LayerName: "App"}, {Path: "legacy", Layer: 0, LayerName: "Legacy"}},
+				DirectEdges:     []model.PackageEdge{{From: "legacy", To: "app"}},
+				ReducedEdges:    []model.PackageEdge{{From: "legacy", To: "app"}},
+				LayerExceptions: []model.PackageEdge{{From: "legacy", To: "app"}},
+			},
+		},
+	}
+	pkgMD := render.RenderDiagramGroupMarkdown(pkgGroup, "/repo", "/repo/claims", nil, false)
+	for _, want := range []string{
+		"- Allowed edges: `a -> b`",
+		"| Package | Description |",
+		"- Allowed edge exceptions: `legacy -> app`",
+		"| Layer       | Package  | Description |",
+	} {
+		if !strings.Contains(pkgMD, want) {
+			t.Fatalf("diagrams/pkgs.md missing %q:\n%s", want, pkgMD)
+		}
+	}
+	flatPart, layeredPart, found := strings.Cut(pkgMD, "## Layered With Exception")
+	if !found {
+		t.Fatalf("missing layered section in:\n%s", pkgMD)
+	}
+	if strings.Contains(flatPart, "| Layer") || strings.Contains(flatPart, "Allowed edge exceptions") {
+		t.Fatalf("flat allowlist section unexpectedly emitted Layer column or exception wording:\n%s", flatPart)
+	}
+	if strings.Contains(layeredPart, "- Allowed edges:") {
+		t.Fatalf("layered section unexpectedly emitted Allowed edges wording:\n%s", layeredPart)
 	}
 }
