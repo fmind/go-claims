@@ -1,5 +1,5 @@
-# Reproducible offline go-claims CLI demo (recorded with vhs 2.0.0 and ffmpeg 9.1.0).
-# Regenerate from docs/assets/ with go and go-claims on PATH: mise x vhs@2.0.0 ffmpeg@9.1.0 -- vhs demo.tape
+# Reproducible offline go-claims CLI demo (recorded with vhs and ffmpeg).
+# Regenerate from docs/assets/ with go and go-claims on PATH: vhs demo.tape
 Require go-claims
 Require go
 Require ffmpeg
@@ -8,14 +8,14 @@ Output demo.gif
 
 Set Shell bash
 Set FontFamily "GoogleSansCode Nerd Font Mono"
-Set FontSize 18
+Set FontSize 15
 Set LineHeight 1.25
 Set Padding 28
 Set BorderRadius 12
 Set Margin 14
 Set MarginFill "#F1F3F4"
-Set Width 1140
-Set Height 580
+Set Width 1360
+Set Height 600
 Set TypingSpeed 32ms
 Set Framerate 15
 Set CursorBlink false
@@ -32,12 +32,12 @@ Enter
 Sleep 300ms
 Show
 
-# Act 1: Preview one claim in Markdown without writing files.
+# Act 1: Preview one claim with nested boundary steps and diagram link without writing files.
 Sleep 350ms
-Type "go-claims preview -run TestLifeStepsAndNestedRecording . | tail -n 14"
+Type "go-claims preview -run TestArchSystemBoundaries ./..."
 Enter
-Wait+Screen@45s /Tags:/
-Sleep 2.6s
+Wait+Screen@45s /Diagrams:/
+Sleep 2.8s
 
 # Act 2: Verify committed claims match test execution with zero drift.
 Hide
@@ -50,4 +50,4 @@ Sleep 350ms
 Type "go-claims check ./..."
 Enter
 Wait+Screen@45s /verified/
-Sleep 2.6s
+Sleep 2.8s
