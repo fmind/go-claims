@@ -43,7 +43,7 @@ func TestGenerateCheckAndPreviewFromStdin(t *testing.T) {
 		t.Fatalf("Preview() created claims/ directory: %v", err)
 	}
 
-	// JSON preview renders Schema v3 JSON without touching disk.
+	// JSON preview renders Schema v4 JSON without touching disk.
 	var previewJSONBuf bytes.Buffer
 	jres, err := report.Preview(t.Context(), report.Options{
 		Root:  repo,
@@ -53,7 +53,7 @@ func TestGenerateCheckAndPreviewFromStdin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Preview(JSON) error: %v", err)
 	}
-	if jres.Total != 1 || !strings.Contains(previewJSONBuf.String(), "--- preview: json/demo.json ---") || !strings.Contains(previewJSONBuf.String(), `"schema_version": 3`) {
+	if jres.Total != 1 || !strings.Contains(previewJSONBuf.String(), "--- preview: json/demo.json ---") || !strings.Contains(previewJSONBuf.String(), `"schema_version": 4`) {
 		t.Fatalf("unexpected JSON preview result=%+v out=%q", jres, previewJSONBuf.String())
 	}
 
@@ -141,7 +141,7 @@ func TestGenerateCheckAndPreviewFromStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(idxRaw), `"markdown": false`) || !strings.Contains(string(idxRaw), `"schema_version": 3`) {
+	if !strings.Contains(string(idxRaw), `"markdown": false`) || !strings.Contains(string(idxRaw), `"schema_version": 4`) {
 		t.Fatalf("unexpected NoMarkdown index.json:\n%s", idxRaw)
 	}
 	if _, err := report.Check(t.Context(), report.Options{
@@ -834,12 +834,12 @@ func TestAuthOne(t *testing.T) {
 `,
 	})
 
-	// Diff against missing claims/ treats base as empty and reports added claim + boundary.
+	// Diff against missing claims/ treats base as empty and reports added claim + boundary + requirements diagram.
 	firstDiff, err := report.Diff(t.Context(), report.Options{Root: repo})
 	if err != nil {
 		t.Fatalf("Diff(initial) error: %v", err)
 	}
-	if !firstDiff.HasChanges || len(firstDiff.ClaimsAdded) != 1 || len(firstDiff.DiagramChanges) != 1 {
+	if !firstDiff.HasChanges || len(firstDiff.ClaimsAdded) != 1 || len(firstDiff.DiagramChanges) != 2 {
 		t.Fatalf("unexpected initial Diff: %+v", firstDiff)
 	}
 

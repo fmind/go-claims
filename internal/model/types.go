@@ -15,7 +15,7 @@ const (
 	ModulePath = "github.com/fmind/go-claims"
 
 	// SchemaVersion identifies the emitted JSON report schema version.
-	SchemaVersion = 3
+	SchemaVersion = 4
 
 	// MaxCasesPerClaim bounds how many cases appear in a single claim report.
 	MaxCasesPerClaim = 100
@@ -131,7 +131,7 @@ type RecordEntry struct {
 	Value any    `json:"-"`
 }
 
-// MarshalJSONTo emits either {"key":...,"value":...} or {"text":...} matching report/schemas/v3.json.
+// MarshalJSONTo emits either {"key":...,"value":...} or {"text":...} matching report/schemas/v4.json.
 func (r RecordEntry) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if r.Key != "" {
 		return json.MarshalEncode(enc, struct {
@@ -363,6 +363,7 @@ type ClaimRecord struct {
 	IsParameterized    bool            `json:"-"`
 	OmittedCases       int             `json:"omitted_cases,omitzero"`
 	Qualname           string          `json:"qualname"`
+	Requires           []string        `json:"requires,omitzero"`
 	Section            *string         `json:"section"`
 	SectionDescription string          `json:"section_description,omitzero"`
 	Source             *SourceLocation `json:"source"`
@@ -436,6 +437,7 @@ type WireEvent struct {
 	Qualname           string          `json:"qualname"`
 	Reason             *string         `json:"reason"`
 	Records            []RecordEntry   `json:"records"`
+	Requires           []string        `json:"requires,omitzero"`
 	Section            *string         `json:"section"`
 	SectionDescription string          `json:"section_description,omitzero"`
 	Semantics          *EventSemantics `json:"semantics,omitzero"`
@@ -449,7 +451,8 @@ type WireEvent struct {
 
 // BuildOptions configures report aggregation.
 type BuildOptions struct {
-	IncludeSourceLines bool
-	Markdown           bool
-	RepoRoot           string
+	AllowPartialRequires bool
+	IncludeSourceLines   bool
+	Markdown             bool
+	RepoRoot             string
 }

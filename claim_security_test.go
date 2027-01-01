@@ -25,6 +25,7 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 		Title:       "Storage stays confined via os.Root and rejects tampering",
 		Description: "All file operations run through `os.Root` with `Lstat` checks, failing closed on escaping `-dir` paths, symlinks, unowned files, and path-traversal index entries.",
 		Tags:        []string{"security", "storage"},
+		Requires:    []string{"ARCH-BOUNDARIES"},
 	}, func(c *claims.C) {
 		storageBoundary.Verify(c,
 			claims.Reject("escaping -dir outside repository root", func() {
@@ -71,7 +72,7 @@ func TestSecConfinementAndTamperedIndex(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(tamperedPath), 0o755); err != nil {
 					c.Fatal(err)
 				}
-				tampered := `{"schema_version":3,"markdown":true,"modules":[{"slug":"../bad","json":"json/../bad.json"}]}`
+				tampered := `{"schema_version":4,"markdown":true,"modules":[{"slug":"../bad","json":"json/../bad.json"}]}`
 				if err := os.WriteFile(tamperedPath, []byte(tampered), 0o644); err != nil {
 					c.Fatal(err)
 				}
@@ -96,6 +97,7 @@ func TestSecMarkdownSafety(t *testing.T) {
 		Title:       "Markdown neutralizes active HTML, links, and renderer fences",
 		Description: "Markdown rendering escapes raw tags like `<script>`, blocks `javascript:` URLs, and downgrades active renderer code fences (`mermaid`, `html`, `svg`, `math`) to `text` while keeping safe `https://` links and plain JSON values.",
 		Tags:        []string{"markdown", "security"},
+		Requires:    []string{"PRIV-REDACT"},
 	}, func(c *claims.C) {
 		c.Rules(
 			claims.Accept("escape active HTML and javascript: links in Markdown while keeping JSON plain", func() {
@@ -165,6 +167,7 @@ func TestSecPartialRunGuards(t *testing.T) {
 		Title:       "Filtered or partial runs fail closed without modifying claims",
 		Description: "Running `generate` or `check` on a subset of packages or with `-run` exits non-zero without altering committed reports.",
 		Tags:        []string{"cli", "security"},
+		Requires:    []string{"ARCH-BOUNDARIES"},
 	}, func(c *claims.C) {
 		repo := writeFixtureModule(c, "security_partial", nil)
 		if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
@@ -232,6 +235,7 @@ func TestSecClaimTestHygieneGate(t *testing.T) {
 		Title:       "Hygiene gates reject outer testing.T bypasses and unclaimed tests",
 		Description: "Full-run verification audits test and helper packages with stdlib `go/ast` so outer `testing.T` calls, helper passes, and unclaimed `Test*` functions fail closed, while `c.TB` is unexported at compile time.",
 		Tags:        []string{"lifecycle", "security"},
+		Requires:    []string{"SEC-PARTIAL"},
 	}, func(c *claims.C) {
 		c.Rules(
 			claims.Reject("renamed outer testing.T call inside claim body", func() {

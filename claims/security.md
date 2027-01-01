@@ -31,6 +31,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_security_test.go`](../claim_security_test.go) (`TestSecConfinementAndTamperedIndex`)
+- Requires: [ARCH-BOUNDARIES](architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts)
 - Tags: `security` `storage`
 - Diagrams: [System](diagrams/system.md)
 
@@ -49,6 +50,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_security_test.go`](../claim_security_test.go) (`TestSecClaimTestHygieneGate`)
+- Requires: [SEC-PARTIAL](#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims)
 - Tags: `lifecycle` `security`
 
 ## SEC-MARKDOWN: Markdown neutralizes active HTML, links, and renderer fences
@@ -64,6 +66,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_security_test.go`](../claim_security_test.go) (`TestSecMarkdownSafety`)
+- Requires: [PRIV-REDACT](privacy.md#priv-redact-secrets-host-paths-comments-and-unsafe-unicode-stay-scrubbed)
 - Tags: `markdown` `security`
 
 ## SEC-PARTIAL: Filtered or partial runs fail closed without modifying claims
@@ -83,5 +86,6 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_security_test.go`](../claim_security_test.go) (`TestSecPartialRunGuards`)
+- Requires: [ARCH-BOUNDARIES](architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts)
 - Tags: `cli` `security`
 - Diagrams: [System](diagrams/system.md)

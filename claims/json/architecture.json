@@ -85,6 +85,9 @@
       "id": "ARCH-LAYERS",
       "id_explicit": true,
       "qualname": "TestArchPackageLayersAndPolicy",
+      "requires": [
+        "ARCH-PKG-POLICY"
+      ],
       "section": null,
       "source": {
         "path": "claim_architecture_test.go"
@@ -148,7 +151,7 @@
     "total": 3
   },
   "description": "System I/O boundaries, zero-dependency package layers, and confined runtime execution.",
-  "schema_version": 3,
+  "schema_version": 4,
   "slug": "architecture",
   "title": "Architecture"
 }

@@ -77,6 +77,7 @@ func TestPrivTransientSecretsScrubErrorsParamsAndPanics(t *testing.T) {
 		Title:       "Transient secrets scrub failure reasons, sibling params, and panics",
 		Description: "Masked secrets and structured credential errors (including unexported fields) are harvested eagerly across truncated records, `c.Fatalf`/`c.Logf`, and recovered panics before emission.",
 		Tags:        []string{"privacy", "security"},
+		Requires:    []string{"PRIV-REDACT"},
 	}, func(c *claims.C) {
 		c.Step("Scrub masked and truncated-record secrets from raw `testing.TB.Attr` streams, sibling params, and failure reasons", func() {
 			paramSecret := "synth-runtime-secret-66420"

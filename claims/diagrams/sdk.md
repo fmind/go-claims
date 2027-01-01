@@ -24,6 +24,7 @@ erDiagram
     string Title
     string Status
     string[] Tags
+    string[] Requires
   }
 ```
 
@@ -35,12 +36,13 @@ erDiagram
 
 ### Verified Constraints
 
-| Entity   | Fields   | Key  | Kind     | Rule                                       |
-| -------- | -------- | ---- | -------- | ------------------------------------------ |
-| `Case`   | `Params` |      | `reject` | unsupported non-JSON struct params         |
-| `Module` | `Slug`   |      | `reject` | reserved module slugs like readme or index |
-| `Spec`   | `Title`  |      | `reject` | blank claim title                          |
-| `Spec`   | `ID`     | `PK` | `reject` | duplicate claim ID                         |
+| Entity   | Fields     | Key  | Kind     | Rule                                           |
+| -------- | ---------- | ---- | -------- | ---------------------------------------------- |
+| `Case`   | `Params`   |      | `reject` | unsupported non-JSON struct params             |
+| `Module` | `Slug`     |      | `reject` | reserved module slugs like readme or index     |
+| `Spec`   | `Requires` |      | `reject` | self-referential or invalid required claim IDs |
+| `Spec`   | `Title`    |      | `reject` | blank claim title                              |
+| `Spec`   | `ID`       | `PK` | `reject` | duplicate claim ID                             |
 
 ## States
 

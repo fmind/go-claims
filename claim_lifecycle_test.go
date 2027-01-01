@@ -53,6 +53,7 @@ func TestLifeTodoStrictExpectedFailure(t *testing.T) {
 		Title:       "Planned todo claims enforce expected failure until promoted",
 		Description: "Strict `todo` enforcement keeps failing specs green, rejects `c.Skip`, turns unexpected passes `broken`, and promotes cleanly to `implemented` once `claims.Todo` is removed.",
 		Tags:        []string{"lifecycle"},
+		Requires:    []string{"LIFE-STATES"},
 	}, func(c *claims.C) {
 		repo := writeFixtureModule(c, "lifecycle_todo", nil)
 		planJSON := filepath.Join(repo, "claims", "json", "plan.json")
@@ -436,6 +437,7 @@ func TestLifeParameterizedCases(t *testing.T) {
 		Title:       "Parameterized cases roll up worst-case status precedence",
 		Description: "Multiple `c.Case` entries render one parameter matrix while rolling up `broken > todo > skipped > implemented` precedence into the parent claim.",
 		Tags:        []string{"lifecycle"},
+		Requires:    []string{"LIFE-STATES"},
 	}, func(c *claims.C) {
 		for _, tc := range []struct {
 			name     string
@@ -540,6 +542,7 @@ func TestLifeCaseParentHandleGuard(t *testing.T) {
 		Title:       "Parameterized claims reject evidence recorded on the parent handle",
 		Description: "Calling `Step`, `Note`, `Record`, or view helpers on the parent `*claims.C` handle before or after `c.Case` fails closed so all sub-case evidence stays isolated on `sub`.",
 		Tags:        []string{"lifecycle", "security"},
+		Requires:    []string{"LIFE-CASES"},
 	}, func(c *claims.C) {
 		c.Rules(
 			claims.Reject("recording parent evidence before c.Case", func() {
@@ -682,6 +685,7 @@ func TestLifeParallelRaceFree(t *testing.T) {
 		Title:       "Parallel claim tests isolate collectors cleanly under race detection",
 		Description: "Concurrent `Module.Test` suites isolate collectors and records per test so `-race` passes with no lost or mixed output.",
 		Tags:        []string{"determinism", "lifecycle"},
+		Requires:    []string{"LIFE-STEPS"},
 	}, func(c *claims.C) {
 		c.Step("Isolate per-test records across concurrent suites under -race", func() {
 			repo := writeFixtureModule(c, "lifecycle_parallel", nil)

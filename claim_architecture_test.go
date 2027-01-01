@@ -57,6 +57,7 @@ func TestArchPackageLayersAndPolicy(t *testing.T) {
 		Title:       "Packages follow a one-way stdlib-only layer DAG",
 		Description: "All production packages stay strictly acyclic from `cmd/go-claims` down to `internal/sanitize` with zero external dependencies, keeping the root SDK transitively free of `os/exec`, `net/http`, and `go/parser`, and keeping `httpseq` free of `internal/` imports.",
 		Tags:        []string{"architecture"},
+		Requires:    []string{"ARCH-PKG-POLICY"},
 	}, func(c *claims.C) {
 		packages.Check(c, packages.Spec{
 			Group:          "packages",
@@ -109,7 +110,7 @@ func TestArchSystemBoundaries(t *testing.T) {
 					c.Fatalf("version exit %d out=%q stderr=%q", code, verOut, stderr)
 				}
 				schemaOut, stderr, code := runCLICmd(c, c.TempDir(), "schema")
-				if code != 0 || !strings.Contains(schemaOut, `"title": "go-claims v3 report"`) {
+				if code != 0 || !strings.Contains(schemaOut, `"title": "go-claims v4 report"`) {
 					c.Fatalf("schema exit %d out=%q stderr=%q", code, schemaOut, stderr)
 				}
 			}),

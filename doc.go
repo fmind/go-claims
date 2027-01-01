@@ -11,10 +11,13 @@
 // Emit execution-grounded system context, entity-relationship, state, and
 // single-branch sequence diagrams under claims/diagrams/<group>.md using
 // reusable [System]/[Boundary], [Entity], and [StateMachine] descriptors plus
-// [C.Sequence]. Verify Go package dependency DAGs with package
+// [C.Sequence], and link claim prerequisites via [Spec.Requires] to compile a
+// suite-wide Mermaid requirementDiagram in claims/diagrams/requirements.md.
+// Verify Go package dependency DAGs with package
 // [github.com/fmind/go-claims/packages] and wrap net/http flows with package
-// [github.com/fmind/go-claims/httpseq]. Only passing implemented claims emit
-// diagrams.
+// [github.com/fmind/go-claims/httpseq]. Execution diagrams include only passing
+// implemented claims, while the requirements diagram maps every claim and
+// rejects implemented claims depending on unfinished prerequisites.
 //
 // # Quick Start
 //

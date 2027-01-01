@@ -1975,7 +1975,7 @@ func TestCapturedPtrToT(t *testing.T) {
 		t.Run("range and named-return shadowed pre-claim closures accepted", func(t *testing.T) {
 			t.Parallel()
 			src := `package hygiene_test
-import ("testing"; "github.com/fmind/go-claims")
+import ("testing"; "time"; "github.com/fmind/go-claims")
 func TestRangeShadowClosureOK(t *testing.T) {
 	tags := []string{"a", "b"}
 	checkTags := func() int {
@@ -1990,8 +1990,26 @@ func TestRangeShadowClosureOK(t *testing.T) {
 		return t
 	}
 	cfg := struct{ t string }{t: "ok"}
+	preRows := func() int {
+		rows := []struct{ name string; t time.Duration }{{name: "fast", t: time.Second}}
+		return len(rows)
+	}
 	(claims.Module{Title: "Good"}).Test(t, claims.Spec{ID: "G-1", Title: "Good"}, func(c *claims.C) {
-		if checkTags() != 2 || namedRet() != "ok" || cfg.t != "ok" {
+		cases := []struct {
+			name string
+			t    time.Duration
+		}{
+			{name: "fast", t: time.Second},
+		}
+		byName := map[string]struct{ t int }{"a": {t: 1}}
+		type namedBox struct{ t int }
+		nb := namedBox{t: 2}
+		buf := make([]struct{ t int }, 1)
+		var checker any = struct{}{}
+		_, _ = checker.(interface{ M(t int) })
+		var fn func(t int)
+		_ = fn
+		if checkTags() != 2 || namedRet() != "ok" || cfg.t != "ok" || preRows() != 1 || len(cases) != 1 || byName["a"].t != 1 || nb.t != 2 || len(buf) != 1 {
 			c.Fatal("unexpected")
 		}
 	})
@@ -2003,7 +2021,166 @@ func TestRangeShadowClosureOK(t *testing.T) {
 				t.Fatalf("RunGoTest error: %v", err)
 			}
 			if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err != nil {
-				t.Fatalf("CheckPartialRun false positive on range/named-return shadowed closure: %v", err)
+				t.Fatalf("CheckPartialRun false positive on range/named-return/composite-type shadowed cases: %v", err)
+			}
+		})
+
+		t.Run("dead-branch reassignment cannot clear outer t taint", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name    string
+				src     string
+				wantErr string
+			}{
+				{
+					name: "dead branch clears outer t inside claim",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestClearInsideClaim(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-CLR1", Title: "Bad"}, func(c *claims.C) {
+		if false {
+			t = nil
+		}
+		t.Log("raw")
+	})
+}
+`,
+					wantErr: "outer t reference",
+				},
+				{
+					name: "dead branch clears alias before claim",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestClearAliasBeforeClaim(t *testing.T) {
+	tt := t
+	if false {
+		tt = nil
+	}
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-CLR2", Title: "Bad"}, func(c *claims.C) {
+		tt.Log("raw")
+	})
+}
+`,
+					wantErr: "direct outer tt.Log",
+				},
+				{
+					name: "range assign clears outer t inside claim",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestRangeAssignInsideClaim(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-CLR3", Title: "Bad"}, func(c *claims.C) {
+		var items []*testing.T
+		for _, t = range items {
+			_ = t
+		}
+		t.Log("raw")
+	})
+}
+`,
+					wantErr: "outer t reference",
+				},
+				{
+					name: "elided map composite literal key inside claim",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestElidedMapKeyInsideClaim(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-MAP1", Title: "Bad"}, func(c *claims.C) {
+		for k := range ([]map[*testing.T]int{{t: 1}})[0] {
+			k.Log("raw")
+		}
+	})
+}
+`,
+					wantErr: "outer t reference",
+				},
+				{
+					name: "named map composite literal key inside claim",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+type tMap map[*testing.T]int
+func TestNamedMapKeyInsideClaim(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-MAP2", Title: "Bad"}, func(c *claims.C) {
+		for k := range (tMap{t: 1}) {
+			k.Log("raw")
+		}
+	})
+}
+`,
+					wantErr: "outer t reference",
+				},
+				{
+					name: "captured upgraded to testing.T preserves method tracking",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestCapturedUpgradeToTesting(t *testing.T) {
+	var x any = t.Log
+	x = t
+	fn := x.(*testing.T).Log
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-UPG", Title: "Bad"}, func(c *claims.C) {
+		fn("raw")
+	})
+}
+`,
+					wantErr: "captured outer testing.Log",
+				},
+				{
+					name: "same-scope comma-ok redeclaration cannot clear outer t",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestSameScopeRedeclareCannotClear(t *testing.T) {
+	m := map[int]*testing.T{0: t}
+	t, ok := m[0]
+	_ = ok
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-REDECL", Title: "Bad"}, func(c *claims.C) {
+		t.Log("raw")
+	})
+}
+`,
+					wantErr: "direct outer t.Log",
+				},
+				{
+					name: "range loop over tainted slice propagates taint",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestRangeSlicePropagatesTaint(t *testing.T) {
+	for _, tt := range []*testing.T{t} {
+		(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-RNG", Title: "Bad"}, func(c *claims.C) {
+			tt.Log("raw")
+		})
+	}
+}
+`,
+					wantErr: "capturing outer testing handle",
+				},
+				{
+					name: "struct field assignment and channel send propagate taint",
+					src: `package hygiene_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestFieldAndChanPropagateTaint(t *testing.T) {
+	var box struct{ h *testing.T }
+	box.h = t
+	ch := make(chan *testing.T, 1)
+	ch <- box.h
+	tt := <-ch
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-CHAN", Title: "Bad"}, func(c *claims.C) {
+		tt.Log("raw")
+	})
+}
+`,
+					wantErr: "capturing outer testing handle",
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					repo := writeRepo(t, map[string]string{"claim_taint_bad_test.go": tc.src})
+					res, err := runner.RunGoTest(t.Context(), repo, []string{"./..."}, nil, nil)
+					if err != nil {
+						t.Fatalf("RunGoTest(%s) error: %v", tc.name, err)
+					}
+					if err := checkPartialRun(t.Context(), repo, []string{"./..."}, nil, res, true); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+						t.Fatalf("CheckPartialRun(%s) err = %v, want %q", tc.name, err, tc.wantErr)
+					}
+				})
 			}
 		})
 	})

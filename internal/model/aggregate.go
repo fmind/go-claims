@@ -173,10 +173,16 @@ func BuildReportsWithDiagrams(events []WireEvent, opts BuildOptions) ([]ModuleRe
 		}
 	}
 
+	reqFact, err := ValidateAndBuildRequirements(modules, opts)
+	if err != nil {
+		return nil, IndexReport{}, nil, err
+	}
+
 	diagrams, diagramSummaries, err := buildDiagramsFromClean(cleanEvents, implementedClaims, opts)
 	if err != nil {
 		return nil, IndexReport{}, nil, err
 	}
+	diagrams, diagramSummaries = attachRequirementsDiagram(diagrams, diagramSummaries, reqFact, opts.Markdown)
 	index := buildIndexReport(modules, diagramSummaries, opts.Markdown)
 	return modules, index, diagrams, nil
 }
@@ -302,7 +308,7 @@ func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (slug,
 	first := items[0].ev
 	firstSec := derefString(first.Section)
 	for _, p := range items[1:] {
-		if p.ev.ClaimID != first.ClaimID || p.ev.Title != first.Title || p.ev.Summary != first.Summary || derefString(p.ev.Section) != firstSec {
+		if p.ev.ClaimID != first.ClaimID || p.ev.Title != first.Title || p.ev.Summary != first.Summary || derefString(p.ev.Section) != firstSec || !slices.Equal(p.ev.Requires, first.Requires) {
 			return "", "", "", ClaimRecord{}, fmt.Errorf("conflicting per-case claim metadata for %s.%s", ok.sourcePath, ok.qualname)
 		}
 	}
@@ -360,6 +366,7 @@ func buildClaimRecord(ok ownerKey, events []WireEvent, opts BuildOptions) (slug,
 		IsParameterized:    isParam,
 		OmittedCases:       omitted,
 		Qualname:           first.Qualname,
+		Requires:           slices.Clone(first.Requires),
 		Section:            first.Section,
 		SectionDescription: secDesc,
 		Source:             src,

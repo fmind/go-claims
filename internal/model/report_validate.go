@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/fmind/go-claims/internal/sanitize"
 )
@@ -96,7 +97,7 @@ func resanitizeReportRecords(records []RecordEntry, scrubber *sanitize.PathScrub
 	return out
 }
 
-// ValidateAndSanitizeIndexReport validates a decoded claims/json/index.json payload against Schema v3
+// ValidateAndSanitizeIndexReport validates a decoded claims/json/index.json payload against Schema v4
 // invariants and re-sanitizes all strings canonically.
 func ValidateAndSanitizeIndexReport(idx IndexReport) (IndexReport, error) {
 	if idx.SchemaVersion != SchemaVersion {
@@ -186,10 +187,15 @@ func ValidateAndSanitizeIndexReport(idx IndexReport) (IndexReport, error) {
 		} else if d.Markdown != "" {
 			return IndexReport{}, fmt.Errorf("tampered diagram markdown entry %q in json/index.json", d.Markdown)
 		}
+		seenKinds := make(map[string]struct{}, len(d.Kinds))
 		for _, k := range d.Kinds {
 			if !isValidDiagramKind(k) {
 				return IndexReport{}, fmt.Errorf("invalid diagram kind %q in json/index.json", k)
 			}
+			if _, dup := seenKinds[k]; dup {
+				return IndexReport{}, fmt.Errorf("duplicate diagram kind %q for %q in json/index.json", k, d.Slug)
+			}
+			seenKinds[k] = struct{}{}
 		}
 		d.Title = sanitize.SanitizeHeadingText(d.Title, nil, sanitize.MaxStringLen)
 		if d.Title == "" {
@@ -240,7 +246,7 @@ func ValidateAndSanitizeIndexReport(idx IndexReport) (IndexReport, error) {
 	return idx, nil
 }
 
-// ValidateAndSanitizeModuleReport validates a decoded claims/json/<slug>.json payload against Schema v3
+// ValidateAndSanitizeModuleReport validates a decoded claims/json/<slug>.json payload against Schema v4
 // invariants and re-sanitizes all strings using the exact same rules as ValidateAndSanitizeWireEvent.
 func ValidateAndSanitizeModuleReport(mod ModuleReport, expectedSlug string) (ModuleReport, error) {
 	if mod.SchemaVersion != SchemaVersion {
@@ -306,6 +312,14 @@ func ValidateAndSanitizeModuleReport(mod ModuleReport, expectedSlug string) (Mod
 			cl.Source = &validated
 		}
 		cl.Tags = sanitize.SanitizeTags(cl.Tags, nil, 64, nil)
+		reqs, err := sanitizeReportRequires(cl.Requires)
+		if err != nil {
+			return ModuleReport{}, fmt.Errorf("json/%s.json claim %q: %w", expectedSlug, cl.ID, err)
+		}
+		if slices.Contains(reqs, cl.ID) {
+			return ModuleReport{}, fmt.Errorf("json/%s.json claim %q cannot require itself", expectedSlug, cl.ID)
+		}
+		cl.Requires = reqs
 		if len(cl.Cases) == 0 {
 			return ModuleReport{}, fmt.Errorf("json/%s.json claim %q requires at least one case", expectedSlug, cl.ID)
 		}

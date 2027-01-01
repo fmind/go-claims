@@ -23,6 +23,9 @@
       "id": "LIFE-CASE-GUARD",
       "id_explicit": true,
       "qualname": "TestLifeCaseParentHandleGuard",
+      "requires": [
+        "LIFE-CASES"
+      ],
       "section": null,
       "source": {
         "path": "claim_lifecycle_test.go"
@@ -98,6 +101,9 @@
       "id": "LIFE-CASES",
       "id_explicit": true,
       "qualname": "TestLifeParameterizedCases",
+      "requires": [
+        "LIFE-STATES"
+      ],
       "section": null,
       "source": {
         "path": "claim_lifecycle_test.go"
@@ -128,6 +134,9 @@
       "id": "LIFE-PARALLEL",
       "id_explicit": true,
       "qualname": "TestLifeParallelRaceFree",
+      "requires": [
+        "LIFE-STEPS"
+      ],
       "section": null,
       "source": {
         "path": "claim_lifecycle_test.go"
@@ -264,6 +273,9 @@
       "id": "LIFE-TODO",
       "id_explicit": true,
       "qualname": "TestLifeTodoStrictExpectedFailure",
+      "requires": [
+        "LIFE-STATES"
+      ],
       "section": null,
       "source": {
         "path": "claim_lifecycle_test.go"
@@ -284,7 +296,7 @@
     "total": 6
   },
   "description": "Spec-first lifecycle transitions, strict todo execution, parameterized cases, nested steps, and parallel safety.",
-  "schema_version": 3,
+  "schema_version": 4,
   "slug": "lifecycle",
   "title": "Lifecycle"
 }

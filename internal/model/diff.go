@@ -76,6 +76,9 @@ func describeClaimChanges(a, b ClaimRecord) string {
 	if !slices.Equal(a.Tags, b.Tags) {
 		parts = append(parts, "tags")
 	}
+	if !slices.Equal(a.Requires, b.Requires) {
+		parts = append(parts, "requires")
+	}
 	if compactDeterministicJSON(a.Cases) != compactDeterministicJSON(b.Cases) || a.OmittedCases != b.OmittedCases {
 		parts = append(parts, "cases")
 	}
@@ -274,6 +277,39 @@ func describeSequenceChange(a, b SequenceFact) string {
 	return strings.Join(parts, ", ")
 }
 
+func describeRequirementsChange(a, b RequirementsFact) string {
+	var parts []string
+	aMods := make([]string, len(a.Modules))
+	for i, m := range a.Modules {
+		aMods[i] = m.Slug
+	}
+	bMods := make([]string, len(b.Modules))
+	for i, m := range b.Modules {
+		bMods[i] = m.Slug
+	}
+	if d := formatSetDelta("modules", aMods, bMods); d != "" {
+		parts = append(parts, d)
+	}
+	aClaims := make([]string, len(a.Requirements))
+	for i, r := range a.Requirements {
+		aClaims[i] = r.ModuleSlug + "/" + r.ID + ":" + string(r.Status)
+	}
+	bClaims := make([]string, len(b.Requirements))
+	for i, r := range b.Requirements {
+		bClaims[i] = r.ModuleSlug + "/" + r.ID + ":" + string(r.Status)
+	}
+	if d := formatSetDelta("claims", aClaims, bClaims); d != "" {
+		parts = append(parts, d)
+	}
+	if d := formatSetDelta("dependencies", RequirementEdges(a), RequirementEdges(b)); d != "" {
+		parts = append(parts, d)
+	}
+	if len(parts) == 0 && compactDeterministicJSON(a) != compactDeterministicJSON(b) {
+		parts = append(parts, "metadata")
+	}
+	return strings.Join(parts, ", ")
+}
+
 func describeDiagramItemChange(baseVal, headVal any) string {
 	switch a := baseVal.(type) {
 	case BoundaryFact:
@@ -283,6 +319,10 @@ func describeDiagramItemChange(baseVal, headVal any) string {
 	case PackagesFact:
 		if b, ok := headVal.(PackagesFact); ok {
 			return describePackagesChange(a, b)
+		}
+	case RequirementsFact:
+		if b, ok := headVal.(RequirementsFact); ok {
+			return describeRequirementsChange(a, b)
 		}
 	case EntityFact:
 		if b, ok := headVal.(EntityFact); ok {
@@ -310,6 +350,16 @@ func indexDiagramItems(diag *DiagramsReport) map[[3]string]diagramSnapshotItem {
 			cp := pf
 			cp.Provenance = nil
 			items[[3]string{g.Slug, KindPackages, pf.Title}] = diagramSnapshotItem{digest: compactDeterministicJSON(cp), val: cp}
+		}
+		if g.Requirements != nil {
+			cp := *g.Requirements
+			cp.Modules = slices.Clone(g.Requirements.Modules)
+			cp.Requirements = make([]RequirementNode, len(g.Requirements.Requirements))
+			for i, r := range g.Requirements.Requirements {
+				r.Source = nil
+				cp.Requirements[i] = r
+			}
+			items[[3]string{g.Slug, KindRequirements, cp.Title}] = diagramSnapshotItem{digest: compactDeterministicJSON(cp), val: cp}
 		}
 		for _, bf := range g.Boundaries {
 			cp := bf

@@ -413,9 +413,6 @@ func finalizeDiagramGroup(gb *groupBuilder) (DiagramGroup, int, error) {
 		entities = make([]EntityFact, 0, len(ekeys))
 		for _, ek := range ekeys {
 			e := gb.entities[ek]
-			if e.Attributes == nil {
-				e.Attributes = []EntityAttribute{}
-			}
 			sortEntityConstraints(e.Constraints)
 			sortProvenance(e.Provenance)
 			trackProv(e.Provenance)

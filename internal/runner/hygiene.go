@@ -62,8 +62,24 @@ func newHygieneScope(parent *hygieneScope) *hygieneScope {
 	return &hygieneScope{parent: parent, vars: make(map[string]outerVar)}
 }
 
+func mergeOuterVar(prev, next outerVar) outerVar {
+	if next.kind == outerVarTesting {
+		return next
+	}
+	if prev.kind == outerVarNone && next.kind != outerVarNone {
+		return next
+	}
+	return prev
+}
+
 func (s *hygieneScope) declare(name string, v outerVar) {
 	if name == "" || name == "_" {
+		return
+	}
+	if prev, exists := s.vars[name]; exists {
+		// Same-scope redeclaration (e.g. `t, ok := m[0]`) cannot erase an active
+		// outer testing or captured taint; child scopes still shadow cleanly.
+		s.vars[name] = mergeOuterVar(prev, v)
 		return
 	}
 	s.vars[name] = v
@@ -74,8 +90,10 @@ func (s *hygieneScope) assign(name string, v outerVar) {
 		return
 	}
 	for cur := s; cur != nil; cur = cur.parent {
-		if _, ok := cur.vars[name]; ok {
-			cur.vars[name] = v
+		if prev, ok := cur.vars[name]; ok {
+			// Keep taint monotonic along outerVarNone < outerVarCaptured < outerVarTesting
+			// so control-flow-insensitive assignments cannot drop or downgrade taint.
+			cur.vars[name] = mergeOuterVar(prev, v)
 			return
 		}
 	}
@@ -92,18 +110,20 @@ func (s *hygieneScope) lookup(name string) (outerVar, bool) {
 }
 
 type hygieneAliases struct {
-	claimsC map[string]bool
-	tVal    map[string]bool
-	tPtr    map[string]bool
-	tb      map[string]bool
+	claimsC  map[string]bool
+	tVal     map[string]bool
+	tPtr     map[string]bool
+	tb       map[string]bool
+	typeDefs map[string]ast.Expr
 }
 
 func newHygieneAliases() *hygieneAliases {
 	return &hygieneAliases{
-		claimsC: make(map[string]bool),
-		tVal:    make(map[string]bool),
-		tPtr:    make(map[string]bool),
-		tb:      make(map[string]bool),
+		claimsC:  make(map[string]bool),
+		tVal:     make(map[string]bool),
+		tPtr:     make(map[string]bool),
+		tb:       make(map[string]bool),
+		typeDefs: make(map[string]ast.Expr),
 	}
 }
 
@@ -321,12 +341,21 @@ func (hf *hygieneFile) isClaimsCTypeExpr(expr ast.Expr, aliases *hygieneAliases)
 }
 
 func (hf *hygieneFile) recordTypeAlias(ts *ast.TypeSpec, aliases *hygieneAliases) bool {
-	if ts == nil || !ts.Assign.IsValid() || ts.Name.Name == "" || ts.Name.Name == "_" {
+	if ts == nil || ts.Name.Name == "" || ts.Name.Name == "_" {
 		return false
 	}
 	name := ts.Name.Name
 	rhs := unwrapExprParens(ts.Type)
 	changed := false
+	if rhs != nil {
+		if prev, exists := aliases.typeDefs[name]; !exists || prev != rhs {
+			aliases.typeDefs[name] = rhs
+			changed = true
+		}
+	}
+	if !ts.Assign.IsValid() {
+		return changed
+	}
 	if hf.isClaimsCTypeExpr(rhs, aliases) && !aliases.claimsC[name] {
 		aliases.claimsC[name] = true
 		changed = true
@@ -403,7 +432,7 @@ func declareFieldListShadow(fl *ast.FieldList, scope *hygieneScope) {
 	}
 }
 
-func (hf *hygieneFile) funcLitCapturesOuterT(lit *ast.FuncLit, scope *hygieneScope) (method string, captured bool) {
+func (hf *hygieneFile) funcLitCapturesOuterT(lit *ast.FuncLit, scope *hygieneScope, aliases *hygieneAliases) (method string, captured bool) {
 	if lit == nil || lit.Body == nil {
 		return "", false
 	}
@@ -414,6 +443,40 @@ func (hf *hygieneFile) funcLitCapturesOuterT(lit *ast.FuncLit, scope *hygieneSco
 	var found bool
 	var capturedMethod string
 	var walkBody func(n ast.Node, cur *hygieneScope)
+	var walkComposite func(lit *ast.CompositeLit, expectedType ast.Expr, cur *hygieneScope)
+	walkComposite = func(cl *ast.CompositeLit, expectedType ast.Expr, cur *hygieneScope) {
+		effType := cl.Type
+		if effType == nil {
+			effType = expectedType
+		}
+		keyEltType := compositeEltType(effType, true, aliases)
+		valEltType := compositeEltType(effType, false, aliases)
+		for _, elt := range cl.Elts {
+			if found {
+				return
+			}
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if shouldWalkCompositeKey(effType, kv.Key, aliases) {
+					if child, isCL := unwrapExprParens(kv.Key).(*ast.CompositeLit); isCL {
+						walkComposite(child, keyEltType, cur)
+					} else {
+						walkBody(kv.Key, cur)
+					}
+				}
+				if child, isCL := unwrapExprParens(kv.Value).(*ast.CompositeLit); isCL {
+					walkComposite(child, valEltType, cur)
+				} else {
+					walkBody(kv.Value, cur)
+				}
+				continue
+			}
+			if child, isCL := unwrapExprParens(elt).(*ast.CompositeLit); isCL {
+				walkComposite(child, valEltType, cur)
+			} else {
+				walkBody(elt, cur)
+			}
+		}
+	}
 	walkBody = func(n ast.Node, cur *hygieneScope) {
 		if found || n == nil {
 			return
@@ -440,7 +503,7 @@ func (hf *hygieneFile) funcLitCapturesOuterT(lit *ast.FuncLit, scope *hygieneSco
 			inner := newHygieneScope(cur)
 			for _, lhs := range []ast.Expr{x.Key, x.Value} {
 				if lhs != nil {
-					if _, isID := lhs.(*ast.Ident); !isID {
+					if id, isID := lhs.(*ast.Ident); !isID || (x.Tok != token.DEFINE && id.Name != "_") {
 						walkBody(lhs, inner)
 					}
 				}
@@ -484,7 +547,7 @@ func (hf *hygieneFile) funcLitCapturesOuterT(lit *ast.FuncLit, scope *hygieneSco
 			walkBody(x.Stmt, cur)
 		case *ast.AssignStmt:
 			for _, lhs := range x.Lhs {
-				if _, isID := lhs.(*ast.Ident); !isID {
+				if id, isID := lhs.(*ast.Ident); !isID || (x.Tok != token.DEFINE && id.Name != "_") {
 					walkBody(lhs, cur)
 				}
 			}
@@ -516,27 +579,11 @@ func (hf *hygieneFile) funcLitCapturesOuterT(lit *ast.FuncLit, scope *hygieneSco
 			declareFieldListShadow(x.Type.Params, nested)
 			declareFieldListShadow(x.Type.Results, nested)
 			walkBody(x.Body, nested)
+		case *ast.StructType, *ast.InterfaceType, *ast.FuncType:
+			return
 		case *ast.CompositeLit:
-			if !isKeyedNonStructComposite(x.Type) {
-				for _, elt := range x.Elts {
-					if kv, ok := elt.(*ast.KeyValueExpr); ok {
-						if _, bare := kv.Key.(*ast.Ident); !bare {
-							walkBody(kv.Key, cur)
-						}
-						walkBody(kv.Value, cur)
-						continue
-					}
-					walkBody(elt, cur)
-				}
-				return
-			}
-			ast.Inspect(x, func(cn ast.Node) bool {
-				if cn == x || found {
-					return !found
-				}
-				walkBody(cn, cur)
-				return false
-			})
+			walkComposite(x, nil, cur)
+			return
 		case *ast.SelectorExpr:
 			if id, ok := unwrapExprParens(x.X).(*ast.Ident); ok {
 				if v, ok := cur.lookup(id.Name); ok && v.kind == outerVarTesting {
@@ -565,6 +612,50 @@ func (hf *hygieneFile) funcLitCapturesOuterT(lit *ast.FuncLit, scope *hygieneSco
 	return capturedMethod, found
 }
 
+func (hf *hygieneFile) inferCompositeLit(cl *ast.CompositeLit, expectedType ast.Expr, scope *hygieneScope, aliases *hygieneAliases) outerVar {
+	effType := cl.Type
+	if effType == nil {
+		effType = expectedType
+	}
+	keyEltType := compositeEltType(effType, true, aliases)
+	valEltType := compositeEltType(effType, false, aliases)
+	for _, elt := range cl.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			if shouldWalkCompositeKey(effType, kv.Key, aliases) {
+				var v outerVar
+				if child, isCL := unwrapExprParens(kv.Key).(*ast.CompositeLit); isCL {
+					v = hf.inferCompositeLit(child, keyEltType, scope, aliases)
+				} else {
+					v = hf.inferOuterVar(kv.Key, scope, aliases)
+				}
+				if v.kind != outerVarNone {
+					return outerVar{kind: outerVarCaptured, captured: v.captured}
+				}
+			}
+			var v outerVar
+			if child, isCL := unwrapExprParens(kv.Value).(*ast.CompositeLit); isCL {
+				v = hf.inferCompositeLit(child, valEltType, scope, aliases)
+			} else {
+				v = hf.inferOuterVar(kv.Value, scope, aliases)
+			}
+			if v.kind != outerVarNone {
+				return outerVar{kind: outerVarCaptured, captured: v.captured}
+			}
+			continue
+		}
+		var v outerVar
+		if child, isCL := unwrapExprParens(elt).(*ast.CompositeLit); isCL {
+			v = hf.inferCompositeLit(child, valEltType, scope, aliases)
+		} else {
+			v = hf.inferOuterVar(elt, scope, aliases)
+		}
+		if v.kind != outerVarNone {
+			return outerVar{kind: outerVarCaptured, captured: v.captured}
+		}
+	}
+	return outerVar{}
+}
+
 func (hf *hygieneFile) inferOuterVar(expr ast.Expr, scope *hygieneScope, aliases *hygieneAliases) outerVar {
 	if expr == nil {
 		return outerVar{}
@@ -577,9 +668,26 @@ func (hf *hygieneFile) inferOuterVar(expr ast.Expr, scope *hygieneScope, aliases
 		}
 	case *ast.TypeAssertExpr:
 		return hf.inferOuterVar(x.X, scope, aliases)
+	case *ast.IndexExpr:
+		if v := hf.inferOuterVar(x.X, scope, aliases); v.kind != outerVarNone {
+			return outerVar{kind: outerVarCaptured, captured: v.captured}
+		}
+	case *ast.SliceExpr:
+		if v := hf.inferOuterVar(x.X, scope, aliases); v.kind != outerVarNone {
+			return outerVar{kind: outerVarCaptured, captured: v.captured}
+		}
+	case *ast.StarExpr:
+		if v := hf.inferOuterVar(x.X, scope, aliases); v.kind != outerVarNone {
+			return outerVar{kind: outerVarCaptured, captured: v.captured}
+		}
 	case *ast.SelectorExpr:
-		if _, ok := outerTMethodHints[x.Sel.Name]; ok && hf.inferOuterVar(x.X, scope, aliases).kind == outerVarTesting {
-			return outerVar{kind: outerVarCaptured, captured: x.Sel.Name}
+		if v := hf.inferOuterVar(x.X, scope, aliases); v.kind != outerVarNone {
+			if v.kind == outerVarTesting {
+				if _, ok := outerTMethodHints[x.Sel.Name]; ok {
+					return outerVar{kind: outerVarCaptured, captured: x.Sel.Name}
+				}
+			}
+			return outerVar{kind: outerVarCaptured, captured: v.captured}
 		}
 	case *ast.CallExpr:
 		if sel, ok := unwrapExprParens(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Output" {
@@ -592,8 +700,20 @@ func (hf *hygieneFile) inferOuterVar(expr ast.Expr, scope *hygieneScope, aliases
 				return v
 			}
 		}
+		if id, ok := unwrapExprParens(x.Fun).(*ast.Ident); ok && (id.Name == "append" || id.Name == "new") {
+			for _, arg := range x.Args {
+				if v := hf.inferOuterVar(arg, scope, aliases); v.kind != outerVarNone {
+					return outerVar{kind: outerVarCaptured, captured: v.captured}
+				}
+			}
+		}
+		if fl, ok := unwrapExprParens(x.Fun).(*ast.FuncLit); ok {
+			if method, captured := hf.funcLitCapturesOuterT(fl, scope, aliases); captured {
+				return outerVar{kind: outerVarCaptured, captured: method}
+			}
+		}
 	case *ast.FuncLit:
-		if method, ok := hf.funcLitCapturesOuterT(x, scope); ok {
+		if method, ok := hf.funcLitCapturesOuterT(x, scope, aliases); ok {
 			return outerVar{kind: outerVarCaptured, captured: method}
 		}
 	case *ast.UnaryExpr:
@@ -603,25 +723,30 @@ func (hf *hygieneFile) inferOuterVar(expr ast.Expr, scope *hygieneScope, aliases
 			}
 		}
 	case *ast.CompositeLit:
-		isNonStruct := isKeyedNonStructComposite(x.Type)
-		for _, elt := range x.Elts {
-			if kv, ok := elt.(*ast.KeyValueExpr); ok {
-				if isNonStruct {
-					if v := hf.inferOuterVar(kv.Key, scope, aliases); v.kind != outerVarNone {
-						return outerVar{kind: outerVarCaptured, captured: v.captured}
-					}
-				}
-				if v := hf.inferOuterVar(kv.Value, scope, aliases); v.kind != outerVarNone {
-					return outerVar{kind: outerVarCaptured, captured: v.captured}
-				}
-				continue
-			}
-			if v := hf.inferOuterVar(elt, scope, aliases); v.kind != outerVarNone {
-				return outerVar{kind: outerVarCaptured, captured: v.captured}
-			}
-		}
+		return hf.inferCompositeLit(x, nil, scope, aliases)
 	}
 	return outerVar{}
+}
+
+func baseIdentName(expr ast.Expr) string {
+	for expr != nil {
+		expr = unwrapExprParens(expr)
+		switch x := expr.(type) {
+		case *ast.Ident:
+			return x.Name
+		case *ast.SelectorExpr:
+			expr = x.X
+		case *ast.IndexExpr:
+			expr = x.X
+		case *ast.SliceExpr:
+			expr = x.X
+		case *ast.StarExpr:
+			expr = x.X
+		default:
+			return ""
+		}
+	}
+	return ""
 }
 
 func (hf *hygieneFile) formatPos(pos token.Pos) (string, int) {
@@ -631,10 +756,11 @@ func (hf *hygieneFile) formatPos(pos token.Pos) (string, int) {
 
 func (a *hygieneAliases) clone() *hygieneAliases {
 	return &hygieneAliases{
-		claimsC: maps.Clone(a.claimsC),
-		tVal:    maps.Clone(a.tVal),
-		tPtr:    maps.Clone(a.tPtr),
-		tb:      maps.Clone(a.tb),
+		claimsC:  maps.Clone(a.claimsC),
+		tVal:     maps.Clone(a.tVal),
+		tPtr:     maps.Clone(a.tPtr),
+		tb:       maps.Clone(a.tb),
+		typeDefs: maps.Clone(a.typeDefs),
 	}
 }
 
@@ -708,7 +834,16 @@ func (hf *hygieneFile) walkStmt(stmt ast.Stmt, inClaim bool, scope *hygieneScope
 		return hf.walkBlock(s, inClaim, newHygieneScope(scope), aliases)
 	case *ast.AssignStmt:
 		for _, lhs := range s.Lhs {
-			if _, isIdent := lhs.(*ast.Ident); !isIdent {
+			id, isIdent := lhs.(*ast.Ident)
+			checkBareIdent := false
+			if isIdent && inClaim && id.Name != "_" {
+				if s.Tok != token.DEFINE {
+					checkBareIdent = true
+				} else if existing, exists := scope.vars[id.Name]; exists && existing.kind != outerVarNone {
+					checkBareIdent = true
+				}
+			}
+			if !isIdent || checkBareIdent {
 				if err := hf.walkExpr(lhs, inClaim, scope, aliases); err != nil {
 					return err
 				}
@@ -720,23 +855,42 @@ func (hf *hygieneFile) walkStmt(stmt ast.Stmt, inClaim bool, scope *hygieneScope
 			}
 		}
 		isDefine := s.Tok == token.DEFINE
-		var commaOKAssert outerVar
+		var commaOKVal outerVar
 		if !inClaim && len(s.Lhs) == 2 && len(s.Rhs) == 1 {
-			if ta, ok := unwrapExprParens(s.Rhs[0]).(*ast.TypeAssertExpr); ok {
-				commaOKAssert = hf.inferOuterVar(ta.X, scope, aliases)
+			switch rhs := unwrapExprParens(s.Rhs[0]).(type) {
+			case *ast.TypeAssertExpr:
+				commaOKVal = hf.inferOuterVar(rhs.X, scope, aliases)
+			case *ast.IndexExpr:
+				if v := hf.inferOuterVar(rhs.X, scope, aliases); v.kind != outerVarNone {
+					commaOKVal = outerVar{kind: outerVarCaptured, captured: v.captured}
+				}
+			case *ast.UnaryExpr:
+				if rhs.Op == token.ARROW {
+					if v := hf.inferOuterVar(rhs.X, scope, aliases); v.kind != outerVarNone {
+						commaOKVal = outerVar{kind: outerVarCaptured, captured: v.captured}
+					}
+				}
 			}
 		}
 		for i, lhs := range s.Lhs {
-			id, ok := lhs.(*ast.Ident)
-			if !ok || id.Name == "_" {
-				continue
-			}
 			var v outerVar
 			switch {
 			case !inClaim && len(s.Lhs) == len(s.Rhs):
 				v = hf.inferOuterVar(s.Rhs[i], scope, aliases)
-			case !inClaim && i == 0 && commaOKAssert.kind != outerVarNone:
-				v = commaOKAssert
+			case !inClaim && i == 0 && commaOKVal.kind != outerVarNone:
+				v = commaOKVal
+			}
+			id, ok := lhs.(*ast.Ident)
+			if !ok {
+				if !inClaim && v.kind != outerVarNone {
+					if base := baseIdentName(lhs); base != "" && base != "_" {
+						scope.assign(base, outerVar{kind: outerVarCaptured, captured: v.captured})
+					}
+				}
+				continue
+			}
+			if id.Name == "_" {
+				continue
 			}
 			if isDefine {
 				scope.declare(id.Name, v)
@@ -818,7 +972,7 @@ func (hf *hygieneFile) walkStmt(stmt ast.Stmt, inClaim bool, scope *hygieneScope
 		sub := newHygieneScope(scope)
 		for _, lhs := range []ast.Expr{s.Key, s.Value} {
 			if lhs != nil {
-				if _, isIdent := lhs.(*ast.Ident); !isIdent {
+				if id, isIdent := lhs.(*ast.Ident); !isIdent || (inClaim && s.Tok != token.DEFINE && id.Name != "_") {
 					if err := hf.walkExpr(lhs, inClaim, sub, aliases); err != nil {
 						return err
 					}
@@ -828,12 +982,18 @@ func (hf *hygieneFile) walkStmt(stmt ast.Stmt, inClaim bool, scope *hygieneScope
 		if err := hf.walkExpr(s.X, inClaim, sub, aliases); err != nil {
 			return err
 		}
+		var rangeTaint outerVar
+		if !inClaim {
+			if xv := hf.inferOuterVar(s.X, sub, aliases); xv.kind != outerVarNone {
+				rangeTaint = outerVar{kind: outerVarCaptured, captured: xv.captured}
+			}
+		}
 		for _, lhs := range []ast.Expr{s.Key, s.Value} {
 			if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
 				if s.Tok == token.DEFINE {
-					sub.declare(id.Name, outerVar{})
+					sub.declare(id.Name, rangeTaint)
 				} else {
-					sub.assign(id.Name, outerVar{})
+					sub.assign(id.Name, rangeTaint)
 				}
 			}
 		}
@@ -888,7 +1048,17 @@ func (hf *hygieneFile) walkStmt(stmt ast.Stmt, inClaim bool, scope *hygieneScope
 		if err := hf.walkExpr(s.Chan, inClaim, scope, aliases); err != nil {
 			return err
 		}
-		return hf.walkExpr(s.Value, inClaim, scope, aliases)
+		if err := hf.walkExpr(s.Value, inClaim, scope, aliases); err != nil {
+			return err
+		}
+		if !inClaim {
+			if vv := hf.inferOuterVar(s.Value, scope, aliases); vv.kind != outerVarNone {
+				if base := baseIdentName(s.Chan); base != "" && base != "_" {
+					scope.assign(base, outerVar{kind: outerVarCaptured, captured: vv.captured})
+				}
+			}
+		}
+		return nil
 	case *ast.IncDecStmt:
 		return hf.walkExpr(s.X, inClaim, scope, aliases)
 	default:
@@ -899,13 +1069,14 @@ func (hf *hygieneFile) walkStmt(stmt ast.Stmt, inClaim bool, scope *hygieneScope
 func (hf *hygieneFile) walkFuncLit(lit *ast.FuncLit, inClaim bool, scope *hygieneScope, aliases *hygieneAliases) error {
 	nextInClaim := inClaim || hf.funcHasClaimsC(lit.Type, aliases)
 	sub := newHygieneScope(scope)
+	subAliases := aliases.clone()
 	// Outside claim callbacks, testing-typed closure parameters act as outer handles that
 	// nested func(c *claims.C) bodies must not capture; inside claim callbacks, redeclared
 	// parameters (such as synctest.Test(c, func(t *testing.T) { ... })) legitimately shadow.
 	if lit.Type.Params != nil {
 		for _, f := range lit.Type.Params.List {
 			v := outerVar{}
-			if !inClaim && hf.isTestingTypeExpr(f.Type, aliases) {
+			if !inClaim && hf.isTestingTypeExpr(f.Type, subAliases) {
 				v = outerVar{kind: outerVarTesting}
 			}
 			for _, name := range f.Names {
@@ -914,19 +1085,101 @@ func (hf *hygieneFile) walkFuncLit(lit *ast.FuncLit, inClaim bool, scope *hygien
 		}
 	}
 	declareFieldListShadow(lit.Type.Results, sub)
-	return hf.walkBlock(lit.Body, nextInClaim, sub, aliases)
+	return hf.walkBlock(lit.Body, nextInClaim, sub, subAliases)
 }
 
-func isKeyedNonStructComposite(expr ast.Expr) bool {
-	if expr == nil {
-		return false
+func resolveCompositeType(expr ast.Expr, aliases *hygieneAliases) ast.Expr {
+	for range 8 {
+		if expr == nil {
+			return nil
+		}
+		expr = unwrapExprParens(expr)
+		if star, ok := expr.(*ast.StarExpr); ok {
+			expr = unwrapExprParens(star.X)
+			continue
+		}
+		id, ok := expr.(*ast.Ident)
+		if !ok || aliases == nil {
+			return expr
+		}
+		next, found := aliases.typeDefs[id.Name]
+		if !found || next == nil {
+			return expr
+		}
+		expr = next
 	}
-	switch unwrapExprParens(expr).(type) {
+	return expr
+}
+
+func compositeEltType(parentType ast.Expr, isMapKey bool, aliases *hygieneAliases) ast.Expr {
+	switch t := resolveCompositeType(parentType, aliases).(type) {
+	case *ast.ArrayType:
+		return t.Elt
+	case *ast.MapType:
+		if isMapKey {
+			return t.Key
+		}
+		return t.Value
+	default:
+		return nil
+	}
+}
+
+func shouldWalkCompositeKey(effectiveType, kvKey ast.Expr, aliases *hygieneAliases) bool {
+	id, bareIdent := kvKey.(*ast.Ident)
+	if !bareIdent {
+		return true
+	}
+	switch resolveCompositeType(effectiveType, aliases).(type) {
+	case *ast.StructType:
+		return false
 	case *ast.MapType, *ast.ArrayType:
 		return true
+	case *ast.SelectorExpr, nil:
+		// Imported struct types cannot have unexported fields, so an unexported bare key
+		// on an external or unresolved composite literal must be a map/slice key variable.
+		return !ast.IsExported(id.Name)
 	default:
 		return false
 	}
+}
+
+func (hf *hygieneFile) walkCompositeLit(cl *ast.CompositeLit, expectedType ast.Expr, inClaim bool, scope *hygieneScope, aliases *hygieneAliases) error {
+	effType := cl.Type
+	if effType == nil {
+		effType = expectedType
+	}
+	keyEltType := compositeEltType(effType, true, aliases)
+	valEltType := compositeEltType(effType, false, aliases)
+	for _, elt := range cl.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			if shouldWalkCompositeKey(effType, kv.Key, aliases) {
+				if child, isCL := unwrapExprParens(kv.Key).(*ast.CompositeLit); isCL {
+					if err := hf.walkCompositeLit(child, keyEltType, inClaim, scope, aliases); err != nil {
+						return err
+					}
+				} else if err := hf.walkExpr(kv.Key, inClaim, scope, aliases); err != nil {
+					return err
+				}
+			}
+			if child, isCL := unwrapExprParens(kv.Value).(*ast.CompositeLit); isCL {
+				if err := hf.walkCompositeLit(child, valEltType, inClaim, scope, aliases); err != nil {
+					return err
+				}
+			} else if err := hf.walkExpr(kv.Value, inClaim, scope, aliases); err != nil {
+				return err
+			}
+			continue
+		}
+		if child, isCL := unwrapExprParens(elt).(*ast.CompositeLit); isCL {
+			if err := hf.walkCompositeLit(child, valEltType, inClaim, scope, aliases); err != nil {
+				return err
+			}
+		} else if err := hf.walkExpr(elt, inClaim, scope, aliases); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (hf *hygieneFile) walkExpr(expr ast.Expr, inClaim bool, scope *hygieneScope, aliases *hygieneAliases) error {
@@ -944,30 +1197,13 @@ func (hf *hygieneFile) walkExpr(expr ast.Expr, inClaim bool, scope *hygieneScope
 				walkErr = err
 			}
 			return false
+		case *ast.StructType, *ast.InterfaceType, *ast.FuncType:
+			return false
 		case *ast.CompositeLit:
-			if !isKeyedNonStructComposite(x.Type) {
-				for _, elt := range x.Elts {
-					if kv, ok := elt.(*ast.KeyValueExpr); ok {
-						if _, bareIdent := kv.Key.(*ast.Ident); !bareIdent {
-							if err := hf.walkExpr(kv.Key, inClaim, scope, aliases); err != nil {
-								walkErr = err
-								return false
-							}
-						}
-						if err := hf.walkExpr(kv.Value, inClaim, scope, aliases); err != nil {
-							walkErr = err
-							return false
-						}
-						continue
-					}
-					if err := hf.walkExpr(elt, inClaim, scope, aliases); err != nil {
-						walkErr = err
-						return false
-					}
-				}
-				return false
+			if err := hf.walkCompositeLit(x, nil, inClaim, scope, aliases); err != nil {
+				walkErr = err
 			}
-			return true
+			return false
 		case *ast.SelectorExpr:
 			if inClaim {
 				if id, ok := unwrapExprParens(x.X).(*ast.Ident); ok {

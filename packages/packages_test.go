@@ -1648,9 +1648,26 @@ var _ = plan9pkg.X
 		if _, err := packages.Analyze(t.Context(), packages.Spec{
 			RootDir:    osOnlyRoot,
 			ForbidDeps: []packages.EdgeRule{{From: ".", To: "os/exec"}},
-			Layers:     []packages.Layer{{Level: 0, Packages: []string{"."}}},
+			Layers:     []packages.Layer{{Level: 0, Name: "App", Packages: []string{"."}}},
 		}); err != nil {
 			t.Fatalf("OS-only external subpackage with optional custom tag failed ForbidDeps: %v", err)
+		}
+
+		// Local package matching a stdlib name (e.g. ./log importing stdlib "log") must still trip ForbidDeps.
+		stdlibShadowRoot := writeMod(map[string]string{
+			"go.mod":     "module example.com/shadowstd\n\ngo 1.27\n",
+			"log/log.go": "package log\n\nimport stdlog \"log\"\n\nfunc Print(s string) { stdlog.Print(s) }\n",
+			"app/app.go": "package app\n\nimport \"example.com/shadowstd/log\"\n\nfunc Run() { log.Print(\"hi\") }\n",
+		})
+		if _, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir:    stdlibShadowRoot,
+			ForbidDeps: []packages.EdgeRule{{From: "*", To: "log"}},
+			Layers: []packages.Layer{
+				{Level: 1, Name: "App", Packages: []string{"app"}},
+				{Level: 0, Name: "Log", Packages: []string{"log"}},
+			},
+		}); err == nil || !strings.Contains(err.Error(), "log: forbidden transitive dependency log -> log") {
+			t.Fatalf("expected ForbidDeps to catch ./log importing stdlib log, got %v", err)
 		}
 	})
 }

@@ -960,16 +960,16 @@ func TestBuildDiagramsExcludesUnprovenAndMergesAcrossClaims(t *testing.T) {
 		},
 	})
 	evTodo := makeEv("ORD-TODO", "TestTodo", model.StatusTodo, &model.EventSemantics{
-		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "UnbuiltRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "UnbuiltRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}, Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
 	})
 	evSkipped := makeEv("ORD-SKIP", "TestSkipped", model.StatusSkipped, &model.EventSemantics{
-		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "SkippedRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "SkippedRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}, Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
 	})
 	evBroken := makeEv("ORD-BRK", "TestBroken", model.StatusBroken, &model.EventSemantics{
-		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "BrokenRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "BrokenRefund", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}, Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
 	})
 	evPartialPass := makeEv("ORD-PART", "TestPartial", model.StatusImplemented, &model.EventSemantics{
-		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "PartialEntity", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+		Entities: []model.WireEntity{{Group: "orders", Entity: model.EntityFact{Name: "PartialEntity", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}, Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
 	})
 	evPartialPass.IsParameterized = true
 	evPartialPass.CaseID = "pass-case"
@@ -985,8 +985,8 @@ func TestBuildDiagramsExcludesUnprovenAndMergesAcrossClaims(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildReportsWithDiagrams(reversed) error: %v", err)
 	}
-	if diag1 == nil || len(diag1.Groups) != 1 {
-		t.Fatalf("expected 1 diagram group, got %+v", diag1)
+	if diag1 == nil || len(diag1.Groups) != 2 {
+		t.Fatalf("expected 2 diagram groups (orders + requirements), got %+v", diag1)
 	}
 	if diag1.Groups[0].System != "Shop" {
 		t.Fatalf("unexpected DiagramGroup.System: %q", diag1.Groups[0].System)
@@ -994,8 +994,8 @@ func TestBuildDiagramsExcludesUnprovenAndMergesAcrossClaims(t *testing.T) {
 	if idx1.DiagramsJSON != "json/diagrams.json" {
 		t.Fatalf("unexpected index diagrams_json: %q", idx1.DiagramsJSON)
 	}
-	if idx1.Diagrams[0].Markdown != "diagrams/orders.md" {
-		t.Fatalf("unexpected group markdown path: %q", idx1.Diagrams[0].Markdown)
+	if idx1.Diagrams[0].Markdown != "diagrams/orders.md" || idx1.Diagrams[1].Markdown != "diagrams/requirements.md" {
+		t.Fatalf("unexpected group markdown paths: %+v", idx1.Diagrams)
 	}
 	g := diag1.Groups[0]
 	if len(g.Boundaries) != 1 || len(g.Boundaries[0].Rules) != 2 || len(g.Boundaries[0].Capabilities) != 2 {
@@ -1083,13 +1083,38 @@ func TestBuildDiagramsExcludesUnprovenAndMergesAcrossClaims(t *testing.T) {
 	}
 
 	entConflictA := makeEv("EC-1", "TestEC1", model.StatusImplemented, &model.EventSemantics{
-		Entities: []model.WireEntity{{Group: "e", Entity: model.EntityFact{Name: "Rec", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+		Entities: []model.WireEntity{{Group: "e", Entity: model.EntityFact{Name: "Rec", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}, Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
 	})
 	entConflictB := makeEv("EC-2", "TestEC2", model.StatusImplemented, &model.EventSemantics{
-		Entities: []model.WireEntity{{Group: "e", Entity: model.EntityFact{Name: "Rec", Attributes: []model.EntityAttribute{{Name: "id", Type: "int"}}}}},
+		Entities: []model.WireEntity{{Group: "e", Entity: model.EntityFact{Name: "Rec", Attributes: []model.EntityAttribute{{Name: "id", Type: "int"}}, Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
 	})
 	if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{entConflictA, entConflictB}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting type") {
 		t.Fatalf("expected conflicting entity attribute type error, got %v", err)
+	}
+
+	// Entities with empty attributes or missing constraints must fail closed on both wire and report validation.
+	entEmptyAttrs := makeEv("EA-1", "TestEA1", model.StatusImplemented, &model.EventSemantics{
+		Entities: []model.WireEntity{{Group: "e", Entity: model.EntityFact{Name: "EmptyAttr", Attributes: []model.EntityAttribute{{Name: "<!--comment-->", Type: "string"}}, Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
+	})
+	if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{entEmptyAttrs}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "at least one attribute") {
+		t.Fatalf("expected empty attributes error, got %v", err)
+	}
+	entNoConstraints := makeEv("EN-1", "TestEN1", model.StatusImplemented, &model.EventSemantics{
+		Entities: []model.WireEntity{{Group: "e", Entity: model.EntityFact{Name: "NoCon", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}}},
+	})
+	if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{entNoConstraints}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "at least one verified constraint") {
+		t.Fatalf("expected missing constraints error, got %v", err)
+	}
+	if _, err := model.ValidateAndSanitizeDiagramsReport(model.DiagramsReport{
+		SchemaVersion: model.SchemaVersion,
+		Groups: []model.DiagramGroup{{
+			Slug:     "e",
+			Title:    "E",
+			Kinds:    []string{model.KindEntities},
+			Entities: []model.EntityFact{{Name: "NoCon", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}}},
+		}},
+	}); err == nil || !strings.Contains(err.Error(), "at least one verified constraint") {
+		t.Fatalf("ValidateAndSanitizeDiagramsReport(missing constraints) = %v, want constraint error", err)
 	}
 
 	termBad := makeEv("SM-TERM", "TestTermBad", model.StatusImplemented, &model.EventSemantics{
@@ -1118,8 +1143,8 @@ func TestBuildDiagramsExcludesUnprovenAndMergesAcrossClaims(t *testing.T) {
 	bB := makeEv("BND-2", "TestBoundaryB", model.StatusImplemented, &model.EventSemantics{
 		Boundaries: []model.WireBoundary{{Group: "g2", Boundary: model.BoundaryFact{Kind: model.BoundaryKindInbound, Name: "API", Peer: "Mobile", Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
 	})
-	if _, _, diag, err := model.BuildReportsWithDiagrams([]model.WireEvent{bA, bB}, model.BuildOptions{Markdown: true}); err != nil || diag == nil || len(diag.Groups) != 2 {
-		t.Fatalf("expected distinct groups to keep independent boundaries, got diag=%+v err=%v", diag, err)
+	if _, _, diag, err := model.BuildReportsWithDiagrams([]model.WireEvent{bA, bB}, model.BuildOptions{Markdown: true}); err != nil || diag == nil || len(diag.Groups) != 3 {
+		t.Fatalf("expected distinct groups plus requirements diagram, got diag=%+v err=%v", diag, err)
 	}
 	bSameGroupConflict := makeEv("BND-3", "TestBoundaryC", model.StatusImplemented, &model.EventSemantics{
 		Boundaries: []model.WireBoundary{{Group: "g1", Boundary: model.BoundaryFact{Kind: model.BoundaryKindInbound, Name: "API", Peer: "Mobile", Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}}}}},
@@ -1342,7 +1367,7 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 				Title:              title,
 				Semantics: &model.EventSemantics{
 					Entities: []model.WireEntity{
-						{Group: "orders", Entity: model.EntityFact{Name: "Order", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}, Relationships: []model.EntityRelationship{rel}}},
+						{Group: "orders", Entity: model.EntityFact{Name: "Order", Attributes: []model.EntityAttribute{{Name: "id", Type: "string"}}, Constraints: []model.EntityConstraintFact{{Kind: model.RuleKindAccept, Label: "ok"}}, Relationships: []model.EntityRelationship{rel}}},
 					},
 				},
 			}
@@ -1364,7 +1389,7 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 		if !reflect.DeepEqual(d1, d2) {
 			t.Fatalf("merged relationships not order-independent:\n1=%+v\n2=%+v", d1.Groups[0].Entities[0].Relationships, d2.Groups[0].Entities[0].Relationships)
 		}
-		if len(idxNoMD.Diagrams) != 1 || idxNoMD.Diagrams[0].Slug != "orders" || idxNoMD.Diagrams[0].Markdown != "" || !slices.Equal(idxNoMD.Diagrams[0].Kinds, []string{model.KindEntities}) {
+		if len(idxNoMD.Diagrams) != 2 || idxNoMD.Diagrams[0].Slug != "orders" || idxNoMD.Diagrams[0].Markdown != "" || !slices.Equal(idxNoMD.Diagrams[0].Kinds, []string{model.KindEntities}) || idxNoMD.Diagrams[1].Slug != "requirements" || idxNoMD.Diagrams[1].Markdown != "" {
 			t.Fatalf("unexpected -no-markdown diagram summary: %+v", idxNoMD.Diagrams)
 		}
 
@@ -1388,14 +1413,17 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 			Diagrams: dHead,
 		}
 		diff := model.ComputeSemanticDiff(baseSnap, headSnap)
-		if !diff.HasChanges || len(diff.ClaimsAdded) != 1 || len(diff.ClaimsChanged) != 1 || len(diff.ClaimsRemoved) != 1 || len(diff.ClaimsStatusChanged) != 1 || len(diff.DiagramChanges) != 1 {
+		if !diff.HasChanges || len(diff.ClaimsAdded) != 1 || len(diff.ClaimsChanged) != 1 || len(diff.ClaimsRemoved) != 1 || len(diff.ClaimsStatusChanged) != 1 || len(diff.DiagramChanges) != 2 {
 			t.Fatalf("unexpected SemanticDiff: %+v", diff)
 		}
 		if diff.ClaimsChanged[0].Detail != "title" {
 			t.Fatalf("expected ClaimsChanged detail=title, got %+v", diff.ClaimsChanged[0])
 		}
 		if !strings.Contains(diff.DiagramChanges[0].Detail, "relationships") {
-			t.Fatalf("expected DiagramChanges detail mentioning relationships, got %+v", diff.DiagramChanges[0])
+			t.Fatalf("expected DiagramChanges[0] detail mentioning relationships, got %+v", diff.DiagramChanges[0])
+		}
+		if diff.DiagramChanges[1].Kind != model.KindRequirements || !strings.Contains(diff.DiagramChanges[1].Detail, "claims") {
+			t.Fatalf("expected DiagramChanges[1] requirements change, got %+v", diff.DiagramChanges[1])
 		}
 		if noDiff := model.ComputeSemanticDiff(baseSnap, baseSnap); noDiff.HasChanges {
 			t.Fatalf("identical snapshots reported changes: %+v", noDiff)
@@ -1603,7 +1631,7 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildReportsWithDiagrams failed: %v", err)
 		}
-		if diag == nil || len(diag.Groups) != 1 || len(diag.Groups[0].Packages) != 1 || !slices.Equal(diag.Groups[0].Packages[0].AllowedEdges, []model.PackageEdge{selfRule}) {
+		if diag == nil || len(diag.Groups) != 2 || len(diag.Groups[0].Packages) != 1 || !slices.Equal(diag.Groups[0].Packages[0].AllowedEdges, []model.PackageEdge{selfRule}) {
 			t.Fatalf("subtree AllowedEdges dropped during build: %+v", diag)
 		}
 		reloaded, err := model.ValidateAndSanitizeDiagramsReport(*diag)
@@ -1650,7 +1678,7 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 		if err != nil {
 			t.Fatalf("distinct per-group systems failed: %v", err)
 		}
-		if diag == nil || len(diag.Groups) != 2 || diag.Groups[0].System != "BillingService" || diag.Groups[1].System != "OrderService" {
+		if diag == nil || len(diag.Groups) != 3 || diag.Groups[0].System != "BillingService" || diag.Groups[1].System != "OrderService" || diag.Groups[2].Slug != model.RequirementsGroupSlug {
 			t.Fatalf("unexpected per-group systems: %+v", diag)
 		}
 		if _, err := model.ValidateAndSanitizeDiagramsReport(*diag); err != nil {
@@ -1716,6 +1744,355 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 		diff := model.ComputeSemanticDiff(baseSnap, headSnap)
 		if !diff.HasChanges || len(diff.DiagramChanges) != 1 || diff.DiagramChanges[0].Item != "system" || diff.DiagramChanges[0].Detail != "System -> OrderService" {
 			t.Fatalf("ComputeSemanticDiff(omitted -> explicit system) = %+v", diff.DiagramChanges)
+		}
+	})
+}
+
+func TestRequirementsGraphValidationBuildReloadAndDiff(t *testing.T) {
+	t.Parallel()
+
+	makeReqEv := func(modSlug, modTitle, id, qual string, status model.ClaimStatus, reqs []string) model.WireEvent {
+		var decl model.DeclaredStatus
+		switch status {
+		case model.StatusTodo:
+			decl = model.DeclaredTodo
+		case model.StatusSkipped:
+			decl = model.DeclaredSkipped
+		default:
+			decl = model.DeclaredImplemented
+		}
+		return model.WireEvent{
+			BaseDeclaredStatus: decl,
+			ClaimID:            id,
+			DeclaredStatus:     decl,
+			IDExplicit:         true,
+			ModuleSlug:         modSlug,
+			ModuleTitle:        modTitle,
+			Qualname:           qual,
+			Requires:           reqs,
+			Source:             &model.SourceLocation{Path: "claim_" + modSlug + "_test.go", Line: 10},
+			Status:             status,
+			Title:              "Title " + id,
+		}
+	}
+
+	t.Run("valid cross-module DAG allows open items depending on implemented or open claims", func(t *testing.T) {
+		t.Parallel()
+		events := []model.WireEvent{
+			makeReqEv("core", "Core", "CORE-1", "TestCore1", model.StatusImplemented, nil),
+			makeReqEv("api", "API", "API-1", "TestAPI1", model.StatusImplemented, []string{"CORE-1"}),
+			makeReqEv("api", "API", "API-TODO", "TestAPITodo", model.StatusTodo, []string{"API-1", "CORE-1"}),
+			makeReqEv("api", "API", "API-NEXT", "TestAPINext", model.StatusTodo, []string{"API-TODO"}),
+			makeReqEv("api", "API", "API-SKIP", "TestAPISkip", model.StatusSkipped, []string{"API-TODO"}),
+		}
+		mods, idx, diag, err := model.BuildReportsWithDiagrams(events, model.BuildOptions{Markdown: true})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(valid DAG) error: %v", err)
+		}
+		if len(mods) != 2 || diag == nil || len(diag.Groups) != 1 || diag.Groups[0].Slug != model.RequirementsGroupSlug || diag.Groups[0].Requirements == nil {
+			t.Fatalf("unexpected requirements diagram output: idx=%+v diag=%+v", idx, diag)
+		}
+		if len(idx.Diagrams) != 1 || idx.Diagrams[0].Claims != 5 || idx.Diagrams[0].Markdown != "diagrams/requirements.md" {
+			t.Fatalf("unexpected index diagram summary: %+v", idx.Diagrams)
+		}
+		rf := diag.Groups[0].Requirements
+		if len(rf.Modules) != 2 || len(rf.Requirements) != 5 {
+			t.Fatalf("unexpected requirements fact: %+v", rf)
+		}
+		if edges := model.RequirementEdges(*rf); len(edges) != 5 {
+			t.Fatalf("expected 5 dependency edges, got %+v", edges)
+		}
+		if _, err := model.ValidateAndSanitizeDiagramsReport(*diag); err != nil {
+			t.Fatalf("ValidateAndSanitizeDiagramsReport rejected valid requirements diagram: %v", err)
+		}
+	})
+
+	t.Run("rejects unknown target on full run and omits unresolved target on partial preview", func(t *testing.T) {
+		t.Parallel()
+		ev := makeReqEv("api", "API", "API-1", "TestAPI1", model.StatusImplemented, []string{"MISSING-1"})
+		if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), `requires unknown claim "MISSING-1"`) {
+			t.Fatalf("expected unknown claim error, got %v", err)
+		}
+		mods, _, diag, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev}, model.BuildOptions{AllowPartialRequires: true, Markdown: true})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(AllowPartialRequires) error: %v", err)
+		}
+		if !slices.Equal(mods[0].Claims[0].Requires, []string{"MISSING-1"}) {
+			t.Fatalf("ClaimRecord.Requires lost external target in preview: %+v", mods[0].Claims[0].Requires)
+		}
+		if diag == nil || len(diag.Groups[0].Requirements.Requirements[0].Requires) != 0 {
+			t.Fatalf("expected unresolved target omitted from partial RequirementsFact, got %+v", diag)
+		}
+	})
+
+	t.Run("rejects implemented claims depending on todo, skipped, or broken claims", func(t *testing.T) {
+		t.Parallel()
+		for _, targetStatus := range []model.ClaimStatus{model.StatusTodo, model.StatusSkipped, model.StatusBroken} {
+			events := []model.WireEvent{
+				makeReqEv("core", "Core", "CORE-OPEN", "TestOpen", targetStatus, nil),
+				makeReqEv("api", "API", "API-1", "TestAPI1", model.StatusImplemented, []string{"CORE-OPEN"}),
+			}
+			_, _, _, err := model.BuildReportsWithDiagrams(events, model.BuildOptions{Markdown: true})
+			if err == nil || !strings.Contains(err.Error(), "cannot require "+string(targetStatus)) {
+				t.Fatalf("implemented -> %s err = %v, want grounded status rejection", targetStatus, err)
+			}
+		}
+	})
+
+	t.Run("rejects self-link, 2-node cycle, 3-node cycle, and mismatched case requires", func(t *testing.T) {
+		t.Parallel()
+		if _, err := model.ValidateAndSanitizeWireEvent(makeReqEv("a", "A", "A-1", "TestA1", model.StatusImplemented, []string{"A-1"}), nil); err == nil || !strings.Contains(err.Error(), "cannot require itself") {
+			t.Fatalf("expected self-requirement rejection, got %v", err)
+		}
+
+		cycle2 := []model.WireEvent{
+			makeReqEv("a", "A", "A-1", "TestA1", model.StatusImplemented, []string{"B-1"}),
+			makeReqEv("b", "B", "B-1", "TestB1", model.StatusImplemented, []string{"A-1"}),
+		}
+		if _, _, _, err := model.BuildReportsWithDiagrams(cycle2, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "cycle") {
+			t.Fatalf("expected 2-node cycle error, got %v", err)
+		}
+
+		cycle3 := []model.WireEvent{
+			makeReqEv("a", "A", "A-1", "TestA1", model.StatusTodo, []string{"B-1"}),
+			makeReqEv("b", "B", "B-1", "TestB1", model.StatusTodo, []string{"C-1"}),
+			makeReqEv("c", "C", "C-1", "TestC1", model.StatusTodo, []string{"A-1"}),
+		}
+		if _, _, _, err := model.BuildReportsWithDiagrams(cycle3, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "cycle") {
+			t.Fatalf("expected 3-node cycle error, got %v", err)
+		}
+
+		c1 := makeReqEv("a", "A", "A-1", "TestA1", model.StatusImplemented, []string{"BASE-1"})
+		c1.IsParameterized = true
+		c1.CaseID = "c1"
+		c2 := makeReqEv("a", "A", "A-1", "TestA1", model.StatusImplemented, nil)
+		c2.IsParameterized = true
+		c2.CaseID = "c2"
+		base := makeReqEv("a", "A", "BASE-1", "TestBase", model.StatusImplemented, nil)
+		if _, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{base, c1, c2}, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "conflicting per-case claim metadata") {
+			t.Fatalf("expected conflicting requires error across parameterized cases, got %v", err)
+		}
+	})
+
+	t.Run("strict persisted report validation rejects malformed requirements graphs", func(t *testing.T) {
+		t.Parallel()
+		badCases := []struct {
+			name string
+			rf   model.RequirementsFact
+			want string
+		}{
+			{
+				name: "unknown target",
+				rf: model.RequirementsFact{
+					Title:   "Claim Requirements",
+					Modules: []model.RequirementModule{{Slug: "a", Title: "A"}},
+					Requirements: []model.RequirementNode{
+						{ID: "A-1", ModuleSlug: "a", Status: model.StatusImplemented, Title: "One", Requires: []string{"NOPE-1"}},
+					},
+				},
+				want: "unknown requirement",
+			},
+			{
+				name: "implemented requiring todo",
+				rf: model.RequirementsFact{
+					Title:   "Claim Requirements",
+					Modules: []model.RequirementModule{{Slug: "a", Title: "A"}},
+					Requirements: []model.RequirementNode{
+						{ID: "A-1", ModuleSlug: "a", Status: model.StatusImplemented, Title: "One", Requires: []string{"A-2"}},
+						{ID: "A-2", ModuleSlug: "a", Status: model.StatusTodo, Title: "Two"},
+					},
+				},
+				want: "cannot require todo",
+			},
+			{
+				name: "cycle",
+				rf: model.RequirementsFact{
+					Title:   "Claim Requirements",
+					Modules: []model.RequirementModule{{Slug: "a", Title: "A"}},
+					Requirements: []model.RequirementNode{
+						{ID: "A-1", ModuleSlug: "a", Status: model.StatusImplemented, Title: "One", Requires: []string{"A-2"}},
+						{ID: "A-2", ModuleSlug: "a", Status: model.StatusImplemented, Title: "Two", Requires: []string{"A-1"}},
+					},
+				},
+				want: "cycle",
+			},
+			{
+				name: "unknown module slug",
+				rf: model.RequirementsFact{
+					Title:   "Claim Requirements",
+					Modules: []model.RequirementModule{{Slug: "a", Title: "A"}},
+					Requirements: []model.RequirementNode{
+						{ID: "A-1", ModuleSlug: "missing", Status: model.StatusImplemented, Title: "One"},
+					},
+				},
+				want: "unknown module",
+			},
+		}
+		for _, tc := range badCases {
+			rf := tc.rf
+			_, err := model.ValidateAndSanitizeDiagramsReport(model.DiagramsReport{
+				SchemaVersion: model.SchemaVersion,
+				Groups: []model.DiagramGroup{{
+					Slug:         model.RequirementsGroupSlug,
+					Title:        "Requirements",
+					Kinds:        []string{model.KindRequirements},
+					Requirements: &rf,
+				}},
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ValidateAndSanitizeDiagramsReport(%s) = %v, want %q", tc.name, err, tc.want)
+			}
+		}
+	})
+
+	t.Run("merges requirements into custom requirements group and tracks semantic diff cleanly", func(t *testing.T) {
+		t.Parallel()
+		ev1 := makeReqEv("core", "Core", "CORE-1", "TestCore1", model.StatusImplemented, nil)
+		ev1.Semantics = &model.EventSemantics{
+			Boundaries: []model.WireBoundary{{
+				Group: model.RequirementsGroupSlug,
+				Boundary: model.BoundaryFact{
+					Kind:  model.BoundaryKindInbound,
+					Name:  "API",
+					Peer:  "Client",
+					Rules: []model.VerifiedRule{{Kind: model.RuleKindAccept, Label: "ok"}},
+				},
+			}},
+		}
+		ev2 := makeReqEv("core", "Core", "CORE-2", "TestCore2", model.StatusImplemented, nil)
+		modsBase, idxBase, diagBase, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev1, ev2}, model.BuildOptions{Markdown: true})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(base) error: %v", err)
+		}
+		if len(diagBase.Groups) != 1 || !slices.Equal(diagBase.Groups[0].Kinds, []string{model.KindBoundaries, model.KindRequirements}) {
+			t.Fatalf("expected merged requirements+boundaries group, got %+v", diagBase.Groups)
+		}
+
+		// Source line shift alone must not trigger a requirements diagram diff.
+		ev2LineShift := ev2
+		ev2LineShift.Source = &model.SourceLocation{Path: "claim_core_test.go", Line: 99}
+		modsShift, idxShift, diagShift, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev1, ev2LineShift}, model.BuildOptions{Markdown: true})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(shift) error: %v", err)
+		}
+		baseSnap := model.ReportSnapshot{Index: idxBase, Modules: map[string]model.ModuleReport{"core": modsBase[0]}, Diagrams: diagBase}
+		shiftSnap := model.ReportSnapshot{Index: idxShift, Modules: map[string]model.ModuleReport{"core": modsShift[0]}, Diagrams: diagShift}
+		if d := model.ComputeSemanticDiff(baseSnap, shiftSnap); d.HasChanges {
+			t.Fatalf("source line shift produced spurious semantic diff: %+v", d)
+		}
+
+		// Adding a Requires edge reports both claim change ("requires") and requirements diagram delta ("dependencies (+1/-0)").
+		ev2WithReq := ev2
+		ev2WithReq.Requires = []string{"CORE-1"}
+		modsHead, idxHead, diagHead, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev1, ev2WithReq}, model.BuildOptions{Markdown: true})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(head) error: %v", err)
+		}
+		headSnap := model.ReportSnapshot{Index: idxHead, Modules: map[string]model.ModuleReport{"core": modsHead[0]}, Diagrams: diagHead}
+		diff := model.ComputeSemanticDiff(baseSnap, headSnap)
+		if !diff.HasChanges || len(diff.ClaimsChanged) != 1 || diff.ClaimsChanged[0].Detail != "requires" {
+			t.Fatalf("expected ClaimsChanged detail=requires, got %+v", diff)
+		}
+		if len(diff.DiagramChanges) != 1 || diff.DiagramChanges[0].Kind != model.KindRequirements || diff.DiagramChanges[0].Detail != "dependencies (+1/-0)" {
+			t.Fatalf("expected requirements diagram dependencies (+1/-0), got %+v", diff.DiagramChanges)
+		}
+	})
+
+	t.Run("suites above 256 claims omit unlinked diagram or project linked subgraph", func(t *testing.T) {
+		t.Parallel()
+		unlinked := make([]model.WireEvent, 260)
+		for i := range unlinked {
+			id := fmt.Sprintf("BIG-%03d", i+1)
+			unlinked[i] = makeReqEv("big", "Big", id, fmt.Sprintf("TestBig%03d", i+1), model.StatusImplemented, nil)
+		}
+		mods, idx, diag, err := model.BuildReportsWithDiagrams(unlinked, model.BuildOptions{Markdown: true})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(260 unlinked claims) error: %v", err)
+		}
+		if len(mods) != 1 || len(mods[0].Claims) != 260 || diag != nil || len(idx.Diagrams) != 0 {
+			t.Fatalf("expected 260-claim unlinked suite to omit requirements diagram cleanly, got diag=%+v idx.Diagrams=%+v", diag, idx.Diagrams)
+		}
+
+		linked := slices.Clone(unlinked)
+		linked[1].Requires = []string{"BIG-001"}
+		_, _, linkedDiag, err := model.BuildReportsWithDiagrams(linked, model.BuildOptions{Markdown: true})
+		if err != nil {
+			t.Fatalf("BuildReportsWithDiagrams(260 claims with 1 edge) error: %v", err)
+		}
+		if linkedDiag == nil || len(linkedDiag.Groups) != 1 || linkedDiag.Groups[0].Requirements == nil || len(linkedDiag.Groups[0].Requirements.Requirements) != 2 {
+			t.Fatalf("expected 2-node linked subgraph projection, got %+v", linkedDiag)
+		}
+	})
+
+	t.Run("partial preview allows implemented requiring broken prerequisite while rejecting todo/skipped", func(t *testing.T) {
+		t.Parallel()
+		brokenEvents := []model.WireEvent{
+			makeReqEv("core", "Core", "CORE-1", "TestCore1", model.StatusBroken, nil),
+			makeReqEv("api", "API", "API-1", "TestAPI1", model.StatusImplemented, []string{"CORE-1"}),
+		}
+		if _, _, _, err := model.BuildReportsWithDiagrams(brokenEvents, model.BuildOptions{AllowPartialRequires: true, Markdown: true}); err != nil {
+			t.Fatalf("preview BuildReportsWithDiagrams(implemented -> broken) error: %v", err)
+		}
+		todoEvents := []model.WireEvent{
+			makeReqEv("core", "Core", "CORE-TODO", "TestCoreTodo", model.StatusTodo, nil),
+			makeReqEv("api", "API", "API-1", "TestAPI1", model.StatusImplemented, []string{"CORE-TODO"}),
+		}
+		if _, _, _, err := model.BuildReportsWithDiagrams(todoEvents, model.BuildOptions{AllowPartialRequires: true, Markdown: true}); err == nil || !strings.Contains(err.Error(), "cannot require todo") {
+			t.Fatalf("preview BuildReportsWithDiagrams(implemented -> todo) = %v, want grounded rejection", err)
+		}
+	})
+
+	t.Run("strict report validation rejects duplicate kinds, duplicate requires, non-canonical requirements group, and snapshot mismatch", func(t *testing.T) {
+		t.Parallel()
+		if _, err := model.ValidateAndSanitizeIndexReport(model.IndexReport{
+			SchemaVersion: model.SchemaVersion,
+			Markdown:      true,
+			DiagramsJSON:  "json/diagrams.json",
+			Modules:       []model.ModuleSummary{},
+			OpenItems:     []model.OpenItem{},
+			Tags:          []model.TagSummary{},
+			Diagrams: []model.DiagramSummary{{
+				Slug:     "sys",
+				Title:    "Sys",
+				Claims:   1,
+				Kinds:    []string{model.KindBoundaries, model.KindBoundaries},
+				Markdown: "diagrams/sys.md",
+			}},
+		}); err == nil || !strings.Contains(err.Error(), "duplicate diagram kind") {
+			t.Fatalf("ValidateAndSanitizeIndexReport(dup kinds) = %v, want duplicate kind error", err)
+		}
+
+		if _, err := model.ValidateAndSanitizeDiagramsReport(model.DiagramsReport{
+			SchemaVersion: model.SchemaVersion,
+			Groups: []model.DiagramGroup{{
+				Slug:  "custom",
+				Title: "Custom",
+				Kinds: []string{model.KindRequirements},
+				Requirements: &model.RequirementsFact{
+					Title:        "Claim Requirements",
+					Modules:      []model.RequirementModule{{Slug: "a", Title: "A"}},
+					Requirements: []model.RequirementNode{{ID: "A-1", ModuleSlug: "a", Status: model.StatusImplemented, Title: "One"}},
+				},
+			}},
+		}); err == nil || !strings.Contains(err.Error(), "reserved for group") {
+			t.Fatalf("ValidateAndSanitizeDiagramsReport(non-canonical group) = %v, want reserved group error", err)
+		}
+
+		if _, err := model.ValidateAndSanitizeModuleReport(model.ModuleReport{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "dup",
+			Title:         "Dup",
+			Claims: []model.ClaimRecord{{
+				ID:             "DUP-1",
+				Title:          "Dup reqs",
+				Status:         model.StatusImplemented,
+				DeclaredStatus: model.DeclaredImplemented,
+				Qualname:       "TestDup",
+				Requires:       []string{"BASE-1", "BASE-1"},
+				Cases:          []model.CaseRecord{{Status: model.StatusImplemented}},
+			}},
+		}, "dup"); err == nil || !strings.Contains(err.Error(), "duplicate required claim ID") {
+			t.Fatalf("ValidateAndSanitizeModuleReport(dup requires) = %v, want duplicate required claim ID error", err)
 		}
 	})
 }

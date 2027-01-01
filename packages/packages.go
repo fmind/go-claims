@@ -36,7 +36,6 @@ func computeTransitiveDeps(seenPkgs map[string]bool, directDeps, internalAdj map
 				deps[imp] = true
 			}
 			for next := range internalAdj[cur] {
-				deps[next] = true
 				if !visited[next] {
 					visited[next] = true
 					queue = append(queue, next)
@@ -613,9 +612,6 @@ func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, 
 			forbidExt := vs.forbidAllExternal || matchesAnyPathPattern(vs.scopedForbidExt, src)
 			for _, dep := range slices.Sorted(maps.Keys(allDeps[src])) {
 				depRel, inMod := normalizeTargetPath(dep, vs.workspace)
-				if !inMod && (seenPkgs[dep] || vs.ignorePkgs[dep]) {
-					depRel, inMod = dep, true
-				}
 				if inMod && depRel == src {
 					continue
 				}

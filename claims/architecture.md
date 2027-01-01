@@ -48,6 +48,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackageLayersAndPolicy`)
+- Requires: [ARCH-PKG-POLICY](#arch-pkg-policy-package-checks-reject-layer-violations-forbidden-deps-and-external-imports)
 - Tags: `architecture`
 - Diagrams: [Packages](diagrams/packages.md)
 

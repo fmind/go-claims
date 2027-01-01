@@ -23,6 +23,9 @@
       "id": "VIEW-ENTITY-REL",
       "id_explicit": true,
       "qualname": "TestViewsEntityKeysAndForeignKeyCardinality",
+      "requires": [
+        "VIEW-GROUNDED"
+      ],
       "section": null,
       "source": {
         "path": "claim_views_test.go"
@@ -54,6 +57,9 @@
       "id": "VIEW-GROUNDED",
       "id_explicit": true,
       "qualname": "TestViewsGroundedDiagramExclusion",
+      "requires": [
+        "LIFE-STATES"
+      ],
       "section": null,
       "source": {
         "path": "claim_views_test.go"
@@ -88,6 +94,10 @@
       "id": "VIEW-HTTPSEQ",
       "id_explicit": true,
       "qualname": "TestViewsHTTPSeqComposition",
+      "requires": [
+        "PRIV-REDACT",
+        "VIEW-GROUNDED"
+      ],
       "section": null,
       "source": {
         "path": "claim_views_test.go"
@@ -99,6 +109,47 @@
         "http"
       ],
       "title": "Sequences and httpseq adapters capture HTTP flows and enforce bounds"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "accept: compile cross-module Requires DAGs with dashed todo items and clickable traceability links"
+            },
+            {
+              "status": "passed",
+              "title": "reject: unknown targets, dependency cycles, and implemented claims requiring todo specs"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "VIEW-REQUIRES",
+      "id_explicit": true,
+      "qualname": "TestViewsRequirementsGraphAndDiagram",
+      "requires": [
+        "LIFE-STATES",
+        "RPT-PAIRED",
+        "VIEW-SDK"
+      ],
+      "section": null,
+      "source": {
+        "path": "claim_views_test.go"
+      },
+      "status": "implemented",
+      "summary": "Declaring `Spec.Requires` compiles a deterministic Mermaid `requirementDiagram` in `claims/diagrams/requirements.md` with module containment, `derives` edges, dashed open items, and clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.",
+      "tags": [
+        "diagrams",
+        "reporting",
+        "sdk"
+      ],
+      "title": "Spec.Requires validates claim DAGs and emits requirements diagrams"
     },
     {
       "cases": [
@@ -127,6 +178,10 @@
                 {
                   "status": "passed",
                   "title": "reject: blank claim title"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: self-referential or invalid required claim IDs"
                 }
               ],
               "status": "passed",
@@ -184,6 +239,9 @@
       "id": "VIEW-STATES",
       "id_explicit": true,
       "qualname": "TestViewsStateMachineGuardsAndTerminal",
+      "requires": [
+        "VIEW-GROUNDED"
+      ],
       "section": null,
       "source": {
         "path": "claim_views_test.go"
@@ -199,13 +257,13 @@
   ],
   "counts": {
     "broken": 0,
-    "implemented": 5,
+    "implemented": 6,
     "skipped": 0,
     "todo": 0,
-    "total": 5
+    "total": 6
   },
-  "description": "Grounded Mermaid diagram compilation across boundaries, packages, entities, states, and sequences.",
-  "schema_version": 3,
+  "description": "Grounded Mermaid diagram compilation across boundaries, packages, requirements, entities, states, and sequences.",
+  "schema_version": 4,
   "slug": "views",
   "title": "Diagram Views"
 }

@@ -225,7 +225,7 @@ func TestCLIStdinGenerateCheckPreviewAndFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = cli.Run(t.Context(), []string{"preview", "-format", "json", "-root", repo, "-stdin"}, strings.NewReader(stream), &out, &errBuf)
-	if code != 0 || !strings.Contains(out.String(), "--- preview: json/cli.json ---") || !strings.Contains(out.String(), `"schema_version": 3`) {
+	if code != 0 || !strings.Contains(out.String(), "--- preview: json/cli.json ---") || !strings.Contains(out.String(), `"schema_version": 4`) {
 		t.Fatalf("preview -format json -stdin code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
@@ -687,7 +687,7 @@ func TestCLIDiffCommand(t *testing.T) {
 		if err := os.MkdirAll(jsonDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		idx := `{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"markdown":false,"modules":[{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"json":"json/auth.json","slug":"auth","title":"Auth"}],"open_items":[],"schema_version":3,"tags":[]}` + "\n"
+		idx := `{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"markdown":false,"modules":[{"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"json":"json/auth.json","slug":"auth","title":"Auth"}],"open_items":[],"schema_version":4,"tags":[]}` + "\n"
 		if err := os.WriteFile(filepath.Join(jsonDir, "index.json"), []byte(idx), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -697,8 +697,8 @@ func TestCLIDiffCommand(t *testing.T) {
 		return dir
 	}
 
-	baseDir := makeSnapDir(t, `{"claims":[{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-1","id_explicit":true,"qualname":"TestAuth","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"One"}],"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"description":"","schema_version":3,"slug":"auth","title":"Auth"}`+"\n")
-	headDir := makeSnapDir(t, `{"claims":[{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-1","id_explicit":true,"qualname":"TestAuth","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"One"},{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-2","id_explicit":true,"qualname":"TestAuthTwo","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"Two"}],"counts":{"broken":0,"implemented":2,"skipped":0,"todo":0,"total":2},"description":"","schema_version":3,"slug":"auth","title":"Auth"}`+"\n")
+	baseDir := makeSnapDir(t, `{"claims":[{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-1","id_explicit":true,"qualname":"TestAuth","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"One"}],"counts":{"broken":0,"implemented":1,"skipped":0,"todo":0,"total":1},"description":"","schema_version":4,"slug":"auth","title":"Auth"}`+"\n")
+	headDir := makeSnapDir(t, `{"claims":[{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-1","id_explicit":true,"qualname":"TestAuth","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"One"},{"cases":[{"params":{},"reason":null,"records":[],"status":"implemented","steps":[]}],"declared_status":"implemented","id":"AUTH-2","id_explicit":true,"qualname":"TestAuthTwo","section":null,"source":{"path":"claim_auth_test.go"},"status":"implemented","summary":"","tags":[],"title":"Two"}],"counts":{"broken":0,"implemented":2,"skipped":0,"todo":0,"total":2},"description":"","schema_version":4,"slug":"auth","title":"Auth"}`+"\n")
 
 	var out, errBuf bytes.Buffer
 	if code := cli.Run(t.Context(), []string{"diff", "-base", baseDir, "-head", headDir}, nil, &out, &errBuf); code != 0 {

@@ -41,4 +41,5 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivTransientSecretsScrubErrorsParamsAndPanics`)
+- Requires: [PRIV-REDACT](#priv-redact-secrets-host-paths-comments-and-unsafe-unicode-stay-scrubbed)
 - Tags: `privacy` `security`

@@ -160,11 +160,11 @@ func ReadContextSummary(repoRoot, claimsRelDir string) (hasContext bool, summary
 }
 
 func extractContextLeadParagraph(md string) string {
+	stripped := sanitize.StripHTMLComments(sanitize.StripUnsafeUnicode(md, true))
 	var para []string
 	skippedH1 := false
-	for line := range strings.SplitSeq(strings.ReplaceAll(md, "\r\n", "\n"), "\n") {
-		cleaned := sanitize.StripHTMLComments(sanitize.StripUnsafeUnicode(line, false))
-		trimmed := strings.TrimSpace(cleaned)
+	for line := range strings.SplitSeq(stripped, "\n") {
+		trimmed := strings.TrimSpace(line)
 		if len(para) == 0 {
 			if trimmed == "" {
 				continue

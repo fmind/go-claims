@@ -41,6 +41,9 @@ const (
 	MaxPackagePolicies      = 64
 	MaxExternalDeps         = 128
 	MaxPackageExceptions    = 64
+	MaxRequiresPerClaim     = 32
+	MaxRequirementNodes     = 256
+	MaxRequirementEdges     = 512
 	MaxDiagramGroupLen      = 64
 	MaxGeneratedBaseLen     = 180
 )
@@ -347,6 +350,25 @@ func SanitizeTags(raw []string, scrubber *PathScrubber, maxLen int, secrets map[
 		tags = tags[:MaxTagsPerEvent]
 	}
 	return tags
+}
+
+// SanitizeRequires validates, deduplicates, bounds, and sorts required claim IDs.
+func SanitizeRequires(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	set := make(map[string]struct{}, min(len(raw), MaxRequiresPerClaim+1))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" || !ValidIDRe.MatchString(trimmed) {
+			return nil, fmt.Errorf("invalid required claim ID %q", item)
+		}
+		set[trimmed] = struct{}{}
+		if len(set) > MaxRequiresPerClaim {
+			return nil, fmt.Errorf("requires count exceeds limit %d", MaxRequiresPerClaim)
+		}
+	}
+	return slices.Sorted(maps.Keys(set)), nil
 }
 
 // FormatValueDisplay formats a JSON-safe value deterministically without scientific notation for integers.

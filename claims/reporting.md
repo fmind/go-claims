@@ -30,6 +30,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptSemanticDiff`)
+- Requires: [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift)
 - Tags: `cli` `reporting`
 
 ## RPT-MULTIPKG: Cross-package test streams aggregate cleanly without TestMain
@@ -44,25 +45,27 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptMultiPackageAggregation`)
+- Requires: [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift)
 - Tags: `cli` `reporting`
 
 ## RPT-PAIRED: Generate writes paired Markdown and JSON while check detects drift
 
-Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md` and `json/index.json`, excluding plain unit tests, while `check` detects drift without mutating disk.
+Each claim module emits `<slug>.md` and `json/<slug>.json` alongside root `README.md`, `json/index.json`, and `diagrams/requirements.md`, excluding plain unit tests, while `check` detects drift without mutating disk.
 
 Steps:
 
-- [x] Generate paired Markdown and Schema v3 JSON reports while excluding plain unit tests
+- [x] Generate paired Markdown and Schema v4 JSON reports while excluding plain unit tests
 - [x] Verify check passes in sync and reports unified diffs on drift without modifying disk
 
 Records:
 
-- `schema_version`: `3`
+- `schema_version`: `4`
 
 Metadata:
 
 - Status: [implemented]
 - Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPairedMarkdownAndJSON`)
+- Requires: [ARCH-BOUNDARIES](architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts), [LIFE-STATES](lifecycle.md#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items), [PRIV-REDACT](privacy.md#priv-redact-secrets-host-paths-comments-and-unsafe-unicode-stay-scrubbed)
 - Tags: `cli` `reporting`
 
 ## RPT-PREVIEW: Preview skips disk writes and JSON-only mode omits Markdown
@@ -78,6 +81,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPreviewAndFormats`)
+- Requires: [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift)
 - Tags: `cli` `reporting`
 
 ## RPT-PRUNE: Regeneration prunes removed modules while preserving unowned files
@@ -92,6 +96,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPrunePreservesContextAndUnowned`)
+- Requires: [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift), [SEC-CONFINE](security.md#sec-confine-storage-stays-confined-via-osroot-and-rejects-tampering)
 - Tags: `reporting` `storage`
 
 ## Determinism & Parallel Runs
@@ -110,4 +115,5 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptDeterminismAcrossShuffle`)
+- Requires: [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift)
 - Tags: `determinism` `reporting`

@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/fmind/go-claims/internal/sanitize"
 )
@@ -138,6 +139,13 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 	}
 
 	tags := sanitize.SanitizeTags(ev.Tags, scrubber, 64, nil)
+	requires, err := sanitize.SanitizeRequires(ev.Requires)
+	if err != nil {
+		return WireEvent{}, err
+	}
+	if slices.Contains(requires, ev.ClaimID) {
+		return WireEvent{}, fmt.Errorf("claim %q cannot require itself", ev.ClaimID)
+	}
 	params := sanitize.ScrubJSONMap(ev.Params, nil, scrubber, sanitize.MaxStringLen)
 	sem, err := SanitizeEventSemantics(ev.Semantics, ev.ModuleSlug, scrubber, nil)
 	if err != nil {
@@ -158,6 +166,7 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 		Qualname:           qualname,
 		Reason:             reasonPtr,
 		Records:            resanitizeReportRecords(ev.Records, scrubber),
+		Requires:           requires,
 		Section:            secPtr,
 		SectionDescription: sanitize.SanitizeDocstring(ev.SectionDescription, scrubber),
 		Semantics:          sem,

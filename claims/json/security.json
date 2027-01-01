@@ -37,6 +37,9 @@
       "id": "SEC-CONFINE",
       "id_explicit": true,
       "qualname": "TestSecConfinementAndTamperedIndex",
+      "requires": [
+        "ARCH-BOUNDARIES"
+      ],
       "section": null,
       "source": {
         "path": "claim_security_test.go"
@@ -80,6 +83,9 @@
       "id": "SEC-HYGIENE",
       "id_explicit": true,
       "qualname": "TestSecClaimTestHygieneGate",
+      "requires": [
+        "SEC-PARTIAL"
+      ],
       "section": null,
       "source": {
         "path": "claim_security_test.go"
@@ -115,6 +121,9 @@
       "id": "SEC-MARKDOWN",
       "id_explicit": true,
       "qualname": "TestSecMarkdownSafety",
+      "requires": [
+        "PRIV-REDACT"
+      ],
       "section": null,
       "source": {
         "path": "claim_security_test.go"
@@ -170,6 +179,9 @@
       "id": "SEC-PARTIAL",
       "id_explicit": true,
       "qualname": "TestSecPartialRunGuards",
+      "requires": [
+        "ARCH-BOUNDARIES"
+      ],
       "section": null,
       "source": {
         "path": "claim_security_test.go"
@@ -191,7 +203,7 @@
     "total": 4
   },
   "description": "Repository confinement via `os.Root`, tampered index rejection, Markdown safety, and compile-time plus AST hygiene gates.",
-  "schema_version": 3,
+  "schema_version": 4,
   "slug": "security",
   "title": "Security"
 }

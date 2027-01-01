@@ -7,14 +7,14 @@ description: "Compose boundaries, package DAGs, entities, state machines, sequen
 
 Compose execution-grounded views on top of the small root SDK and optional `packages` and `httpseq` adapters.
 
-All five diagram views default an empty `Group` to the active `Module.Slug` and compile only from passing `implemented` claims.
+All five execution diagram views (`boundaries`, `packages`, `entities`, `states`, and `sequences`) default an empty `Group` to the active `Module.Slug` and compile only from passing `implemented` claims. The suite-wide `requirements` view (`claims/diagrams/requirements.md`) is emitted automatically whenever claims exist, mapping modules to all claims and validated `Spec.Requires` edges with dashed borders on open items.
 
 ## Primitive Reference
 
 | Primitive                                              | Package    | What It Verifies & Emits                                                                                                                                    |
 | :----------------------------------------------------- | :--------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `claims.Module` / `mod.Section`                        | root       | Groups claims into `claims/<slug>.md` and derives `Slug` from `claim_<domain>_test.go` when omitted.                                                        |
-| `claims.Spec` / `c.Case`                               | root       | Declares behavioral contracts and parameterized case tables with `broken > todo > skipped > implemented` rollup.                                            |
+| `claims.Spec` / `c.Case`                               | root       | Declares behavioral contracts, prerequisite claim IDs (`Requires`), and parameterized case tables with `broken > todo > skipped > implemented` rollup.      |
 | `claims.Accept` / `AcceptErr` / `Reject` / `RejectErr` | root       | Pure positive and negative proofs (`func()` assertions or `func() error` with required `RejectErr` sentinels).                                              |
 | `claims.System` / `claims.Boundary`                    | root       | Reusable `Inbound`, `Outbound`, and `Store` descriptors verified via `Verify` or `Discover` to render a C4 System Context flowchart.                        |
 | `packages.Check` / `packages.Analyze`                  | `packages` | Audits Go production import DAGs across single modules or `go.work` workspaces, enforcing layers, edge bans, and external dependency boundaries.            |
@@ -96,6 +96,24 @@ func TestOrderPlacement(t *testing.T) {
 	})
 }
 ```
+
+## Requirements Traceability
+
+Link specs across modules with `Spec.Requires` when one contract depends on another:
+
+```go
+modOrders.Test(t, claims.Spec{
+	ID:       "ORD-REFUND",
+	Title:    "Refunds reverse captured payments and restore inventory",
+	Status:   claims.Todo,
+	Reason:   "pending payment provider webhook",
+	Requires: []string{"ORD-PLACE", "AUTH-SESSION"},
+}, func(c *claims.C) {
+	c.Fatal("not implemented yet")
+})
+```
+
+`generate` and `check` validate that every required ID exists, reject self-links and dependency cycles, and fail closed if an `implemented` claim requires a `todo`, `skipped`, or `broken` claim. Open `todo` and `skipped` specs may depend on implemented or open claims and render with dashed borders in `claims/diagrams/requirements.md` alongside clickable `Requires` / `Required by` tables and module links.
 
 ## HTTP Sequences & Package Layers
 

@@ -18,14 +18,19 @@ type DiagramRef struct {
 }
 
 // ComputeClaimDiagrams maps moduleSlug -> claimID -> deterministically ordered diagram groups
-// proven by that claim.
+// proven by that claim (excluding pure requirements-overview groups to avoid repeating on every claim).
 func ComputeClaimDiagrams(diagrams *model.DiagramsReport) map[string]map[string][]DiagramRef {
 	if diagrams == nil || len(diagrams.Groups) == 0 {
 		return nil
 	}
 	out := make(map[string]map[string][]DiagramRef)
 	for _, g := range diagrams.Groups {
-		_, prov := summarizeDiagramGroup(g)
+		if len(g.Boundaries) == 0 && len(g.Packages) == 0 && len(g.Entities) == 0 && len(g.States) == 0 && len(g.Sequences) == 0 {
+			continue
+		}
+		gCopy := g
+		gCopy.Requirements = nil
+		_, prov := summarizeDiagramGroup(gCopy)
 		ref := DiagramRef{Slug: g.Slug, Title: g.Title}
 		for _, p := range prov {
 			if out[p.ModuleSlug] == nil {
@@ -104,6 +109,19 @@ func summarizeDiagramGroup(g model.DiagramGroup) (summary string, prov []model.P
 		}
 		parts = append(parts, s)
 		prov = mergeGroupProvenance(prov, pf.Provenance)
+	}
+	if g.Requirements != nil {
+		rf := *g.Requirements
+		s := pluralize(len(rf.Requirements), "claim", "claims") + ", " + pluralize(len(rf.Modules), "module", "modules")
+		if deps := len(model.RequirementEdges(rf)); deps > 0 {
+			s += ", " + pluralize(deps, "dependency", "dependencies")
+		}
+		parts = append(parts, s)
+		reqProv := make([]model.Provenance, len(rf.Requirements))
+		for i, r := range rf.Requirements {
+			reqProv[i] = model.Provenance{ClaimID: r.ID, ModuleSlug: r.ModuleSlug, Source: r.Source}
+		}
+		prov = mergeGroupProvenance(prov, reqProv)
 	}
 	if len(g.Boundaries) > 0 {
 		parts = append(parts, pluralize(len(g.Boundaries), "boundary", "boundaries"))
@@ -187,7 +205,7 @@ func renderIndexDiagramsSection(diagrams *model.DiagramsReport) []string {
 		"",
 		"## Diagrams",
 		"",
-		"Grounded visual diagrams compiled from passing `implemented` claims.",
+		"Visual diagrams compiled from verified claims and requirement links.",
 		"",
 	)
 	return append(lines, table...)
@@ -210,6 +228,7 @@ func RenderDiagramGroupMarkdown(g model.DiagramGroup, rootPath, claimsDir string
 	lines = append(lines, "", nav)
 	lines = append(lines, renderGroupBoundariesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
 	lines = append(lines, renderGroupPackagesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
+	lines = append(lines, renderGroupRequirementsMarkdown(g, anchorsByModule)...)
 	lines = append(lines, renderGroupEntitiesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
 	lines = append(lines, renderGroupStatesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
 	lines = append(lines, renderGroupSequencesMarkdown(g, rootPath, diagramsDir, anchorsByModule)...)
@@ -366,6 +385,114 @@ func renderGroupPackagesMarkdown(g model.DiagramGroup, rootPath, diagramsDir str
 			lines = append(lines, renderTable([]string{"Package", "External Import"}, extRows, nil)...)
 		}
 	}
+	return lines
+}
+
+func formatRequirementClaimLink(id, moduleSlug string, anchorsByModule map[string]map[string]string) string {
+	modFile := EncodeMDLinkPath("../" + moduleSlug + ".md")
+	target := modFile
+	if anchor := anchorsByModule[moduleSlug][id]; anchor != "" {
+		target = modFile + "#" + anchor
+	}
+	return "[" + EscapeMDHeading(id, true) + "](" + target + ")"
+}
+
+func renderGroupRequirementsMarkdown(g model.DiagramGroup, anchorsByModule map[string]map[string]string) []string {
+	if g.Requirements == nil {
+		return nil
+	}
+	rf := *g.Requirements
+	edges := model.RequirementEdges(rf)
+
+	statuses := make([]model.ClaimStatus, len(rf.Requirements))
+	modTitles := make(map[string]string, len(rf.Modules))
+	for _, m := range rf.Modules {
+		modTitles[m.Slug] = m.Title
+	}
+	nodeMod := make(map[string]string, len(rf.Requirements))
+	for i, r := range rf.Requirements {
+		statuses[i] = r.Status
+		nodeMod[r.ID] = r.ModuleSlug
+	}
+	counts := model.CountStatuses(statuses)
+	claimsMeta := strconv.Itoa(counts.Total)
+	if counts.Implemented != counts.Total {
+		var parts []string
+		if counts.Implemented > 0 {
+			parts = append(parts, strconv.Itoa(counts.Implemented)+" implemented")
+		}
+		if counts.Todo > 0 {
+			parts = append(parts, strconv.Itoa(counts.Todo)+" todo")
+		}
+		if counts.Skipped > 0 {
+			parts = append(parts, strconv.Itoa(counts.Skipped)+" skipped")
+		}
+		if counts.Broken > 0 {
+			parts = append(parts, strconv.Itoa(counts.Broken)+" broken")
+		}
+		if len(parts) > 0 {
+			claimsMeta += " (" + strings.Join(parts, ", ") + ")"
+		}
+	}
+
+	meta := []string{
+		"Modules: " + strconv.Itoa(len(rf.Modules)),
+		"Claims: " + claimsMeta,
+		"Dependencies: " + strconv.Itoa(len(edges)),
+	}
+	lines := []string{"", "## " + EscapeMDHeading(rf.Title, false), ""}
+	lines = append(lines, renderMetadataBlock(meta)...)
+	lines = append(lines, wrapMermaidFence(renderRequirementsMermaid(rf))...)
+
+	requiredBy := make(map[string][]string)
+	for _, edge := range edges {
+		requiredBy[edge[1]] = append(requiredBy[edge[1]], edge[0])
+	}
+	for k := range requiredBy {
+		slices.Sort(requiredBy[k])
+	}
+
+	hasDeps := len(edges) > 0
+	headers := []string{"Status", "Claim", "Module", "Title"}
+	if hasDeps {
+		headers = append(headers, "Requires", "Required by")
+	}
+
+	formatIDList := func(ids []string) string {
+		if len(ids) == 0 {
+			return ""
+		}
+		parts := make([]string, len(ids))
+		for i, id := range ids {
+			if mSlug, ok := nodeMod[id]; ok {
+				parts[i] = formatRequirementClaimLink(id, mSlug, anchorsByModule)
+			} else {
+				parts[i] = FormatCodeSpan(id, true)
+			}
+		}
+		return strings.Join(parts, ", ")
+	}
+
+	rows := make([][]string, len(rf.Requirements))
+	for i, r := range rf.Requirements {
+		modTitle := modTitles[r.ModuleSlug]
+		if modTitle == "" {
+			modTitle = r.ModuleSlug
+		}
+		modLink := "[" + EscapeMDHeading(modTitle, true) + "](" + EncodeMDLinkPath("../"+r.ModuleSlug+".md") + ")"
+		row := []string{
+			formatStatus(r.Status),
+			formatRequirementClaimLink(r.ID, r.ModuleSlug, anchorsByModule),
+			modLink,
+			EscapeMDHeading(r.Title, true),
+		}
+		if hasDeps {
+			row = append(row, formatIDList(r.Requires), formatIDList(requiredBy[r.ID]))
+		}
+		rows[i] = row
+	}
+	lines = append(lines, "")
+	lines = append(lines, renderTable(headers, rows, nil)...)
 	return lines
 }
 

@@ -12,7 +12,7 @@ import (
 var (
 	modViews = claims.Module{
 		Title:       "Diagram Views",
-		Description: "Grounded Mermaid diagram compilation across boundaries, packages, entities, states, and sequences.",
+		Description: "Grounded Mermaid diagram compilation across boundaries, packages, requirements, entities, states, and sequences.",
 	}
 	entModule = claims.Entity[claims.Module]{
 		Group:       "sdk",
@@ -22,7 +22,7 @@ var (
 	entSpec = claims.Entity[claims.Spec]{
 		Group:       "sdk",
 		Description: "Behavioral claim specification metadata.",
-		Fields:      []string{"ID", "Title", "Status", "Tags"},
+		Fields:      []string{"ID", "Title", "Status", "Tags", "Requires"},
 	}
 	entCase = claims.Entity[claims.Case]{
 		Group:       "sdk",
@@ -107,6 +107,25 @@ func TestBlankSpecTitle(t *testing.T) {
 					c.Fatalf("expected blank Spec.Title rejection, got code=%d out=%q", code, out)
 				}
 			}), "Title"),
+			claims.Constrain(claims.Reject("self-referential or invalid required claim IDs", func() {
+				repo := writeTempModule(c, map[string]string{
+					"claim_badreq_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestSelfRequires(t *testing.T) {
+	(claims.Module{Title: "Mod"}).Test(t, claims.Spec{ID: "SELF-1", Title: "Self", Requires: []string{"SELF-1"}}, func(c *claims.C) {})
+}
+`,
+				})
+				out, code := runGoTestCmd(c, repo, "./...")
+				if code == 0 || !strings.Contains(out, "cannot require itself") {
+					c.Fatalf("expected self-requirement rejection, got code=%d out=%q", code, out)
+				}
+			}), "Requires"),
 		)
 
 		entCase.Verify(c,
@@ -145,6 +164,7 @@ func TestViewsEntityKeysAndForeignKeyCardinality(t *testing.T) {
 		Title:       "Entity descriptors verify keys and render accurate foreign-key cardinality",
 		Description: "Verified `claims.Rel[T]` foreign keys earn `FK` badges and emit many-to-one (`}o..||` or `}o..o|`), slice many-to-many (`}o..o{`), or strict zero-or-one (`|o..||` / `|o..o|`) cardinality for single-field unique keys (`PK`/`UK`), while composite-key FKs stay many-to-one and invalid declarations fail closed.",
 		Tags:        []string{"diagrams", "sdk"},
+		Requires:    []string{"VIEW-GROUNDED"},
 	}, func(c *claims.C) {
 		c.Rules(
 			claims.Accept("emit PK, UK, FK badges and accurate ER cardinality for foreign keys", func() {
@@ -356,6 +376,7 @@ func TestViewsStateMachineGuardsAndTerminal(t *testing.T) {
 		Title:       "State machines verify terminal exits, unreached states, and closed sets",
 		Description: "State diagrams record terminal `End` transitions, `RejectErr` guards, and unreached declared states while failing closed on undeclared states, mutated rejected states, or unused observers.",
 		Tags:        []string{"diagrams", "sdk"},
+		Requires:    []string{"VIEW-GROUNDED"},
 	}, func(c *claims.C) {
 		c.Rules(
 			claims.Accept("record terminal exits, RejectErr guards, and unreached declared states", func() {
@@ -466,6 +487,7 @@ func TestViewsGroundedDiagramExclusion(t *testing.T) {
 		Title:       "Diagrams include only passing implemented claims",
 		Description: "Facts emitted inside `todo` or runtime-`skipped` claims never enter `diagrams.json` or `claims/diagrams/`, while passing `implemented` facts compile cleanly.",
 		Tags:        []string{"diagrams"},
+		Requires:    []string{"LIFE-STATES"},
 	}, func(c *claims.C) {
 		c.Step("Exclude todo and runtime-skipped entities while compiling passing entities", func() {
 			repo := writeTempModule(c, map[string]string{
@@ -571,6 +593,7 @@ func TestViewsHTTPSeqComposition(t *testing.T) {
 		Title:       "Sequences and httpseq adapters capture HTTP flows and enforce bounds",
 		Description: "Optional `httpseq.WrapHandler` and `httpseq.WrapTransport` adapters compose on `Sequence.Call` to capture 2xx and 5xx HTTP flows, support `seq.Stop()` and secret redaction, and fail closed when a sequence records zero messages.",
 		Tags:        []string{"diagrams", "http"},
+		Requires:    []string{"PRIV-REDACT", "VIEW-GROUNDED"},
 	}, func(c *claims.C) {
 		c.Rules(
 			claims.Accept("capture 2xx and 5xx HTTP flows, freeze with Stop, and scrub credentials", func() {
@@ -695,6 +718,157 @@ func TestEmptySeq(t *testing.T) {
 				out, code := runGoTestCmd(c, repo, "./...")
 				if code == 0 || !strings.Contains(out, "recorded zero messages") {
 					c.Fatalf("expected empty sequence rejection, got code=%d out=%q", code, out)
+				}
+			}),
+		)
+	})
+}
+
+func TestViewsRequirementsGraphAndDiagram(t *testing.T) {
+	t.Parallel()
+
+	modViews.Test(t, claims.Spec{
+		ID:          "VIEW-REQUIRES",
+		Title:       "Spec.Requires validates claim DAGs and emits requirements diagrams",
+		Description: "Declaring `Spec.Requires` compiles a deterministic Mermaid `requirementDiagram` in `claims/diagrams/requirements.md` with module containment, `derives` edges, dashed open items, and clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.",
+		Tags:        []string{"diagrams", "reporting", "sdk"},
+		Requires:    []string{"LIFE-STATES", "RPT-PAIRED", "VIEW-SDK"},
+	}, func(c *claims.C) {
+		c.Rules(
+			claims.Accept("compile cross-module Requires DAGs with dashed todo items and clickable traceability links", func() {
+				repo := writeTempModule(c, map[string]string{
+					"claim_core_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var modCore = claims.Module{Slug: "core", Title: "Core"}
+
+func TestCoreBase(t *testing.T) {
+	modCore.Test(t, claims.Spec{
+		ID:    "CORE-1",
+		Title: "Validates core requests",
+	}, func(c *claims.C) {
+		c.Note("ok")
+	})
+}
+`,
+					"claim_api_test.go": `package demo_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+var modAPI = claims.Module{Slug: "api", Title: "API"}
+
+func TestAPIEndpoint(t *testing.T) {
+	modAPI.Test(t, claims.Spec{
+		ID:       "API-1",
+		Title:    "Serves authenticated API traffic",
+		Requires: []string{"CORE-1"},
+	}, func(c *claims.C) {
+		c.Note("ok")
+	})
+}
+
+func TestAPIStreamTodo(t *testing.T) {
+	modAPI.Test(t, claims.Spec{
+		ID:       "API-TODO",
+		Title:    "Streams live API updates",
+		Status:   claims.Todo,
+		Reason:   "scheduled for next milestone",
+		Requires: []string{"API-1", "CORE-1"},
+	}, func(c *claims.C) {
+		c.Fatal("not built yet")
+	})
+}
+`,
+				})
+				if _, stderr, code := runCLICmd(c, repo, "generate", "./..."); code != 0 {
+					c.Fatalf("generate failed: %s", stderr)
+				}
+				reqMD, err := os.ReadFile(filepath.Join(repo, "claims", "diagrams", "requirements.md"))
+				if err != nil {
+					c.Fatal(err)
+				}
+				reqStr := string(reqMD)
+				for _, want := range []string{
+					"requirementDiagram",
+					"  direction LR",
+					`"API" - contains -> "API-1"`,
+					`"Core" - contains -> "CORE-1"`,
+					`"API-1" - derives -> "CORE-1"`,
+					`"API-TODO" - derives -> "API-1"`,
+					`text: "[todo] Streams live API updates"`,
+					`style "API-TODO" fill:none,stroke-dasharray:5`,
+					`| Requires`,
+					`| Required by`,
+					`[CORE-1](../core.md#core-1-validates-core-requests)`,
+				} {
+					if !strings.Contains(reqStr, want) {
+						c.Fatalf("diagrams/requirements.md missing %q:\n%s", want, reqStr)
+					}
+				}
+				apiMD, err := os.ReadFile(filepath.Join(repo, "claims", "api.md"))
+				if err != nil {
+					c.Fatal(err)
+				}
+				if !strings.Contains(string(apiMD), "- Requires: [CORE-1](core.md#core-1-validates-core-requests)") ||
+					!strings.Contains(string(apiMD), "- Requires: [API-1](#api-1-serves-authenticated-api-traffic), [CORE-1](core.md#core-1-validates-core-requests)") {
+					c.Fatalf("claims/api.md missing clickable Requires links:\n%s", apiMD)
+				}
+				// Filtered preview still works when a cross-module prerequisite is outside -run scope.
+				previewOut, stderr, code := runCLICmd(c, repo, "preview", "-run", "TestAPIEndpoint", "./...")
+				if code != 0 || !strings.Contains(previewOut, "- Requires: `CORE-1`") {
+					c.Fatalf("preview with external Requires got code=%d stderr=%q out=%q", code, stderr, previewOut)
+				}
+			}),
+			claims.Reject("unknown targets, dependency cycles, and implemented claims requiring todo specs", func() {
+				badSuites := []struct {
+					name    string
+					src     string
+					wantErr string
+				}{
+					{
+						name: "unknown target",
+						src: `package demo_test
+import ("testing"; "github.com/fmind/go-claims")
+func TestUnknown(t *testing.T) {
+	(claims.Module{Title: "Bad"}).Test(t, claims.Spec{ID: "B-1", Title: "Dangling", Requires: []string{"NOPE-1"}}, func(c *claims.C) {})
+}
+`,
+						wantErr: `requires unknown claim "NOPE-1"`,
+					},
+					{
+						name: "cycle",
+						src: `package demo_test
+import ("testing"; "github.com/fmind/go-claims")
+var mod = claims.Module{Title: "Cyc"}
+func TestA(t *testing.T) { mod.Test(t, claims.Spec{ID: "CYC-A", Title: "A", Requires: []string{"CYC-B"}}, func(c *claims.C) {}) }
+func TestB(t *testing.T) { mod.Test(t, claims.Spec{ID: "CYC-B", Title: "B", Requires: []string{"CYC-A"}}, func(c *claims.C) {}) }
+`,
+						wantErr: "cycle",
+					},
+					{
+						name: "implemented requires todo",
+						src: `package demo_test
+import ("testing"; "github.com/fmind/go-claims")
+var mod = claims.Module{Title: "Ground"}
+func TestTodo(t *testing.T) { mod.Test(t, claims.Spec{ID: "G-TODO", Title: "Planned", Status: claims.Todo, Reason: "wip"}, func(c *claims.C) { c.Fatal("wip") }) }
+func TestImpl(t *testing.T) { mod.Test(t, claims.Spec{ID: "G-IMPL", Title: "Live", Requires: []string{"G-TODO"}}, func(c *claims.C) {}) }
+`,
+						wantErr: `implemented claim "G-IMPL" cannot require todo claim "G-TODO"`,
+					},
+				}
+				for _, tc := range badSuites {
+					repo := writeTempModule(c, map[string]string{"claim_bad_test.go": tc.src})
+					_, stderr, code := runCLICmd(c, repo, "generate", "./...")
+					if code == 0 || !strings.Contains(stderr, tc.wantErr) {
+						c.Fatalf("%s: expected error containing %q, got code=%d stderr=%q", tc.name, tc.wantErr, code, stderr)
+					}
 				}
 			}),
 		)

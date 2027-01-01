@@ -58,6 +58,9 @@
       "id": "PRIV-TRANSIENT",
       "id_explicit": true,
       "qualname": "TestPrivTransientSecretsScrubErrorsParamsAndPanics",
+      "requires": [
+        "PRIV-REDACT"
+      ],
       "section": null,
       "source": {
         "path": "claim_privacy_test.go"
@@ -79,7 +82,7 @@
     "total": 2
   },
   "description": "Eager secret redaction, automatic panic and log secret harvesting, path scrubbing, and hostile Unicode sanitization.",
-  "schema_version": 3,
+  "schema_version": 4,
   "slug": "privacy",
   "title": "Privacy"
 }

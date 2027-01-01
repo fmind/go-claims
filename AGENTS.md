@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`go-claims` turns Go black-box acceptance tests into deterministic, redacted living specifications, grounded Mermaid diagrams, and Schema v3 JSON.
+`go-claims` turns Go black-box acceptance tests into deterministic, redacted living specifications, grounded Mermaid diagrams, and Schema v4 JSON.
 
 Code is for details and `claims/` is for high-level understanding, so inspect [claims/README.md](claims/README.md) and [claims/CONTEXT.md](claims/CONTEXT.md) before reading source code.
 
@@ -24,7 +24,7 @@ Code is for details and `claims/` is for high-level understanding, so inspect [c
 
 ## Layout
 
-- **Living specs & architecture**: Committed specs and diagram index in [claims/README.md](claims/README.md) (including [system](claims/diagrams/system.md) and [packages](claims/diagrams/packages.md)), and rationale in [claims/CONTEXT.md](claims/CONTEXT.md).
+- **Living specs & architecture**: Committed specs and diagram index in [claims/README.md](claims/README.md) (including [requirements](claims/diagrams/requirements.md), [system](claims/diagrams/system.md), and [packages](claims/diagrams/packages.md)), and rationale in [claims/CONTEXT.md](claims/CONTEXT.md).
 - **Code surface**: Public root SDK, optional subpackage adapters, and thin CLI under `cmd/go-claims/`, backed by private packages under `internal/`.
 - **Tests, fixtures, & skill**: Dogfood `claim_*_test.go` specs, fast `*_test.go` unit suites, offline `testdata/` modules, and authoring guide in [SKILL.md](skills/go-claims/SKILL.md).
 - **Config & docs**: `go.mod`, `.golangci.yml`, `tools/govulncheck.mod`, `mise.toml`, and [README.md](README.md) (community defaults inherit from `fmind/.github`).

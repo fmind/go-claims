@@ -1,10 +1,10 @@
 {
   "counts": {
     "broken": 0,
-    "implemented": 26,
+    "implemented": 27,
     "skipped": 0,
     "todo": 0,
-    "total": 26
+    "total": 27
   },
   "diagrams": [
     {
@@ -15,6 +15,15 @@
       "markdown": "diagrams/packages.md",
       "slug": "packages",
       "title": "Packages"
+    },
+    {
+      "claims": 27,
+      "kinds": [
+        "requirements"
+      ],
+      "markdown": "diagrams/requirements.md",
+      "slug": "requirements",
+      "title": "Requirements"
     },
     {
       "claims": 3,
@@ -112,20 +121,20 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 5,
+        "implemented": 6,
         "skipped": 0,
         "todo": 0,
-        "total": 5
+        "total": 6
       },
       "json": "json/views.json",
       "markdown": "views.md",
       "slug": "views",
-      "summary": "Grounded Mermaid diagram compilation across boundaries, packages, entities, states, and sequences.",
+      "summary": "Grounded Mermaid diagram compilation across boundaries, packages, requirements, entities, states, and sequences.",
       "title": "Diagram Views"
     }
   ],
   "open_items": [],
-  "schema_version": 3,
+  "schema_version": 4,
   "tags": [
     {
       "counts": {
@@ -160,10 +169,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 6,
+        "implemented": 7,
         "skipped": 0,
         "todo": 0,
-        "total": 6
+        "total": 7
       },
       "tag": "diagrams"
     },
@@ -210,20 +219,20 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 7,
+        "implemented": 8,
         "skipped": 0,
         "todo": 0,
-        "total": 7
+        "total": 8
       },
       "tag": "reporting"
     },
     {
       "counts": {
         "broken": 0,
-        "implemented": 3,
+        "implemented": 4,
         "skipped": 0,
         "todo": 0,
-        "total": 3
+        "total": 4
       },
       "tag": "sdk"
     },

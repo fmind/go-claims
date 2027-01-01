@@ -35,7 +35,7 @@ type PreviewFormat string
 const (
 	// PreviewMarkdown renders GFM Markdown reports (the default when empty).
 	PreviewMarkdown PreviewFormat = "markdown"
-	// PreviewJSON renders Schema v3 JSON reports.
+	// PreviewJSON renders Schema v4 JSON reports.
 	PreviewJSON PreviewFormat = "json"
 )
 
@@ -182,6 +182,7 @@ func buildOutputFiles(repoRoot, claimsRelDir string, mods []model.ModuleReport, 
 		absClaimsDir := filepath.Join(repoRoot, filepath.FromSlash(claimsRelDir))
 		anchorsByMod := computeAnchorsByModule(mods)
 		claimDiagrams := render.ComputeClaimDiagrams(diagrams)
+		claimRefs := render.ComputeClaimRefs(mods, anchorsByMod)
 		files[storage.IndexMDRel] = render.RenderIndexMarkdownWithDiagrams(idx, diagrams, anchorsByMod, hasContext, contextSummary)
 		if diagrams != nil && len(diagrams.Groups) > 0 {
 			for _, g := range diagrams.Groups {
@@ -189,7 +190,7 @@ func buildOutputFiles(repoRoot, claimsRelDir string, mods []model.ModuleReport, 
 			}
 		}
 		for _, m := range mods {
-			files[m.Slug+".md"] = render.RenderModuleMarkdownWithDiagrams(m, repoRoot, absClaimsDir, anchorsByMod[m.Slug], claimDiagrams[m.Slug])
+			files[m.Slug+".md"] = render.RenderModuleMarkdownWithLinks(m, repoRoot, absClaimsDir, anchorsByMod[m.Slug], claimDiagrams[m.Slug], claimRefs)
 		}
 	}
 	return files, nil
@@ -387,7 +388,25 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
+func filterPreviewDiagrams(diagrams *model.DiagramsReport, modCount int) *model.DiagramsReport {
+	if diagrams == nil || len(diagrams.Groups) == 0 || modCount > 1 {
+		return diagrams
+	}
+	var kept []model.DiagramGroup
+	for _, g := range diagrams.Groups {
+		if len(g.Kinds) == 1 && g.Kinds[0] == model.KindRequirements && g.Requirements != nil && len(model.RequirementEdges(*g.Requirements)) == 0 {
+			continue
+		}
+		kept = append(kept, g)
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return &model.DiagramsReport{Groups: kept, SchemaVersion: diagrams.SchemaVersion}
+}
+
 func buildPreviewFiles(opts Options, relDir string, mods []model.ModuleReport, idx model.IndexReport, diagrams *model.DiagramsReport, fmtKind PreviewFormat) (map[string]string, error) {
+	diagrams = filterPreviewDiagrams(diagrams, len(mods))
 	previewFiles := make(map[string]string, len(mods)+4)
 	if fmtKind == PreviewJSON {
 		if len(mods) > 1 {
@@ -417,6 +436,7 @@ func buildPreviewFiles(opts Options, relDir string, mods []model.ModuleReport, i
 	absClaimsDir := filepath.Join(opts.Root, filepath.FromSlash(relDir))
 	anchorsByMod := computeAnchorsByModule(mods)
 	claimDiagrams := render.ComputeClaimDiagrams(diagrams)
+	claimRefs := render.ComputeClaimRefs(mods, anchorsByMod)
 	if len(mods) > 1 {
 		previewFiles[storage.IndexMDRel] = render.RenderIndexMarkdownWithDiagrams(idx, diagrams, anchorsByMod, hasContext, contextSummary)
 	}
@@ -426,7 +446,7 @@ func buildPreviewFiles(opts Options, relDir string, mods []model.ModuleReport, i
 		}
 	}
 	for _, m := range mods {
-		previewFiles[m.Slug+".md"] = render.RenderModuleMarkdownWithDiagrams(m, opts.Root, absClaimsDir, anchorsByMod[m.Slug], claimDiagrams[m.Slug])
+		previewFiles[m.Slug+".md"] = render.RenderModuleMarkdownWithLinks(m, opts.Root, absClaimsDir, anchorsByMod[m.Slug], claimDiagrams[m.Slug], claimRefs)
 	}
 	return previewFiles, nil
 }
@@ -460,9 +480,10 @@ func Preview(ctx context.Context, opts Options, format PreviewFormat, w io.Write
 		return Result{}, formatFailureError("build failed during go test; skipped preview", stream)
 	}
 	mods, idx, diagrams, err := model.BuildReportsWithDiagrams(stream.Events, model.BuildOptions{
-		IncludeSourceLines: opts.SourceLines,
-		Markdown:           fmtKind == PreviewMarkdown || !opts.NoMarkdown,
-		RepoRoot:           opts.Root,
+		AllowPartialRequires: true,
+		IncludeSourceLines:   opts.SourceLines,
+		Markdown:             fmtKind == PreviewMarkdown || !opts.NoMarkdown,
+		RepoRoot:             opts.Root,
 	})
 	if err != nil {
 		return Result{}, err

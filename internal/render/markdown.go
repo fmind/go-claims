@@ -212,10 +212,55 @@ func renderMetadataBlock(items []string) []string {
 	return out
 }
 
-func renderClaimMetadata(cl model.ClaimRecord, rootPath, claimsDir string, diagrams []DiagramRef) []string {
+// ClaimRef identifies a claim's owning module and heading anchor for cross-module Requires links.
+type ClaimRef struct {
+	Anchor     string
+	ModuleSlug string
+}
+
+// ComputeClaimRefs maps claimID -> ClaimRef across all modules in the suite.
+func ComputeClaimRefs(mods []model.ModuleReport, anchorsByModule map[string]map[string]string) map[string]ClaimRef {
+	refs := make(map[string]ClaimRef)
+	for _, mod := range mods {
+		modAnchors := anchorsByModule[mod.Slug]
+		for _, cl := range mod.Claims {
+			refs[cl.ID] = ClaimRef{
+				Anchor:     modAnchors[cl.ID],
+				ModuleSlug: mod.Slug,
+			}
+		}
+	}
+	return refs
+}
+
+func formatRequiresMetadataLinks(currentModSlug string, requires []string, claimRefs map[string]ClaimRef) string {
+	links := make([]string, len(requires))
+	for i, reqID := range requires {
+		if ref, ok := claimRefs[reqID]; ok {
+			var target string
+			switch {
+			case ref.ModuleSlug == currentModSlug && ref.Anchor != "":
+				target = "#" + ref.Anchor
+			case ref.Anchor != "":
+				target = EncodeMDLinkPath(ref.ModuleSlug+".md") + "#" + ref.Anchor
+			default:
+				target = EncodeMDLinkPath(ref.ModuleSlug + ".md")
+			}
+			links[i] = "[" + EscapeMDHeading(reqID, false) + "](" + target + ")"
+			continue
+		}
+		links[i] = FormatCodeSpan(reqID, false)
+	}
+	return strings.Join(links, ", ")
+}
+
+func renderClaimMetadata(currentModSlug string, cl model.ClaimRecord, rootPath, claimsDir string, diagrams []DiagramRef, claimRefs map[string]ClaimRef) []string {
 	items := []string{"Status: " + formatStatus(cl.Status)}
 	if src := formatSourceWithQualname(cl.Source, cl.Qualname, rootPath, claimsDir, false); src != "" {
 		items = append(items, "Source: "+src)
+	}
+	if len(cl.Requires) > 0 {
+		items = append(items, "Requires: "+formatRequiresMetadataLinks(currentModSlug, cl.Requires, claimRefs))
 	}
 	if len(cl.Tags) > 0 {
 		spans := make([]string, len(cl.Tags))
@@ -444,7 +489,7 @@ func renderOverviewTable(claims []model.ClaimRecord, anchors map[string]string, 
 	return append(out, table...)
 }
 
-func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string, diagrams []DiagramRef) []string {
+func renderClaim(currentModSlug string, cl model.ClaimRecord, headingLevel, rootPath, claimsDir string, diagrams []DiagramRef, claimRefs map[string]ClaimRef) []string {
 	heading := headingLevel + " " + formatClaimHeadingLabel(cl.IDExplicit, cl.ID, cl.Title, false)
 	lines := []string{"", heading}
 	if cl.Summary != "" {
@@ -458,18 +503,24 @@ func renderClaim(cl model.ClaimRecord, headingLevel, rootPath, claimsDir string,
 		lines = append(lines, renderSingleCase(cl.Cases[0])...)
 	}
 	lines = append(lines, "")
-	return append(lines, renderClaimMetadata(cl, rootPath, claimsDir, diagrams)...)
+	return append(lines, renderClaimMetadata(currentModSlug, cl, rootPath, claimsDir, diagrams, claimRefs)...)
 }
 
 // RenderModuleMarkdown renders deterministic GFM for a single module report without diagram links.
 // When anchors is nil, heading anchors are computed from report.
 func RenderModuleMarkdown(report model.ModuleReport, rootPath, claimsDir string, anchors map[string]string) string {
-	return RenderModuleMarkdownWithDiagrams(report, rootPath, claimsDir, anchors, nil)
+	return RenderModuleMarkdownWithLinks(report, rootPath, claimsDir, anchors, nil, nil)
 }
 
 // RenderModuleMarkdownWithDiagrams renders deterministic GFM for a single module report with optional
 // forward links in each claim's Metadata block to diagram groups proven by that claim.
 func RenderModuleMarkdownWithDiagrams(report model.ModuleReport, rootPath, claimsDir string, anchors map[string]string, claimDiagrams map[string][]DiagramRef) string {
+	return RenderModuleMarkdownWithLinks(report, rootPath, claimsDir, anchors, claimDiagrams, nil)
+}
+
+// RenderModuleMarkdownWithLinks renders deterministic GFM for a single module report with diagram links
+// and cross-module Requires claim links.
+func RenderModuleMarkdownWithLinks(report model.ModuleReport, rootPath, claimsDir string, anchors map[string]string, claimDiagrams map[string][]DiagramRef, claimRefs map[string]ClaimRef) string {
 	lines := []string{
 		"# " + EscapeMDHeading(report.Title, false),
 	}
@@ -491,7 +542,7 @@ func RenderModuleMarkdownWithDiagrams(report model.ModuleReport, rootPath, claim
 
 	unsectioned, sectionOrder, sectionClaims, sectionDescs := model.GroupModuleSections(report.Claims)
 	for _, cl := range unsectioned {
-		lines = append(lines, renderClaim(cl, "##", rootPath, claimsDir, claimDiagrams[cl.ID])...)
+		lines = append(lines, renderClaim(report.Slug, cl, "##", rootPath, claimsDir, claimDiagrams[cl.ID], claimRefs)...)
 	}
 	for _, sec := range sectionOrder {
 		lines = append(lines, "", "## "+EscapeMDHeading(sec, false))
@@ -501,7 +552,7 @@ func RenderModuleMarkdownWithDiagrams(report model.ModuleReport, rootPath, claim
 			}
 		}
 		for _, cl := range sectionClaims[sec] {
-			lines = append(lines, renderClaim(cl, "###", rootPath, claimsDir, claimDiagrams[cl.ID])...)
+			lines = append(lines, renderClaim(report.Slug, cl, "###", rootPath, claimsDir, claimDiagrams[cl.ID], claimRefs)...)
 		}
 	}
 	return strings.Join(lines, "\n") + "\n"

@@ -260,6 +260,87 @@ func renderPackagesMermaid(pf model.PackagesFact) string {
 	return b.String()
 }
 
+func renderRequirementsMermaid(rf model.RequirementsFact) string {
+	if len(rf.Requirements) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("requirementDiagram\n")
+	b.WriteString("  direction LR\n")
+	fmt.Fprintf(&b, "  accTitle: %s\n", safeMermaidLabel(rf.Title, 100, "Claim Requirements"))
+	b.WriteString("  accDescr: Claim specifications grouped by module and connected by verified requirement dependencies.\n")
+
+	usedNames := make(map[string]struct{}, len(rf.Requirements)+len(rf.Modules))
+	allocName := func(base string) string {
+		candidate := base
+		for n := 2; ; n++ {
+			low := strings.ToLower(candidate)
+			if _, taken := usedNames[low]; !taken {
+				usedNames[low] = struct{}{}
+				return candidate
+			}
+			candidate = base + " " + strconv.Itoa(n)
+		}
+	}
+
+	claimNames := make(map[string]string, len(rf.Requirements))
+	for _, req := range rf.Requirements {
+		claimNames[req.ID] = allocName(safeMermaidLabel(req.ID, 64, "req"))
+	}
+
+	modNames := make(map[string]string, len(rf.Modules))
+	for _, mod := range rf.Modules {
+		base := safeMermaidLabel(mod.Title, 48, mod.Slug)
+		if _, collides := usedNames[strings.ToLower(base)]; collides {
+			base = safeMermaidLabel(mod.Title+" ("+mod.Slug+")", 48, mod.Slug)
+		}
+		modNames[mod.Slug] = allocName(base)
+	}
+
+	for _, mod := range rf.Modules {
+		fmt.Fprintf(&b, "  element \"%s\" {\n", modNames[mod.Slug])
+		b.WriteString("    type: \"module\"\n")
+		fmt.Fprintf(&b, "    docref: \"../%s.md\"\n", mod.Slug)
+		b.WriteString("  }\n")
+	}
+
+	var openNames []string
+	for _, req := range rf.Requirements {
+		name := claimNames[req.ID]
+		idLabel := safeMermaidLabel(req.ID, 64, name)
+		rawText := req.Title
+		if req.Status != model.StatusImplemented {
+			rawText = "[" + string(req.Status) + "] " + rawText
+			openNames = append(openNames, name)
+		}
+		textLabel := safeMermaidLabel(rawText, 80, idLabel)
+		fmt.Fprintf(&b, "  requirement \"%s\" {\n", name)
+		fmt.Fprintf(&b, "    id: \"%s\"\n", idLabel)
+		fmt.Fprintf(&b, "    text: \"%s\"\n", textLabel)
+		if req.Status == model.StatusImplemented {
+			b.WriteString("    verifymethod: test\n")
+		}
+		b.WriteString("  }\n")
+	}
+
+	for _, req := range rf.Requirements {
+		if modName, ok := modNames[req.ModuleSlug]; ok {
+			fmt.Fprintf(&b, "  \"%s\" - contains -> \"%s\"\n", modName, claimNames[req.ID])
+		}
+	}
+	for _, edge := range model.RequirementEdges(rf) {
+		fromName, okFrom := claimNames[edge[0]]
+		toName, okTo := claimNames[edge[1]]
+		if okFrom && okTo {
+			fmt.Fprintf(&b, "  \"%s\" - derives -> \"%s\"\n", fromName, toName)
+		}
+	}
+	for _, name := range openNames {
+		fmt.Fprintf(&b, "  style \"%s\" fill:none,stroke-dasharray:5\n", name)
+	}
+	return b.String()
+}
+
 func isUniqueEntityField(e model.EntityFact, fieldName string) bool {
 	if fieldName == "" {
 		return false
@@ -427,9 +508,7 @@ func renderEntitiesMermaid(groupTitle string, entities []model.EntityFact) strin
 	for _, e := range entities {
 		entityID := entityIDFor(e.Namespace, e.Name)
 		fmt.Fprintf(&b, "  %s {\n", entityID)
-		attrCount := 0
 		for _, a := range e.Attributes {
-			attrCount++
 			typeTok := sanitizeERType(a.Type)
 			attrName := sanitizeERAttrName(a.Name)
 			fmt.Fprintf(&b, "    %s %s", typeTok, attrName)
@@ -448,9 +527,6 @@ func renderEntitiesMermaid(groupTitle string, entities []model.EntityFact) strin
 				b.WriteString(` "nullable"`)
 			}
 			b.WriteByte('\n')
-		}
-		if attrCount == 0 {
-			b.WriteString("    string entity \"promoted\"\n")
 		}
 		b.WriteString("  }\n")
 	}

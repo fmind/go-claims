@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/fmind/go-claims/internal/model"
@@ -148,6 +149,10 @@ func loadSnapshotFromClaimsRoot(claimsRoot *os.Root) (model.ReportSnapshot, erro
 		diag = &parsedDiag
 	}
 
+	if err := model.ValidateSnapshotConsistency(modules, diag); err != nil {
+		return model.ReportSnapshot{}, err
+	}
+
 	return model.ReportSnapshot{
 		Diagrams: diag,
 		Index:    idx,
@@ -168,17 +173,12 @@ func verifyIndexDiagramsMatch(summaries []model.DiagramSummary, diag model.Diagr
 		if !ok {
 			return fmt.Errorf("%s lists diagram group %q missing from %s", IndexJSONRel, s.Slug, DiagramsJSONRel)
 		}
-		if len(s.Kinds) != len(g.Kinds) {
-			return fmt.Errorf("%s diagram group %q kinds mismatch %s", IndexJSONRel, s.Slug, DiagramsJSONRel)
-		}
-		gKinds := make(map[string]struct{}, len(g.Kinds))
-		for _, k := range g.Kinds {
-			gKinds[k] = struct{}{}
-		}
-		for _, k := range s.Kinds {
-			if _, exists := gKinds[k]; !exists {
-				return fmt.Errorf("%s diagram group %q kind %q missing from %s", IndexJSONRel, s.Slug, k, DiagramsJSONRel)
-			}
+		sKinds := slices.Clone(s.Kinds)
+		gKinds := slices.Clone(g.Kinds)
+		slices.Sort(sKinds)
+		slices.Sort(gKinds)
+		if !slices.Equal(sKinds, gKinds) {
+			return fmt.Errorf("%s diagram group %q kinds %v mismatch %s kinds %v", IndexJSONRel, s.Slug, sKinds, DiagramsJSONRel, gKinds)
 		}
 	}
 	return nil

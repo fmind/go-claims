@@ -30,6 +30,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeCaseParentHandleGuard`)
+- Requires: [LIFE-CASES](#life-cases-parameterized-cases-roll-up-worst-case-status-precedence)
 - Tags: `lifecycle` `security`
 
 ## LIFE-CASES: Parameterized cases roll up worst-case status precedence
@@ -47,6 +48,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParameterizedCases`)
+- Requires: [LIFE-STATES](#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items)
 - Tags: `lifecycle`
 
 ## LIFE-PARALLEL: Parallel claim tests isolate collectors cleanly under race detection
@@ -61,6 +63,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParallelRaceFree`)
+- Requires: [LIFE-STEPS](#life-steps-nested-steps-notes-and-records-emit-structured-evidence)
 - Tags: `determinism` `lifecycle`
 
 ## LIFE-STATES: Claim statuses fold deterministically into counts and open items
@@ -115,5 +118,6 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeTodoStrictExpectedFailure`)
+- Requires: [LIFE-STATES](#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items)
 - Tags: `lifecycle`
 - Diagrams: [SDK](diagrams/sdk.md)

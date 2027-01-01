@@ -139,6 +139,9 @@ func sanitizeEntityFact(e EntityFact, strict bool, scrubber *sanitize.PathScrubb
 			Type:     atype,
 		})
 	}
+	if len(attrs) == 0 {
+		return EntityFact{}, fmt.Errorf("entity %q requires at least one attribute", name)
+	}
 	if len(e.Relationships) > sanitize.MaxEntityRelationships {
 		return EntityFact{}, fmt.Errorf("entity %q relationships count %d exceeds limit %d", name, len(e.Relationships), sanitize.MaxEntityRelationships)
 	}
@@ -177,6 +180,9 @@ func sanitizeEntityFact(e EntityFact, strict bool, scrubber *sanitize.PathScrubb
 	constraints, err := sanitizeEntityConstraints(e.Constraints, scrubber, secrets)
 	if err != nil {
 		return EntityFact{}, err
+	}
+	if len(constraints) == 0 {
+		return EntityFact{}, fmt.Errorf("entity %q requires at least one verified constraint", name)
 	}
 	var prov []Provenance
 	if strict {

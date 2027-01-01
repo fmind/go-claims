@@ -1,10 +1,10 @@
 # Diagram Views
 
-Grounded Mermaid diagram compilation across boundaries, packages, entities, states, and sequences.
+Grounded Mermaid diagram compilation across boundaries, packages, requirements, entities, states, and sequences.
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
-|     5 |           5 |    0 |       0 |      0 |
+|     6 |           6 |    0 |       0 |      0 |
 
 ## Overview
 
@@ -13,6 +13,7 @@ Grounded Mermaid diagram compilation across boundaries, packages, entities, stat
 | [implemented] | [VIEW-ENTITY-REL](#view-entity-rel-entity-descriptors-verify-keys-and-render-accurate-foreign-key-cardinality) | Entity descriptors verify keys and render accurate foreign-key cardinality | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsEntityKeysAndForeignKeyCardinality`) |
 | [implemented] | [VIEW-GROUNDED](#view-grounded-diagrams-include-only-passing-implemented-claims)                               | Diagrams include only passing implemented claims                           | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsGroundedDiagramExclusion`)           |
 | [implemented] | [VIEW-HTTPSEQ](#view-httpseq-sequences-and-httpseq-adapters-capture-http-flows-and-enforce-bounds)             | Sequences and httpseq adapters capture HTTP flows and enforce bounds       | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsHTTPSeqComposition`)                 |
+| [implemented] | [VIEW-REQUIRES](#view-requires-specrequires-validates-claim-dags-and-emits-requirements-diagrams)              | Spec.Requires validates claim DAGs and emits requirements diagrams         | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsRequirementsGraphAndDiagram`)        |
 | [implemented] | [VIEW-SDK](#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants)                               | Authoring structs enforce slug, ID, and parameter invariants               | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsAuthoringEntitiesAndConstraints`)    |
 | [implemented] | [VIEW-STATES](#view-states-state-machines-verify-terminal-exits-unreached-states-and-closed-sets)              | State machines verify terminal exits, unreached states, and closed sets    | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsStateMachineGuardsAndTerminal`)      |
 
@@ -29,6 +30,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_views_test.go`](../claim_views_test.go) (`TestViewsEntityKeysAndForeignKeyCardinality`)
+- Requires: [VIEW-GROUNDED](#view-grounded-diagrams-include-only-passing-implemented-claims)
 - Tags: `diagrams` `sdk`
 
 ## VIEW-GROUNDED: Diagrams include only passing implemented claims
@@ -43,6 +45,7 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_views_test.go`](../claim_views_test.go) (`TestViewsGroundedDiagramExclusion`)
+- Requires: [LIFE-STATES](lifecycle.md#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items)
 - Tags: `diagrams`
 
 ## VIEW-HTTPSEQ: Sequences and httpseq adapters capture HTTP flows and enforce bounds
@@ -58,7 +61,24 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_views_test.go`](../claim_views_test.go) (`TestViewsHTTPSeqComposition`)
+- Requires: [PRIV-REDACT](privacy.md#priv-redact-secrets-host-paths-comments-and-unsafe-unicode-stay-scrubbed), [VIEW-GROUNDED](#view-grounded-diagrams-include-only-passing-implemented-claims)
 - Tags: `diagrams` `http`
+
+## VIEW-REQUIRES: Spec.Requires validates claim DAGs and emits requirements diagrams
+
+Declaring `Spec.Requires` compiles a deterministic Mermaid `requirementDiagram` in `claims/diagrams/requirements.md` with module containment, `derives` edges, dashed open items, and clickable cross-module links while failing closed on unknown targets, cycles, and `implemented` claims requiring unfinished prerequisites.
+
+Steps:
+
+- [x] accept: compile cross-module Requires DAGs with dashed todo items and clickable traceability links
+- [x] reject: unknown targets, dependency cycles, and implemented claims requiring todo specs
+
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_views_test.go`](../claim_views_test.go) (`TestViewsRequirementsGraphAndDiagram`)
+- Requires: [LIFE-STATES](lifecycle.md#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items), [RPT-PAIRED](reporting.md#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift), [VIEW-SDK](#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants)
+- Tags: `diagrams` `reporting` `sdk`
 
 ## VIEW-SDK: Authoring structs enforce slug, ID, and parameter invariants
 
@@ -71,6 +91,7 @@ Steps:
 - [x] entity: Spec
   - [x] reject: duplicate claim ID
   - [x] reject: blank claim title
+  - [x] reject: self-referential or invalid required claim IDs
 - [x] entity: Case
   - [x] reject: unsupported non-JSON struct params
 
@@ -94,4 +115,5 @@ Metadata:
 
 - Status: [implemented]
 - Source: [`claim_views_test.go`](../claim_views_test.go) (`TestViewsStateMachineGuardsAndTerminal`)
+- Requires: [VIEW-GROUNDED](#view-grounded-diagrams-include-only-passing-implemented-claims)
 - Tags: `diagrams` `sdk`

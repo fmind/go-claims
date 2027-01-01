@@ -1220,3 +1220,103 @@ func TestTruncatedRecordHarvestOverflowFailsClosed(t *testing.T) {
 		t.Fatalf("expected fail-closed harvest overflow error on truncated record, got:\n%s", out)
 	}
 }
+
+func TestSpecRequiresValidationAndNormalization(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"claim_req_test.go": `package demo_test
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "req", Title: "Req"}
+
+func TestBadReqID(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:       "REQ-BAD",
+		Title:    "Invalid required claim ID",
+		Requires: []string{"bad id with spaces"},
+	}, func(c *claims.C) {})
+}
+
+func TestSelfReq(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:       "REQ-SELF",
+		Title:    "Self requirement",
+		Requires: []string{"REQ-SELF"},
+	}, func(c *claims.C) {})
+}
+
+func TestTooManyReqs(t *testing.T) {
+	reqs := make([]string, 33)
+	for i := range reqs {
+		reqs[i] = fmt.Sprintf("DEP-%02d", i)
+	}
+	mod.Test(t, claims.Spec{
+		ID:       "REQ-MANY",
+		Title:    "Too many requirements",
+		Requires: reqs,
+	}, func(c *claims.C) {})
+}
+`,
+	})
+
+	out, code := runGoTestCmd(t, repo, "./...")
+	if code == 0 {
+		t.Fatalf("expected Spec.Requires invalid inputs to fail, got code 0:\n%s", out)
+	}
+	for _, want := range []string{
+		"invalid required claim ID",
+		"cannot require itself",
+		"exceeds limit 32",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in go test output:\n%s", want, out)
+		}
+	}
+
+	// Valid unsorted, duplicate, whitespace-padded Requires normalize to sorted unique IDs.
+	normRepo := writeTempModule(t, map[string]string{
+		"claim_norm_test.go": `package demo_test
+
+import (
+	"testing"
+
+	"github.com/fmind/go-claims"
+)
+
+var mod = claims.Module{Slug: "norm", Title: "Norm"}
+
+func TestCoreBase(t *testing.T) {
+	mod.Test(t, claims.Spec{ID: "CORE-1", Title: "Core base"}, func(c *claims.C) { c.Note("ok") })
+}
+
+func TestAPIBase(t *testing.T) {
+	mod.Test(t, claims.Spec{ID: "API-1", Title: "API base"}, func(c *claims.C) { c.Note("ok") })
+}
+
+func TestNormalizedRequires(t *testing.T) {
+	mod.Test(t, claims.Spec{
+		ID:       "APP-1",
+		Title:    "Normalized requires",
+		Requires: []string{"CORE-1", " API-1 ", "CORE-1"},
+	}, func(c *claims.C) { c.Note("ok") })
+}
+`,
+	})
+	if _, stderr, genCode := runCLICmd(t, normRepo, "generate", "./..."); genCode != 0 {
+		t.Fatalf("generate normalized requires failed (code %d): %s", genCode, stderr)
+	}
+	normJSON, err := os.ReadFile(filepath.Join(normRepo, "claims", "json", "norm.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(normJSON), "\"requires\": [\n        \"API-1\",\n        \"CORE-1\"\n      ]") {
+		t.Fatalf("expected normalized sorted unique requires [API-1, CORE-1] in norm.json:\n%s", normJSON)
+	}
+}

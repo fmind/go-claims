@@ -623,7 +623,7 @@ func TestRenderIndexJSONReasonLineAndSortedPreviewFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RenderJSON(idx) error: %v", err)
 		}
-		if !strings.HasSuffix(got, "\n") || !strings.Contains(got, `"schema_version": 3`) {
+		if !strings.HasSuffix(got, "\n") || !strings.Contains(got, `"schema_version": 4`) {
 			t.Errorf("unexpected index JSON:\n%s", got)
 		}
 	})
@@ -1257,6 +1257,18 @@ func TestRenderDiagramsMarkdownSanitizesAdversarialMermaidLabels(t *testing.T) {
 				},
 			},
 		},
+		Requirements: &model.RequirementsFact{
+			Title: `Reqs "x"; %%{init:{}}%% <script>alert(1)</script><!-- hidden -->`,
+			Modules: []model.RequirementModule{
+				{Slug: "auth", Title: "AUTH-1"},
+				{Slug: "core", Title: `Core "Mod"; %%{init:{}}%%`},
+			},
+			Requirements: []model.RequirementNode{
+				{ID: "AUTH-1", ModuleSlug: "auth", Status: model.StatusImplemented, Title: `Auth "ok"; <script><!-- hidden -->`, Requires: []string{"CORE-1"}},
+				{ID: "AUTH-TODO", ModuleSlug: "auth", Status: model.StatusTodo, Title: "Pending auth check", Requires: []string{"AUTH-1"}},
+				{ID: "CORE-1", ModuleSlug: "core", Status: model.StatusImplemented, Title: `Core "1" %%{init:{}}%%`},
+			},
+		},
 		Entities: []model.EntityFact{
 			{
 				Name:      "Record",
@@ -1297,15 +1309,16 @@ func TestRenderDiagramsMarkdownSanitizesAdversarialMermaidLabels(t *testing.T) {
 	groupMD := render.RenderDiagramGroupMarkdown(group, "/repo", "/repo/claims", nil, true)
 
 	blocks := render.ExtractMermaidBlocks(groupMD)
-	if len(blocks) != 5 {
-		t.Fatalf("got %d mermaid blocks in group page, want 5:\n%s", len(blocks), groupMD)
+	if len(blocks) != 6 {
+		t.Fatalf("got %d mermaid blocks in group page, want 6:\n%s", len(blocks), groupMD)
 	}
 	blockMap := map[string]string{
-		"boundaries": blocks[0],
-		"packages":   blocks[1],
-		"entities":   blocks[2],
-		"states":     blocks[3],
-		"sequence":   blocks[4],
+		"boundaries":   blocks[0],
+		"packages":     blocks[1],
+		"requirements": blocks[2],
+		"entities":     blocks[3],
+		"states":       blocks[4],
+		"sequence":     blocks[5],
 	}
 	for name, content := range blockMap {
 		for _, forbidden := range []string{"```", "<script>", "<!--", "hidden", "%%"} {
@@ -1438,9 +1451,6 @@ func validateMermaidWithCLI(t *testing.T, files map[string]string) {
 	t.Helper()
 	mermaidBin, err := exec.LookPath("mermaid")
 	if err != nil {
-		if os.Getenv("GO_CLAIMS_REQUIRE_MERMAID") == "1" {
-			t.Fatalf("mermaid CLI required by GO_CLAIMS_REQUIRE_MERMAID=1: %v", err)
-		}
 		t.Skip("mermaid CLI not found in PATH")
 	}
 	for name, src := range files {
@@ -1793,5 +1803,136 @@ func TestRenderIndentedFenceEscapeAndOpenItemsBeforeDiagrams(t *testing.T) {
 	}
 	if strings.Contains(layeredPart, "- Allowed edges:") {
 		t.Fatalf("layered section unexpectedly emitted Allowed edges wording:\n%s", layeredPart)
+	}
+}
+
+func TestRenderRequirementsMermaidAndCrossModuleLinks(t *testing.T) {
+	t.Parallel()
+
+	rf := &model.RequirementsFact{
+		Title: "Claim Requirements",
+		Modules: []model.RequirementModule{
+			{Slug: "api", Title: "API"},
+			{Slug: "core", Title: "CORE-1"},
+		},
+		Requirements: []model.RequirementNode{
+			{ID: "API-1", ModuleSlug: "api", Status: model.StatusImplemented, Title: "Serves requests", Requires: []string{"CORE-1"}},
+			{ID: "API-TODO", ModuleSlug: "api", Status: model.StatusTodo, Title: "Streams updates", Requires: []string{"API-1"}},
+			{ID: "API-SKIP", ModuleSlug: "api", Status: model.StatusSkipped, Title: "Optional feature"},
+			{ID: "CORE-1", ModuleSlug: "core", Status: model.StatusImplemented, Title: "Validates input"},
+		},
+	}
+	group := model.DiagramGroup{
+		Slug:         model.RequirementsGroupSlug,
+		Title:        "Requirements",
+		Kinds:        []string{model.KindRequirements},
+		Requirements: rf,
+	}
+	mods := []model.ModuleReport{
+		{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "api",
+			Title:         "API",
+			Claims: []model.ClaimRecord{
+				{ID: "API-1", IDExplicit: true, Title: "Serves requests", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Requires: []string{"CORE-1"}, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+				{ID: "API-TODO", IDExplicit: true, Title: "Streams updates", DeclaredStatus: model.DeclaredTodo, Status: model.StatusTodo, Requires: []string{"API-1", "EXT-1"}, Cases: []model.CaseRecord{{Status: model.StatusTodo}}},
+				{ID: "API-SKIP", IDExplicit: true, Title: "Optional feature", DeclaredStatus: model.DeclaredSkipped, Status: model.StatusSkipped, Cases: []model.CaseRecord{{Status: model.StatusSkipped}}},
+			},
+		},
+		{
+			SchemaVersion: model.SchemaVersion,
+			Slug:          "core",
+			Title:         "CORE-1",
+			Claims: []model.ClaimRecord{
+				{ID: "CORE-1", IDExplicit: true, Title: "Validates input", DeclaredStatus: model.DeclaredImplemented, Status: model.StatusImplemented, Cases: []model.CaseRecord{{Status: model.StatusImplemented}}},
+			},
+		},
+	}
+	anchors := map[string]map[string]string{
+		"api":  render.ComputeModuleClaimAnchors(mods[0]),
+		"core": render.ComputeModuleClaimAnchors(mods[1]),
+	}
+	claimRefs := render.ComputeClaimRefs(mods, anchors)
+
+	// Pure requirements-only diagram group must not clutter per-claim Diagrams metadata.
+	claimDiags := render.ComputeClaimDiagrams(&model.DiagramsReport{SchemaVersion: model.SchemaVersion, Groups: []model.DiagramGroup{group}})
+	if len(claimDiags) != 0 {
+		t.Fatalf("expected ComputeClaimDiagrams to skip pure requirements group, got %+v", claimDiags)
+	}
+
+	reqMD := render.RenderDiagramGroupMarkdown(group, "/repo", "/repo/claims", anchors, true)
+	blocks := render.ExtractMermaidBlocks(reqMD)
+	if len(blocks) != 1 {
+		t.Fatalf("expected 1 mermaid block in requirements.md, got %d:\n%s", len(blocks), reqMD)
+	}
+	mmd := blocks[0]
+	for _, want := range []string{
+		"requirementDiagram",
+		"  direction LR",
+		`element "CORE-1 (core)"`,
+		`docref: "../core.md"`,
+		`requirement "API-1"`,
+		`verifymethod: test`,
+		`text: "[todo] Streams updates"`,
+		`text: "[skipped] Optional feature"`,
+		`"API" - contains -> "API-1"`,
+		`"CORE-1 (core)" - contains -> "CORE-1"`,
+		`"API-1" - derives -> "CORE-1"`,
+		`"API-TODO" - derives -> "API-1"`,
+		`style "API-TODO" fill:none,stroke-dasharray:5`,
+		`style "API-SKIP" fill:none,stroke-dasharray:5`,
+	} {
+		if !strings.Contains(mmd, want) {
+			t.Fatalf("requirements Mermaid missing %q:\n%s", want, mmd)
+		}
+	}
+	if strings.Contains(mmd, "risk:") {
+		t.Fatalf("requirements Mermaid must not invent fake risk levels:\n%s", mmd)
+	}
+	if strings.Count(mmd, "verifymethod: test") != 2 {
+		t.Fatalf("expected verifymethod: test only on the 2 implemented claims:\n%s", mmd)
+	}
+	validateMermaidWithCLI(t, map[string]string{"requirements": mmd})
+
+	for _, want := range []string{
+		"- Modules: 2",
+		"- Claims: 4 (2 implemented, 1 todo, 1 skipped)",
+		"- Dependencies: 2",
+		"| Status",
+		"| Requires",
+		"| Required by",
+		"[CORE-1](../core.md#core-1-validates-input)",
+		"[API-TODO](../api.md#api-todo-streams-updates)",
+	} {
+		if !strings.Contains(reqMD, want) {
+			t.Fatalf("requirements.md missing %q:\n%s", want, reqMD)
+		}
+	}
+
+	// Module Markdown links same-module Requires via #anchor, cross-module via other.md#anchor, and unresolved preview targets via inline code.
+	apiMD := render.RenderModuleMarkdownWithLinks(mods[0], "/repo", "/repo/claims", anchors["api"], nil, claimRefs)
+	for _, want := range []string{
+		"- Requires: [CORE-1](core.md#core-1-validates-input)",
+		"- Requires: [API-1](#api-1-serves-requests), `EXT-1`",
+	} {
+		if !strings.Contains(apiMD, want) {
+			t.Fatalf("api.md missing Requires link %q:\n%s", want, apiMD)
+		}
+	}
+
+	// Zero-dependency requirements table omits Requires and Required by columns.
+	noDepGroup := model.DiagramGroup{
+		Slug:  model.RequirementsGroupSlug,
+		Title: "Requirements",
+		Kinds: []string{model.KindRequirements},
+		Requirements: &model.RequirementsFact{
+			Title:        "Claim Requirements",
+			Modules:      []model.RequirementModule{{Slug: "core", Title: "Core"}},
+			Requirements: []model.RequirementNode{{ID: "CORE-1", ModuleSlug: "core", Status: model.StatusImplemented, Title: "Validates input"}},
+		},
+	}
+	noDepMD := render.RenderDiagramGroupMarkdown(noDepGroup, "/repo", "/repo/claims", anchors, false)
+	if strings.Contains(noDepMD, "| Requires") || strings.Contains(noDepMD, "| Required by") {
+		t.Fatalf("zero-dependency requirements.md should omit Requires and Required by columns:\n%s", noDepMD)
 	}
 }

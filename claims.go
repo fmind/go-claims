@@ -110,6 +110,7 @@ type Spec struct {
 	Status      Status
 	Reason      string
 	Tags        []string
+	Requires    []string
 }
 
 // Case configures one sub-case inside a parameterized claim test.
@@ -134,6 +135,7 @@ type claimMeta struct {
 	idExplicit  bool
 	title       string
 	summary     string
+	requires    []string
 	source      *model.SourceLocation
 	repoRoot    string
 	qualname    string
@@ -223,6 +225,13 @@ func buildClaimMeta(tName string, mod Module, sec *Section, spec Spec, callerFil
 	if title == "" {
 		return claimMeta{}, errors.New("Spec.Title is empty after sanitization")
 	}
+	requires, err := sanitize.SanitizeRequires(spec.Requires)
+	if err != nil {
+		return claimMeta{}, err
+	}
+	if slices.Contains(requires, claimID) {
+		return claimMeta{}, fmt.Errorf("claim %q cannot require itself", claimID)
+	}
 
 	return claimMeta{
 		moduleSlug:  modSlug,
@@ -234,6 +243,7 @@ func buildClaimMeta(tName string, mod Module, sec *Section, spec Spec, callerFil
 		idExplicit:  idExplicit,
 		title:       title,
 		summary:     sanitize.SanitizeDocstring(spec.Description, scrubber),
+		requires:    requires,
 		source:      &model.SourceLocation{Path: relSource, Line: callerLine},
 		repoRoot:    repoRoot,
 		qualname:    tName,
@@ -510,6 +520,7 @@ func emitEvent(t *testing.T, c *C, status model.ClaimStatus, rawReason string) {
 		Qualname:           c.meta.qualname,
 		Reason:             reasonPtr,
 		Records:            c.col.freezeRecords(),
+		Requires:           c.meta.requires,
 		Section:            c.meta.section,
 		SectionDescription: c.meta.sectionDesc,
 		Semantics:          sem,

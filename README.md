@@ -8,16 +8,17 @@
 
 Turn Go black-box acceptance tests into execution-grounded living specifications and high-level diagrams that never go stale.
 
-Code is for details and `claims/` is for high-level understanding. Ordinary `go test` suites produce verified behavioral specs, Schema v3 JSON contracts, and GitHub-safe Mermaid diagrams without `TestMain` boilerplate.
+Code is for details and `claims/` is for high-level understanding. Ordinary `go test` suites produce verified behavioral specs, Schema v4 JSON contracts, and GitHub-safe Mermaid diagrams without `TestMain` boilerplate.
 
 ## Features
 
 - **Zero declarative theater**: Every system boundary, package layer, entity key, state transition, and sequence message must execute and pass before entering `claims/`.
+- **Requirements traceability**: Link claims across modules with `Spec.Requires` to validate acyclic grounded prerequisites and compile `claims/diagrams/requirements.md` automatically.
 - **Small composable core**: Derive domain helpers in plain Go from pure positive and negative rules plus reusable view descriptors, with optional `packages` and `httpseq` adapters.
 - **Strict spec-first lifecycle**: Track `implemented`, `todo`, `skipped`, and `broken` contracts, failing loudly the moment a planned `todo` spec unexpectedly passes.
-- **Deterministic and stdlib-only**: Emit byte-identical Markdown, Mermaid, and [Schema v3 JSON](report/schemas/v3.json) with zero external dependencies (`CGO_ENABLED=0`), eager secret scrubbing, and `os.Root`-confined writes.
+- **Deterministic and stdlib-only**: Emit byte-identical Markdown, Mermaid, and [Schema v4 JSON](report/schemas/v4.json) with zero external dependencies (`CGO_ENABLED=0`), eager secret scrubbing, and `os.Root`-confined writes.
 
-Browse live dogfood output in [claims/README.md](claims/README.md) (including [system](claims/diagrams/system.md), [packages](claims/diagrams/packages.md), and [SDK](claims/diagrams/sdk.md)) and [claims/CONTEXT.md](claims/CONTEXT.md).
+Browse live dogfood output in [claims/README.md](claims/README.md) (including [requirements](claims/diagrams/requirements.md), [system](claims/diagrams/system.md), [packages](claims/diagrams/packages.md), and [SDK](claims/diagrams/sdk.md)) and [claims/CONTEXT.md](claims/CONTEXT.md).
 
 ## Install
 
@@ -113,8 +114,8 @@ Put `go-claims` flags before `--` and extra `go test` flags after `--`. Run `go 
 Generated layout under `claims/` (everything is mechanical except hand-written `claims/CONTEXT.md`):
 
 - `claims/README.md`: Zero-Mermaid index with lead summary from `CONTEXT.md`, status counts, modules, **Open Items**, diagram groups, and tags.
-- `claims/<slug>.md` and `claims/json/<slug>.json`: Per-module behavioral specs matching [Draft 2020-12 JSON Schema v3](report/schemas/v3.json).
-- `claims/diagrams/<group>.md`: Focused Mermaid diagram pages (boundaries, packages, entities, states, and sequences) linked back to proving claims.
+- `claims/<slug>.md` and `claims/json/<slug>.json`: Per-module behavioral specs matching [Draft 2020-12 JSON Schema v4](report/schemas/v4.json).
+- `claims/diagrams/<group>.md`: Focused Mermaid diagram pages (boundaries, packages, requirements, entities, states, and sequences) linked back to claims.
 
 See [pkg.go.dev](https://pkg.go.dev/github.com/fmind/go-claims) for the Go SDK (including programmatic `report`, `packages`, and `httpseq` subpackages) and [skills/go-claims/SKILL.md](skills/go-claims/SKILL.md) for view recipes, plain Go helper patterns, and authoring rules.
 
