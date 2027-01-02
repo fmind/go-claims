@@ -386,3 +386,84 @@ func TestRptDeterminismAcrossShuffle(t *testing.T) {
 		})
 	})
 }
+
+func TestRptCoverageDiagnosticsAndScalingWarnings(t *testing.T) {
+	t.Parallel()
+
+	modReporting.Test(t, claims.Spec{
+		ID:          "RPT-DIAGNOSTICS",
+		Title:       "Single-pass CLI surfaces coverage, failure diagnostics, and scaling warnings",
+		Description: "Passing `-cover` prints per-package coverage lines in plain mode and JSON summaries without altering `-test-json`, failing tests print bounded scrubbed diagnostics to stderr, and oversized reports or omitted dependency diagrams emit non-fatal scaling warnings.",
+		Tags:        []string{"cli", "reporting"},
+		Requires:    []string{"RPT-PAIRED"},
+	}, func(c *claims.C) {
+		c.Step("Print package coverage lines in plain mode and bounded diagnostics on failing runs", func() {
+			repo := writeTempModule(c, map[string]string{
+				"calc.go": "package demo\n\nfunc Inc(n int) int { return n + 1 }\n",
+				"claim_calc_test.go": `package demo_test
+
+import (
+	"testing"
+
+	"example.com/demo"
+	"github.com/fmind/go-claims"
+)
+
+func TestCalcInc(t *testing.T) {
+	(claims.Module{Title: "Calc"}).Test(t, claims.Spec{ID: "CALC-1", Title: "Increments values"}, func(c *claims.C) {
+		if demo.Inc(1) != 2 {
+			c.Fatal("wrong sum")
+		}
+	})
+}
+`,
+			})
+			genOut, genErr, code := runCLICmd(c, repo, "generate", "./...", "--", "-cover")
+			if code != 0 || genErr != "" || !strings.Contains(genOut, "coverage: 100.0% of statements") {
+				c.Fatalf("generate -cover got code=%d out=%q err=%q", code, genOut, genErr)
+			}
+			chkOut, chkErr, code := runCLICmd(c, repo, "check", "./...", "--", "-cover")
+			if code != 0 || chkErr != "" || !strings.Contains(chkOut, "coverage: 100.0% of statements") {
+				c.Fatalf("check -cover got code=%d out=%q err=%q", code, chkOut, chkErr)
+			}
+
+			failRepo := writeTempModule(c, map[string]string{
+				"claim_fail_test.go": `package fail_test
+
+import (
+	"testing"
+
+	"github.com/fmind/go-claims"
+)
+
+func TestFailingContext(t *testing.T) {
+	(claims.Module{Title: "Fail"}).Test(t, claims.Spec{ID: "FAIL-1", Title: "Fails with details"}, func(c *claims.C) {
+		c.Log("diagnostic-context-line")
+		c.Fatalf("expected 1, got 2")
+	})
+}
+`,
+			})
+			_, failErr, failCode := runCLICmd(c, failRepo, "check", "./...")
+			if failCode == 0 || !strings.Contains(failErr, "diagnostic-context-line") || !strings.Contains(failErr, "expected 1, got 2") {
+				c.Fatalf("failing check expected diagnostics in stderr, got code=%d err=%q", failCode, failErr)
+			}
+		})
+
+		c.Step("Emit non-fatal scaling warnings when reports exceed size budgets or omit diagrams", func() {
+			repo := writeFixtureModule(c, "reporting_paired", nil)
+			res, err := report.Generate(c.Context(), report.Options{
+				Root:             repo,
+				MaxMarkdownBytes: 64,
+				MaxJSONBytes:     64,
+			})
+			if err != nil {
+				c.Fatalf("generate with low warning budgets should stay non-fatal: %v", err)
+			}
+			joined := strings.Join(res.Warnings, "\n")
+			if !strings.Contains(joined, "alpha.md is ") || !strings.Contains(joined, "json/alpha.json is ") || !strings.Contains(joined, "split claims across focused claim_<domain>_test.go modules") {
+				c.Fatalf("expected non-fatal size warnings with split advice, got: %v", res.Warnings)
+			}
+		})
+	})
+}

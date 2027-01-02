@@ -1395,7 +1395,11 @@ func TestRejectMeta(t *testing.T) {
 			if aerr != nil {
 				t.Fatalf("Analyze repeat failed: %v", aerr)
 			}
-			if !slices.Equal(res.DirectEdges, again.DirectEdges) || !slices.Equal(res.ExternalDeps, again.ExternalDeps) {
+			if !slices.EqualFunc(res.DirectEdges, again.DirectEdges, func(a, b packages.EdgeRule) bool {
+				return a.From == b.From && a.To == b.To && slices.Equal(a.Except, b.Except)
+			}) || !slices.EqualFunc(res.ExternalDeps, again.ExternalDeps, func(a, b packages.EdgeRule) bool {
+				return a.From == b.From && a.To == b.To && slices.Equal(a.Except, b.Except)
+			}) {
 				t.Fatalf("Analyze edges nondeterministic: first=%+v repeat=%+v", res.DirectEdges, again.DirectEdges)
 			}
 		}
@@ -1565,7 +1569,9 @@ var _ = plan9pkg.X
 		excSpec.LayerExceptions = []packages.EdgeRule{{From: "internal/legacy", To: "internal/app"}}
 		if res, err := packages.Analyze(t.Context(), excSpec); err != nil {
 			t.Fatalf("Analyze(with LayerExceptions) failed: %v", err)
-		} else if !slices.Contains(res.DirectEdges, packages.EdgeRule{From: "internal/legacy", To: "internal/app"}) {
+		} else if !slices.ContainsFunc(res.DirectEdges, func(e packages.EdgeRule) bool {
+			return e.From == "internal/legacy" && e.To == "internal/app"
+		}) {
 			t.Fatalf("Analyze(with LayerExceptions) missing excepted edge: %+v", res.DirectEdges)
 		}
 
@@ -1668,6 +1674,200 @@ var _ = plan9pkg.X
 			},
 		}); err == nil || !strings.Contains(err.Error(), "log: forbidden transitive dependency log -> log") {
 			t.Fatalf("expected ForbidDeps to catch ./log importing stdlib log, got %v", err)
+		}
+	})
+}
+
+func TestPackagesEdgeRuleExceptAndUnusedIgnorePackages(t *testing.T) {
+	t.Parallel()
+
+	writeMod := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if _, hasMod := files["go.mod"]; !hasMod {
+			files["go.mod"] = "module example.com/exceptdemo\n\ngo 1.27\n"
+		}
+		for rel, content := range files {
+			full := filepath.Join(dir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	t.Run("ForbidImports and ForbidDeps honor Except and emit compact policy labels", func(t *testing.T) {
+		t.Parallel()
+		root := writeMod(t, map[string]string{
+			"cmd/www/main.go":            "package main\nimport _ \"example.com/exceptdemo/internal/server\"\nfunc main() {}\n",
+			"cmd/ops/main.go":            "package main\nimport _ \"example.com/exceptdemo/internal/ops/deploy\"\nfunc main() {}\n",
+			"internal/server/server.go":  "package server\nfunc Serve() {}\n",
+			"internal/ops/ops.go":        "package ops\nimport _ \"os/exec\"\nfunc Run() {}\n",
+			"internal/ops/deploy/dep.go": "package deploy\nimport _ \"example.com/exceptdemo/internal/ops\"\nfunc Deploy() {}\n",
+			"claim_unused_root_test.go":  "package demo_test\n",
+		})
+
+		res, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir: root,
+			ForbidImports: []packages.EdgeRule{
+				{From: "*", Except: []string{"internal/ops/..."}, To: "os/exec"},
+			},
+			ForbidDeps: []packages.EdgeRule{
+				{From: "*", Except: []string{"cmd/ops", "internal/ops/..."}, To: "internal/ops/..."},
+			},
+			Layers: []packages.Layer{
+				{Level: 2, Name: "Entrypoints", Packages: []string{"cmd/www", "cmd/ops"}},
+				{Level: 1, Name: "App", Packages: []string{"internal/server", "internal/ops/deploy"}},
+				{Level: 0, Name: "Core", Packages: []string{"internal/ops"}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Analyze(Except) unexpected error: %v", err)
+		}
+		wantPolicies := []string{
+			"forbid * (except internal/ops/...) -> os/exec",
+			"forbid deps * (except cmd/ops, internal/ops/...) -> internal/ops/...",
+			"strict acyclic layers",
+		}
+		if !slices.Equal(res.Policies, wantPolicies) {
+			t.Fatalf("Policies = %v, want %v", res.Policies, wantPolicies)
+		}
+
+		// Non-excluded package importing os/exec still fails closed.
+		if err := os.WriteFile(filepath.Join(root, "internal/server/server.go"), []byte("package server\nimport _ \"os/exec\"\nfunc Serve() {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir: root,
+			ForbidImports: []packages.EdgeRule{
+				{From: "*", Except: []string{"internal/ops/..."}, To: "os/exec"},
+			},
+			Layers: []packages.Layer{
+				{Level: 2, Name: "Entrypoints", Packages: []string{"cmd/www", "cmd/ops"}},
+				{Level: 1, Name: "App", Packages: []string{"internal/server", "internal/ops/deploy"}},
+				{Level: 0, Name: "Core", Packages: []string{"internal/ops"}},
+			},
+		}); err == nil || !strings.Contains(err.Error(), "forbidden import internal/server -> os/exec") {
+			t.Fatalf("expected non-excluded os/exec import failure, got %v", err)
+		}
+	})
+
+	t.Run("AllowExternal honors Except", func(t *testing.T) {
+		t.Parallel()
+		extDir := writeMod(t, map[string]string{
+			"go.mod": "module example.com/extpkg\n\ngo 1.27\n",
+			"ext.go": "package extpkg\nconst OK = 1\n",
+		})
+		root := writeMod(t, map[string]string{
+			"go.mod":              "module example.com/aex\n\ngo 1.27\n\nrequire example.com/extpkg v0.0.0\n\nreplace example.com/extpkg => " + filepath.ToSlash(extDir) + "\n",
+			"internal/ok/ok.go":   "package ok\nimport _ \"example.com/extpkg\"\n",
+			"internal/bad/bad.go": "package bad\nimport _ \"example.com/extpkg\"\n",
+		})
+		if _, err := packages.Analyze(t.Context(), packages.Spec{
+			RootDir: root,
+			AllowExternal: []packages.EdgeRule{
+				{From: "internal/...", Except: []string{"internal/bad"}, To: "example.com/extpkg"},
+			},
+			Layers: []packages.Layer{{Level: 0, Packages: []string{"internal/..."}}},
+		}); err == nil || !strings.Contains(err.Error(), "disallowed external import internal/bad -> example.com/extpkg") {
+			t.Fatalf("expected AllowExternal Except to reject internal/bad, got %v", err)
+		}
+	})
+
+	t.Run("rejects invalid, unmatched, or unsupported Except and unused IgnorePackages", func(t *testing.T) {
+		t.Parallel()
+		root := writeMod(t, map[string]string{
+			"internal/app/app.go": "package app\nfunc Run() {}\n",
+		})
+		for _, tc := range []struct {
+			name string
+			spec packages.Spec
+			want string
+		}{
+			{
+				name: "Except wildcard star",
+				spec: packages.Spec{
+					RootDir:       root,
+					ForbidImports: []packages.EdgeRule{{From: "*", Except: []string{"*"}, To: "os/exec"}},
+				},
+				want: "must be an exact path or end in '/...'",
+			},
+			{
+				name: "Except whole module ./...",
+				spec: packages.Spec{
+					RootDir:       root,
+					ForbidImports: []packages.EdgeRule{{From: "*", Except: []string{"./..."}, To: "os/exec"}},
+				},
+				want: "cannot exclude the entire module",
+			},
+			{
+				name: "Except on exact package rejected",
+				spec: packages.Spec{
+					RootDir:       root,
+					ForbidImports: []packages.EdgeRule{{From: "internal/app", Except: []string{"internal/app/..."}, To: "os/exec"}},
+				},
+				want: "Except requires wildcard or '/...' From pattern",
+			},
+			{
+				name: "Except leading slash rejected",
+				spec: packages.Spec{
+					RootDir:       root,
+					ForbidImports: []packages.EdgeRule{{From: "*", Except: []string{"/internal/app"}, To: "os/exec"}},
+				},
+				want: "invalid ForbidImports Except path",
+			},
+			{
+				name: "Except equals From",
+				spec: packages.Spec{
+					RootDir:       root,
+					ForbidImports: []packages.EdgeRule{{From: "internal/...", Except: []string{"internal/..."}, To: "os/exec"}},
+				},
+				want: "cannot equal or cover From",
+			},
+			{
+				name: "Except outside From",
+				spec: packages.Spec{
+					RootDir:       root,
+					ForbidImports: []packages.EdgeRule{{From: "internal/...", Except: []string{"cmd/ops"}, To: "os/exec"}},
+				},
+				want: "not within From",
+			},
+			{
+				name: "Except on LayerExceptions unsupported",
+				spec: packages.Spec{
+					RootDir:         root,
+					Layers:          []packages.Layer{{Level: 0, Packages: []string{"internal/app"}}},
+					LayerExceptions: []packages.EdgeRule{{From: "*", Except: []string{"internal/app"}, To: "internal/app"}},
+				},
+				want: "LayerExceptions does not support Except",
+			},
+			{
+				name: "Except typo matches zero packages",
+				spec: packages.Spec{
+					RootDir:       root,
+					ForbidImports: []packages.EdgeRule{{From: "*", Except: []string{"internal/typo"}, To: "os/exec"}},
+				},
+				want: `ForbidImports Except pattern "internal/typo" matched zero packages`,
+			},
+			{
+				name: "unused IgnorePackages fails closed",
+				spec: packages.Spec{
+					RootDir:        root,
+					IgnorePackages: []string{"."},
+					Layers:         []packages.Layer{{Level: 0, Packages: []string{"internal/app"}}},
+				},
+				want: `IgnorePackages entry "." matched zero packages`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if _, err := packages.Analyze(t.Context(), tc.spec); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("%s: err = %v, want substring %q", tc.name, err, tc.want)
+				}
+			})
 		}
 	})
 }

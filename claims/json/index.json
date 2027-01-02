@@ -1,10 +1,10 @@
 {
   "counts": {
     "broken": 0,
-    "implemented": 27,
+    "implemented": 28,
     "skipped": 0,
     "todo": 0,
-    "total": 27
+    "total": 28
   },
   "diagrams": [
     {
@@ -84,10 +84,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 6,
+        "implemented": 7,
         "skipped": 0,
         "todo": 0,
-        "total": 6
+        "total": 7
       },
       "json": "json/reporting.json",
       "markdown": "reporting.md",
@@ -141,10 +141,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 6,
+        "implemented": 7,
         "skipped": 0,
         "todo": 0,
-        "total": 6
+        "total": 7
       },
       "tag": "cli"
     },
@@ -211,10 +211,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 8,
+        "implemented": 9,
         "skipped": 0,
         "todo": 0,
-        "total": 8
+        "total": 9
       },
       "tag": "reporting"
     },

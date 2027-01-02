@@ -121,7 +121,11 @@
             },
             {
               "status": "passed",
-              "title": "accept: explicit peer imports and layer exceptions pass cleanly"
+              "title": "accept: explicit peer imports, layer exceptions, and Except rules pass cleanly"
+            },
+            {
+              "status": "passed",
+              "title": "reject: unused IgnorePackages and unmatched Except patterns"
             }
           ]
         }

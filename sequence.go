@@ -19,6 +19,8 @@ type SequenceSpec struct {
 
 // Sequence records single-branch, execution-grounded sequence messages between participants.
 // Build protocol adapters (such as HTTP, MCP, gRPC, or CLI) cleanly on top of [Sequence.Call].
+// A nil *Sequence is safe to use as a no-op across [Sequence.Call], [Sequence.Stop],
+// [Sequence.Redact], and [Sequence.Harvest].
 type Sequence struct {
 	c        *C
 	group    string
@@ -96,7 +98,8 @@ func (s *Sequence) snapshot(scrubber *sanitize.PathScrubber, secrets map[string]
 
 // Stop freezes the sequence so subsequent [Sequence.Call] invocations become no-ops
 // without incrementing omitted message counts. In-flight calls still complete cleanly
-// and [Sequence.Redact] remains active for the lifetime of the claim.
+// and [Sequence.Redact] remains active for the lifetime of the claim. Calling Stop on
+// a nil *Sequence is a safe no-op.
 func (s *Sequence) Stop() {
 	if s == nil || s.disabled {
 		return
@@ -134,7 +137,8 @@ func (s *Sequence) Harvest(values ...any) {
 
 // Call records an outgoing call message (from ->>+ to : message) and returns an idempotent
 // completion callback that records the matching return (to -->> from : outcome) or failed
-// return (to --x from : outcome) when err is non-nil.
+// return (to --x from : outcome) when err is non-nil. Calling Call on a nil *Sequence is
+// a safe no-op returning an empty completion callback.
 //
 // When err is non-nil, its contents are harvested for secret redaction and outcome overrides
 // err.Error() if non-empty. Call is the single composable bracket primitive for building

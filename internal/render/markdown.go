@@ -15,7 +15,10 @@ import (
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
-const maxPaddedTableBytes = 256 << 10
+const (
+	maxPaddedRowWidth   = 240
+	maxPaddedTableBytes = 256 << 10
+)
 
 func formatStatus(status model.ClaimStatus) string {
 	return "[" + string(status) + "]"
@@ -48,7 +51,7 @@ func renderTable(headers []string, rows [][]string, rightAlign map[int]bool) []s
 		}
 		rowWidth += widths[i]
 	}
-	if (len(rows)+2)*rowWidth > maxPaddedTableBytes {
+	if rowWidth > maxPaddedRowWidth || (len(rows)+2)*rowWidth > maxPaddedTableBytes {
 		return renderCompactTable(headers, rows, rightAlign)
 	}
 	formatRow := func(cells []string, padRight bool) string {

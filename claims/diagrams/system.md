@@ -18,11 +18,11 @@ flowchart LR
   style ext_go_test_list_mod fill:none,stroke-dasharray:5 3
 ```
 
-| Kind       | Name           | Peer                 | Transport    | Capabilities                                                        | Proven by                                                                                                                                                                                                                |
-| ---------- | -------------- | -------------------- | ------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `inbound`  | CLI            | Developer / CI       | `CLI`        | `check`, `diff`, `generate`, `help`, `preview`, `schema`, `version` | [ARCH-BOUNDARIES](../architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts), [SEC-PARTIAL](../security.md#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims) |
-| `outbound` | Go Toolchain   | go test / list / mod | `subprocess` |                                                                     | [ARCH-BOUNDARIES](../architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts), [SEC-PARTIAL](../security.md#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims) |
-| `store`    | Claims Storage | Local Repository     | `os.Root`    |                                                                     | [ARCH-BOUNDARIES](../architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts), [SEC-CONFINE](../security.md#sec-confine-storage-stays-confined-via-osroot-and-rejects-tampering)       |
+| Kind | Name | Peer | Transport | Capabilities | Proven by |
+| --- | --- | --- | --- | --- | --- |
+| `inbound` | CLI | Developer / CI | `CLI` | `check`, `diff`, `generate`, `help`, `preview`, `schema`, `version` | [ARCH-BOUNDARIES](../architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts), [SEC-PARTIAL](../security.md#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims) |
+| `outbound` | Go Toolchain | go test / list / mod | `subprocess` |  | [ARCH-BOUNDARIES](../architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts), [SEC-PARTIAL](../security.md#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims) |
+| `store` | Claims Storage | Local Repository | `os.Root` |  | [ARCH-BOUNDARIES](../architecture.md#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts), [SEC-CONFINE](../security.md#sec-confine-storage-stays-confined-via-osroot-and-rejects-tampering) |
 
 ### Verified Rules
 

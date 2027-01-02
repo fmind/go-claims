@@ -8,14 +8,14 @@ Spec-first lifecycle transitions, strict todo execution, parameterized cases, ne
 
 ## Overview
 
-| Status        | ID                                                                                                     | Title                                                                | Source                                                                                        |
-| ------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| [implemented] | [LIFE-CASE-GUARD](#life-case-guard-parameterized-claims-reject-evidence-recorded-on-the-parent-handle) | Parameterized claims reject evidence recorded on the parent handle   | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeCaseParentHandleGuard`)     |
-| [implemented] | [LIFE-CASES](#life-cases-parameterized-cases-roll-up-worst-case-status-precedence)                     | Parameterized cases roll up worst-case status precedence             | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParameterizedCases`)        |
-| [implemented] | [LIFE-PARALLEL](#life-parallel-parallel-claim-tests-isolate-collectors-cleanly-under-race-detection)   | Parallel claim tests isolate collectors cleanly under race detection | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParallelRaceFree`)          |
-| [implemented] | [LIFE-STATES](#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items)           | Claim statuses fold deterministically into counts and open items     | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStatesAndOpenItems`)        |
-| [implemented] | [LIFE-STEPS](#life-steps-nested-steps-notes-and-records-emit-structured-evidence)                      | Nested steps, notes, and records emit structured evidence            | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStepsAndNestedRecording`)   |
-| [implemented] | [LIFE-TODO](#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted)                    | Planned todo claims enforce expected failure until promoted          | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeTodoStrictExpectedFailure`) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [LIFE-CASE-GUARD](#life-case-guard-parameterized-claims-reject-evidence-recorded-on-the-parent-handle) | Parameterized claims reject evidence recorded on the parent handle | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeCaseParentHandleGuard`) |
+| [implemented] | [LIFE-CASES](#life-cases-parameterized-cases-roll-up-worst-case-status-precedence) | Parameterized cases roll up worst-case status precedence | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParameterizedCases`) |
+| [implemented] | [LIFE-PARALLEL](#life-parallel-parallel-claim-tests-isolate-collectors-cleanly-under-race-detection) | Parallel claim tests isolate collectors cleanly under race detection | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeParallelRaceFree`) |
+| [implemented] | [LIFE-STATES](#life-states-claim-statuses-fold-deterministically-into-counts-and-open-items) | Claim statuses fold deterministically into counts and open items | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStatesAndOpenItems`) |
+| [implemented] | [LIFE-STEPS](#life-steps-nested-steps-notes-and-records-emit-structured-evidence) | Nested steps, notes, and records emit structured evidence | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeStepsAndNestedRecording`) |
+| [implemented] | [LIFE-TODO](#life-todo-planned-todo-claims-enforce-expected-failure-until-promoted) | Planned todo claims enforce expected failure until promoted | [`claim_lifecycle_test.go`](../claim_lifecycle_test.go) (`TestLifeTodoStrictExpectedFailure`) |
 
 ## Dependencies
 

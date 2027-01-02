@@ -243,12 +243,12 @@ func TestExt(t *testing.T) {
 					c.Fatalf("expected external dependency rejection, got code=%d out=%q", code, out)
 				}
 			}),
-			claims.Accept("explicit peer imports and layer exceptions pass cleanly", func() {
+			claims.Accept("explicit peer imports, layer exceptions, and Except rules pass cleanly", func() {
 				repo := writeTempModule(c, map[string]string{
 					"internal/domain/domain.go": "package domain\ntype Item struct{ ID string }\n",
 					"internal/a/a.go":           "package a\nimport \"example.com/demo/internal/domain\"\nfunc Wrap(it domain.Item) string { return it.ID }\n",
 					"internal/b/b.go":           "package b\nimport (\n\t\"example.com/demo/internal/a\"\n\t\"example.com/demo/internal/domain\"\n)\nfunc Handle(it domain.Item) string { return a.Wrap(it) }\n",
-					"internal/legacy/legacy.go": "package legacy\nimport \"example.com/demo/internal/a\"\nimport \"example.com/demo/internal/domain\"\nfunc Bridge(it domain.Item) string { return a.Wrap(it) }\n",
+					"internal/legacy/legacy.go": "package legacy\nimport \"example.com/demo/internal/a\"\nimport \"example.com/demo/internal/domain\"\nimport _ \"os/exec\"\nfunc Bridge(it domain.Item) string { return a.Wrap(it) }\n",
 					"claim_peer_test.go": `package demo_test
 import (
 	"testing"
@@ -256,11 +256,14 @@ import (
 	"github.com/fmind/go-claims/packages"
 )
 func TestPeerPolicy(t *testing.T) {
-	(claims.Module{Title: "Peer"}).Test(t, claims.Spec{ID: "PEER-1", Title: "Allow peer imports and explicit layer exceptions"}, func(c *claims.C) {
+	(claims.Module{Title: "Peer"}).Test(t, claims.Spec{ID: "PEER-1", Title: "Allow peer imports, layer exceptions, and Except rules"}, func(c *claims.C) {
 		packages.Check(c, packages.Spec{
 			Group:            "packages",
 			AllowPeerImports: true,
 			ForbidExternal:   []string{"./..."},
+			ForbidImports: []packages.EdgeRule{
+				{From: "*", Except: []string{"internal/legacy"}, To: "os/exec"},
+			},
 			LayerExceptions: []packages.EdgeRule{
 				{From: "internal/legacy", To: "internal/a"},
 			},
@@ -280,8 +283,39 @@ func TestPeerPolicy(t *testing.T) {
 				if err != nil {
 					c.Fatal(err)
 				}
-				if !strings.Contains(string(pkgMD), "Allowed edge exceptions: `internal/legacy -> internal/a`") {
-					c.Fatalf("diagrams/packages.md missing Allowed edge exceptions:\n%s", pkgMD)
+				mdStr := string(pkgMD)
+				if !strings.Contains(mdStr, "Allowed edge exceptions: `internal/legacy -> internal/a`") ||
+					!strings.Contains(mdStr, "`forbid * (except internal/legacy) -> os/exec`") {
+					c.Fatalf("diagrams/packages.md missing exception or Except policy:\n%s", mdStr)
+				}
+			}),
+			claims.Reject("unused IgnorePackages and unmatched Except patterns", func() {
+				repo := writeTempModule(c, map[string]string{
+					"internal/core/core.go": "package core\nconst OK = true\n",
+					"claim_dead_test.go": `package demo_test
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/packages"
+)
+func TestDeadRules(t *testing.T) {
+	(claims.Module{Title: "Dead"}).Test(t, claims.Spec{ID: "DEAD-1", Title: "Reject unused IgnorePackages and Except"}, func(c *claims.C) {
+		packages.Check(c, packages.Spec{
+			IgnorePackages: []string{"."},
+			ForbidImports: []packages.EdgeRule{
+				{From: "*", Except: []string{"internal/missing"}, To: "os/exec"},
+			},
+			Layers: []packages.Layer{{Level: 0, Name: "Core", Packages: []string{"internal/core"}}},
+		})
+	})
+}
+`,
+				})
+				out, code := runGoTestCmd(c, repo, "./...")
+				if code == 0 ||
+					!strings.Contains(out, `IgnorePackages entry "." matched zero packages`) ||
+					!strings.Contains(out, `ForbidImports Except pattern "internal/missing" matched zero packages`) {
+					c.Fatalf("expected unused IgnorePackages and unmatched Except rejections, got code=%d out=%q", code, out)
 				}
 			}),
 		)

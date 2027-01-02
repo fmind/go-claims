@@ -2021,3 +2021,80 @@ func TestRenderRequirementsMermaidAndCrossModuleLinks(t *testing.T) {
 		t.Fatalf("expected oversized module deps to omit Mermaid block with limit note:\n%s", bigModMD)
 	}
 }
+
+func TestRenderWideRequirementsTableUsesCompactMarkdown(t *testing.T) {
+	t.Parallel()
+
+	anchors := map[string]map[string]string{
+		"core": {
+			"CORE-BASE": "core-base-foundational-claim-with-a-long-descriptive-anchor-title",
+		},
+		"api": {
+			"API-ONE":   "api-one-first-endpoint-contract-with-a-long-descriptive-anchor-title",
+			"API-TWO":   "api-two-second-endpoint-contract-with-a-long-descriptive-anchor-title",
+			"API-THREE": "api-three-third-endpoint-contract-with-a-long-descriptive-anchor-title",
+		},
+	}
+	rf := model.RequirementsFact{
+		Title: "Claim Requirements",
+		Modules: []model.RequirementModule{
+			{Slug: "api", Title: "API"},
+			{Slug: "core", Title: "Core"},
+		},
+		Requirements: []model.RequirementNode{
+			{ID: "API-ONE", ModuleSlug: "api", Status: model.StatusImplemented, Title: "First endpoint contract", Requires: []string{"CORE-BASE"}},
+			{ID: "API-TWO", ModuleSlug: "api", Status: model.StatusImplemented, Title: "Second endpoint contract", Requires: []string{"CORE-BASE"}},
+			{ID: "API-THREE", ModuleSlug: "api", Status: model.StatusImplemented, Title: "Third endpoint contract", Requires: []string{"CORE-BASE"}},
+			{ID: "CORE-BASE", ModuleSlug: "core", Status: model.StatusImplemented, Title: "Foundational contract"},
+		},
+	}
+
+	md := render.RenderRequirementsMarkdown(rf, anchors, false)
+	if !strings.Contains(md, "| --- | --- | --- | --- | --- | --- |") {
+		t.Fatalf("expected wide requirements table to fall back to compact GFM:\n%s", md)
+	}
+	if strings.Contains(md, "        |") {
+		t.Fatalf("expected wide requirements table to omit trailing column space padding:\n%s", md)
+	}
+}
+
+func TestRenderPackagesPoliciesFormatCompactOrNested(t *testing.T) {
+	t.Parallel()
+
+	shortGroup := model.DiagramGroup{
+		Slug:  "packages",
+		Title: "Packages",
+		Kinds: []string{model.KindPackages},
+		Packages: []model.PackagesFact{{
+			Title:    "Small Graph",
+			Packages: []model.PackageInfo{{Layer: 0, Path: "."}},
+			Policies: []string{"strict acyclic layers", "zero external dependencies"},
+		}},
+	}
+	shortMD := render.RenderDiagramGroupMarkdown(shortGroup, "/repo", "/repo/claims", nil, false)
+	if !strings.Contains(shortMD, "- Verified policies: `strict acyclic layers`, `zero external dependencies`\n") {
+		t.Fatalf("expected short policy list inline:\n%s", shortMD)
+	}
+
+	longGroup := model.DiagramGroup{
+		Slug:  "packages",
+		Title: "Packages",
+		Kinds: []string{model.KindPackages},
+		Packages: []model.PackagesFact{{
+			Title:    "Large Graph",
+			Packages: []model.PackageInfo{{Layer: 0, Path: "."}},
+			Policies: []string{
+				"forbid * (except cmd/ops, internal/ops/...) -> os/exec",
+				"forbid deps * (except cmd/ops, internal/ops/...) -> internal/ops/...",
+				"forbid external in internal/core",
+				"forbid external in internal/ops",
+				"strict acyclic layers",
+			},
+		}},
+	}
+	longMD := render.RenderDiagramGroupMarkdown(longGroup, "/repo", "/repo/claims", nil, false)
+	wantNested := "- Verified policies:\n  - `forbid * (except cmd/ops, internal/ops/...) -> os/exec`\n"
+	if !strings.Contains(longMD, wantNested) {
+		t.Fatalf("expected long policy list as nested bullets:\n%s", longMD)
+	}
+}

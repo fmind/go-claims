@@ -266,20 +266,13 @@ const (
 	maxModuleDepNodes  = 32
 )
 
-// renderRequirementsOverviewMermaid renders a compact module-level dependency flowchart LR
-// from cross-module requirement edges, omitting disconnected modules and returning an optional note.
-func renderRequirementsOverviewMermaid(rf model.RequirementsFact) (src, note string) {
+func collectOverviewModulePairs(rf model.RequirementsFact) (pairCounts map[[2]string]int, connected map[string]struct{}) {
 	nodeMod := make(map[string]string, len(rf.Requirements))
 	for _, req := range rf.Requirements {
 		nodeMod[req.ID] = req.ModuleSlug
 	}
-	modTitle := make(map[string]string, len(rf.Modules))
-	for _, mod := range rf.Modules {
-		modTitle[mod.Slug] = mod.Title
-	}
-
-	pairCounts := make(map[[2]string]int)
-	connected := make(map[string]struct{})
+	pairCounts = make(map[[2]string]int)
+	connected = make(map[string]struct{})
 	for _, edge := range model.RequirementEdges(rf) {
 		fromMod, toMod := nodeMod[edge[0]], nodeMod[edge[1]]
 		if fromMod == "" || toMod == "" || fromMod == toMod {
@@ -289,6 +282,50 @@ func renderRequirementsOverviewMermaid(rf model.RequirementsFact) (src, note str
 		connected[fromMod] = struct{}{}
 		connected[toMod] = struct{}{}
 	}
+	return pairCounts, connected
+}
+
+// OmittedDiagramWarnings returns deterministic scaling warnings whenever the rendered
+// requirements overview or any per-module dependency diagram exceeds Mermaid node caps.
+func OmittedDiagramWarnings(mods []model.ModuleReport, reqFact *model.RequirementsFact, claimRefs map[string]ClaimRef) []string {
+	var warnings []string
+	if reqFact != nil {
+		_, connected := collectOverviewModulePairs(*reqFact)
+		if len(connected) > maxOverviewModules {
+			warnings = append(warnings, fmt.Sprintf(
+				"%s: module overview diagram omitted (%d connected modules exceed %d-module limit): split independent domains into separate Go submodules with go-claims generate -root <submodule>",
+				model.RequirementsMarkdownRel, len(connected), maxOverviewModules,
+			))
+		}
+	}
+	for _, mod := range mods {
+		localClaims, extGroups, _, intraEdges, crossEdges := collectModuleDepGraph(mod, claimRefs)
+		if len(intraEdges) == 0 && len(crossEdges) == 0 {
+			continue
+		}
+		totalNodes := len(localClaims)
+		for _, list := range extGroups {
+			totalNodes += len(list)
+		}
+		if totalNodes > maxModuleDepNodes {
+			warnings = append(warnings, fmt.Sprintf(
+				"%s.md: dependency diagram omitted (%d nodes exceed %d-node limit): split claims across smaller claim_<domain>_test.go modules",
+				mod.Slug, totalNodes, maxModuleDepNodes,
+			))
+		}
+	}
+	slices.Sort(warnings)
+	return warnings
+}
+
+// renderRequirementsOverviewMermaid renders a compact module-level dependency flowchart LR
+// from cross-module requirement edges, omitting disconnected modules and returning an optional note.
+func renderRequirementsOverviewMermaid(rf model.RequirementsFact) (src, note string) {
+	modTitle := make(map[string]string, len(rf.Modules))
+	for _, mod := range rf.Modules {
+		modTitle[mod.Slug] = mod.Title
+	}
+	pairCounts, connected := collectOverviewModulePairs(rf)
 	if len(connected) == 0 {
 		return "", ""
 	}

@@ -49,10 +49,11 @@ type errorEnvelope struct {
 }
 
 func writeJSON(w io.Writer, v any) error {
-	if err := json.MarshalWrite(w, v, json.Deterministic(true), jsontext.EscapeForHTML(false)); err != nil {
+	data, err := json.Marshal(v, json.Deterministic(true), jsontext.EscapeForHTML(false), jsontext.AllowInvalidUTF8(true))
+	if err != nil {
 		return fmt.Errorf("marshal json: %w", err)
 	}
-	_, err := io.WriteString(w, "\n")
+	_, err = w.Write(append(data, '\n'))
 	return err
 }
 
@@ -356,18 +357,21 @@ func handleReportParseErr(stdout, stderr io.Writer, parseBuf *bytes.Buffer, err 
 
 func writeReportSummaryJSON(stdout, stderr io.Writer, mode, dir string, res report.Result) int {
 	payload := struct {
-		Broken      int    `json:"broken"`
-		Command     string `json:"command"`
-		Dir         string `json:"dir"`
-		Implemented int    `json:"implemented"`
-		Modules     int    `json:"modules"`
-		OK          bool   `json:"ok"`
-		Skipped     int    `json:"skipped"`
-		Todo        int    `json:"todo"`
-		Total       int    `json:"total"`
+		Broken      int      `json:"broken"`
+		Command     string   `json:"command"`
+		Coverage    []string `json:"coverage,omitzero"`
+		Dir         string   `json:"dir"`
+		Implemented int      `json:"implemented"`
+		Modules     int      `json:"modules"`
+		OK          bool     `json:"ok"`
+		Skipped     int      `json:"skipped"`
+		Todo        int      `json:"todo"`
+		Total       int      `json:"total"`
+		Warnings    []string `json:"warnings,omitzero"`
 	}{
 		Broken:      res.Broken,
 		Command:     mode,
+		Coverage:    res.Coverage,
 		Dir:         dir,
 		Implemented: res.Implemented,
 		Modules:     res.Modules,
@@ -375,6 +379,7 @@ func writeReportSummaryJSON(stdout, stderr io.Writer, mode, dir string, res repo
 		Skipped:     res.Skipped,
 		Todo:        res.Todo,
 		Total:       res.Total,
+		Warnings:    res.Warnings,
 	}
 	if err := writeJSON(stdout, payload); err != nil {
 		if isBrokenPipe(err) {
@@ -431,6 +436,9 @@ func writeReportFailure(stderr io.Writer, mode, dir string, res report.Result, e
 	if res.UnifiedDiff != "" {
 		_, _ = fmt.Fprintln(stderr, res.UnifiedDiff)
 	}
+	if res.Diagnostics != "" {
+		_, _ = fmt.Fprintln(stderr, res.Diagnostics)
+	}
 	return exitFail
 }
 
@@ -438,8 +446,19 @@ func writeReportSuccess(stdout, stderr io.Writer, mode, dir string, res report.R
 	if jsonOut {
 		return writeReportSummaryJSON(stdout, stderr, mode, dir, res)
 	}
+	for _, w := range res.Warnings {
+		_, _ = fmt.Fprintf(stderr, "go-claims: warning: %s\n", w)
+	}
 	if testJSON {
 		return exitOK
+	}
+	for _, line := range res.Coverage {
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			if isBrokenPipe(err) {
+				return exitOK
+			}
+			return exitFail
+		}
 	}
 	verb, prep := "wrote", "to"
 	if mode == "check" {
@@ -476,6 +495,9 @@ func dispatchReport(ctx context.Context, mode, dir string, opts report.Options, 
 				return failUsage(stderr, mode, err.Error(), false)
 			}
 			_, _ = fmt.Fprintf(stderr, "go-claims: %v\n", err)
+			if res.Diagnostics != "" {
+				_, _ = fmt.Fprintln(stderr, res.Diagnostics)
+			}
 			return exitFail
 		}
 		if res.Total == 0 {
@@ -574,7 +596,7 @@ func runDiffCmd(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		res, err = report.Diff(ctx, opts)
 	}
 	if err != nil {
-		return writeReportFailure(stderr, "diff", *dir, report.Result{}, err, *jsonOut)
+		return writeReportFailure(stderr, "diff", *dir, report.Result{Diagnostics: res.Diagnostics}, err, *jsonOut)
 	}
 	if *jsonOut {
 		if err := writeJSON(stdout, res); err != nil {

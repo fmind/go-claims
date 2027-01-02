@@ -361,7 +361,12 @@ func renderGroupPackagesMarkdown(g model.DiagramGroup, rootPath, diagramsDir str
 			for j, pol := range pf.Policies {
 				spans[j] = FormatCodeSpan(pol, false)
 			}
-			meta = append(meta, "Verified policies: "+strings.Join(spans, ", "))
+			inline := "Verified policies: " + strings.Join(spans, ", ")
+			if len(pf.Policies) <= 4 && len(inline) <= 160 {
+				meta = append(meta, inline)
+			} else {
+				meta = append(meta, "Verified policies:\n  - "+strings.Join(spans, "\n  - "))
+			}
 		}
 		if len(pf.LayerExceptions) > 0 {
 			meta = append(meta, "Allowed edge exceptions: "+formatEdgeCodeSpans(pf.LayerExceptions))

@@ -9,7 +9,13 @@ Metadata:
 - Packages: 11
 - Direct imports: 20 (12 shown after transitive reduction)
 - Proven by: [ARCH-LAYERS](../architecture.md#arch-layers-packages-follow-a-one-way-stdlib-only-layer-dag) ([`claim_architecture_test.go`](../../claim_architecture_test.go))
-- Verified policies: `forbid deps . -> go/parser`, `forbid deps . -> net/http`, `forbid deps . -> os/exec`, `forbid httpseq -> internal/...`, `strict acyclic layers`, `zero external dependencies`
+- Verified policies:
+  - `forbid deps . -> go/parser`
+  - `forbid deps . -> net/http`
+  - `forbid deps . -> os/exec`
+  - `forbid httpseq -> internal/...`
+  - `strict acyclic layers`
+  - `zero external dependencies`
 
 ```mermaid
 flowchart TB

@@ -8,12 +8,12 @@ Repository confinement via `os.Root`, tampered index rejection, Markdown safety,
 
 ## Overview
 
-| Status        | ID                                                                                           | Title                                                             | Source                                                                                       |
-| ------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [implemented] | [SEC-CONFINE](#sec-confine-storage-stays-confined-via-osroot-and-rejects-tampering)          | Storage stays confined via os.Root and rejects tampering          | [`claim_security_test.go`](../claim_security_test.go) (`TestSecConfinementAndTamperedIndex`) |
-| [implemented] | [SEC-HYGIENE](#sec-hygiene-hygiene-gates-reject-outer-testingt-bypasses-and-unclaimed-tests) | Hygiene gates reject outer testing.T bypasses and unclaimed tests | [`claim_security_test.go`](../claim_security_test.go) (`TestSecClaimTestHygieneGate`)        |
-| [implemented] | [SEC-MARKDOWN](#sec-markdown-markdown-neutralizes-active-html-links-and-renderer-fences)     | Markdown neutralizes active HTML, links, and renderer fences      | [`claim_security_test.go`](../claim_security_test.go) (`TestSecMarkdownSafety`)              |
-| [implemented] | [SEC-PARTIAL](#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims)    | Filtered or partial runs fail closed without modifying claims     | [`claim_security_test.go`](../claim_security_test.go) (`TestSecPartialRunGuards`)            |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [SEC-CONFINE](#sec-confine-storage-stays-confined-via-osroot-and-rejects-tampering) | Storage stays confined via os.Root and rejects tampering | [`claim_security_test.go`](../claim_security_test.go) (`TestSecConfinementAndTamperedIndex`) |
+| [implemented] | [SEC-HYGIENE](#sec-hygiene-hygiene-gates-reject-outer-testingt-bypasses-and-unclaimed-tests) | Hygiene gates reject outer testing.T bypasses and unclaimed tests | [`claim_security_test.go`](../claim_security_test.go) (`TestSecClaimTestHygieneGate`) |
+| [implemented] | [SEC-MARKDOWN](#sec-markdown-markdown-neutralizes-active-html-links-and-renderer-fences) | Markdown neutralizes active HTML, links, and renderer fences | [`claim_security_test.go`](../claim_security_test.go) (`TestSecMarkdownSafety`) |
+| [implemented] | [SEC-PARTIAL](#sec-partial-filtered-or-partial-runs-fail-closed-without-modifying-claims) | Filtered or partial runs fail closed without modifying claims | [`claim_security_test.go`](../claim_security_test.go) (`TestSecPartialRunGuards`) |
 
 ## Dependencies
 

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/fmind/go-claims/internal/model"
@@ -14,6 +16,13 @@ import (
 	"github.com/fmind/go-claims/internal/runner"
 	"github.com/fmind/go-claims/internal/sanitize"
 	"github.com/fmind/go-claims/internal/storage"
+)
+
+const (
+	// DefaultMaxMarkdownBytes is the default non-fatal size warning ceiling (32 KiB) for each generated Markdown report.
+	DefaultMaxMarkdownBytes = 32 << 10
+	// DefaultMaxJSONBytes is the default non-fatal size warning ceiling (64 KiB) for each generated JSON report.
+	DefaultMaxJSONBytes = 64 << 10
 )
 
 var (
@@ -59,6 +68,12 @@ type Options struct {
 	Stdin io.Reader
 	// TestJSON receives the raw go test -json event stream as it is read.
 	TestJSON io.Writer
+	// MaxMarkdownBytes overrides the non-fatal size warning ceiling for generated Markdown files
+	// (0 uses DefaultMaxMarkdownBytes; negative disables Markdown size warnings).
+	MaxMarkdownBytes int
+	// MaxJSONBytes overrides the non-fatal size warning ceiling for generated JSON files
+	// (0 uses DefaultMaxJSONBytes; negative disables JSON size warnings).
+	MaxJSONBytes int
 }
 
 // Result summarizes the outcome of Generate, Check, or Preview.
@@ -69,8 +84,11 @@ type Result struct {
 	Todo        int
 	Skipped     int
 	Broken      int
+	Coverage    []string
+	Diagnostics string
 	Diffs       []string
 	UnifiedDiff string
+	Warnings    []string
 }
 
 func resolveOptions(opts Options) (Options, error) {
@@ -135,9 +153,31 @@ func formatFailureError(prefix string, stream runner.StreamResult) error {
 			shown = shown[:5]
 			suffix = fmt.Sprintf(" (+%d more)", len(stream.FailedTests)-5)
 		}
-		parts = append(parts, strings.Join(shown, ", ")+suffix)
+		clean := make([]string, 0, len(shown))
+		for _, name := range shown {
+			if s := sanitize.SanitizeSingleLine(name, nil, sanitize.MaxStringLen, nil); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		if len(clean) > 0 {
+			parts = append(parts, strings.Join(clean, ", ")+suffix)
+		}
 	} else if len(stream.PackagesFailed) > 0 {
-		parts = append(parts, strings.Join(stream.PackagesFailed, ", "))
+		shown := stream.PackagesFailed
+		suffix := ""
+		if len(shown) > 5 {
+			shown = shown[:5]
+			suffix = fmt.Sprintf(" (+%d more)", len(stream.PackagesFailed)-5)
+		}
+		clean := make([]string, 0, len(shown))
+		for _, pkg := range shown {
+			if s := sanitize.SanitizeSingleLine(pkg, nil, sanitize.MaxStringLen, nil); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		if len(clean) > 0 {
+			parts = append(parts, strings.Join(clean, ", ")+suffix)
+		}
 	}
 	if stream.FailureSummary != "" {
 		parts = append(parts, stream.FailureSummary)
@@ -286,13 +326,13 @@ func prepareModelReports(ctx context.Context, opts Options, buildFailMsg, testFa
 
 	stream, err := collectStream(ctx, opts)
 	if err != nil {
-		return preparedReports{}, err
+		return preparedReports{res: Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}}, err
 	}
 	if stream.HasBuildFailure {
-		return preparedReports{}, formatFailureError(buildFailMsg, stream)
+		return preparedReports{res: Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}}, formatFailureError(buildFailMsg, stream)
 	}
 	if stream.HasFailure {
-		return preparedReports{}, formatFailureError(testFailMsg, stream)
+		return preparedReports{res: Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}}, formatFailureError(testFailMsg, stream)
 	}
 	if err := runner.CheckPartialRunWithConfig(ctx, opts.Root, opts.Patterns, runCfg, stream, opts.Stdin == nil); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -313,13 +353,15 @@ func prepareModelReports(ctx context.Context, opts Options, buildFailMsg, testFa
 	if err := validateClaimFilenames(mods); err != nil {
 		return preparedReports{}, err
 	}
+	res := resultFromCounts(len(mods), idx.Counts)
+	res.Coverage = stream.Coverage
 	prep := preparedReports{
 		root:     opts.Root,
 		relDir:   relDir,
 		mods:     mods,
 		idx:      idx,
 		diagrams: diagrams,
-		res:      resultFromCounts(len(mods), idx.Counts),
+		res:      res,
 	}
 	if !opts.Draft && idx.Counts.Total == 0 {
 		return prep, fmt.Errorf("%w: %s", ErrDraftRequired, emptyMsg)
@@ -328,6 +370,60 @@ func prepareModelReports(ctx context.Context, opts Options, buildFailMsg, testFa
 		return prep, fmt.Errorf("%w: zero implemented claims executed", ErrDraftRequired)
 	}
 	return prep, nil
+}
+
+func formatByteBudget(n int) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n%1024 == 0 {
+		return fmt.Sprintf("%d KiB", n/1024)
+	}
+	return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+}
+
+func scalingAdviceForFile(name string) string {
+	switch {
+	case name == model.RequirementsMarkdownRel || name == storage.IndexMDRel || name == storage.IndexJSONRel || name == storage.DiagramsJSONRel:
+		return "split independent domains into separate Go submodules with go-claims generate -root <submodule> or trim diagram scope"
+	case strings.HasPrefix(name, storage.DiagramsSubdir+"/"):
+		return "split views into smaller domain Group slugs (for example orders-checkout and orders-billing)"
+	default:
+		return "split claims across focused claim_<domain>_test.go modules or trim repetitive steps and records"
+	}
+}
+
+func collectReportWarnings(files map[string]string, mods []model.ModuleReport, opts Options) []string {
+	mdLimit := opts.MaxMarkdownBytes
+	if mdLimit == 0 {
+		mdLimit = DefaultMaxMarkdownBytes
+	}
+	jsonLimit := opts.MaxJSONBytes
+	if jsonLimit == 0 {
+		jsonLimit = DefaultMaxJSONBytes
+	}
+
+	var warnings []string
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		size := len(files[name])
+		switch {
+		case strings.HasSuffix(name, ".md"):
+			if mdLimit > 0 && size > mdLimit {
+				warnings = append(warnings, fmt.Sprintf("%s is %s (limit %s): %s", name, formatByteBudget(size), formatByteBudget(mdLimit), scalingAdviceForFile(name)))
+			}
+		case strings.HasSuffix(name, ".json"):
+			if jsonLimit > 0 && size > jsonLimit {
+				warnings = append(warnings, fmt.Sprintf("%s is %s (limit %s): %s", name, formatByteBudget(size), formatByteBudget(jsonLimit), scalingAdviceForFile(name)))
+			}
+		}
+	}
+	if !opts.NoMarkdown {
+		reqFact := model.BuildRequirementsView(mods)
+		claimRefs := render.ComputeClaimRefs(mods, nil)
+		warnings = append(warnings, render.OmittedDiagramWarnings(mods, reqFact, claimRefs)...)
+	}
+	slices.Sort(warnings)
+	return warnings
 }
 
 func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg, partialFmt, emptyMsg string) (root, relDir string, files map[string]string, res Result, err error) {
@@ -339,6 +435,7 @@ func prepareReports(ctx context.Context, opts Options, buildFailMsg, testFailMsg
 	if err != nil {
 		return "", "", nil, prep.res, err
 	}
+	prep.res.Warnings = collectReportWarnings(files, prep.mods, opts)
 	return prep.root, prep.relDir, files, prep.res, nil
 }
 
@@ -464,10 +561,10 @@ func Preview(ctx context.Context, opts Options, format PreviewFormat, w io.Write
 	}
 	stream, err := collectStream(ctx, opts)
 	if err != nil {
-		return Result{}, err
+		return Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}, err
 	}
 	if stream.HasBuildFailure {
-		return Result{}, formatFailureError("build failed during go test; skipped preview", stream)
+		return Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}, formatFailureError("build failed during go test; skipped preview", stream)
 	}
 	mods, idx, diagrams, err := model.BuildReportsWithDiagrams(stream.Events, model.BuildOptions{
 		AllowPartialRequires: true,
@@ -482,8 +579,10 @@ func Preview(ctx context.Context, opts Options, format PreviewFormat, w io.Write
 		return Result{}, err
 	}
 	res := resultFromCounts(len(mods), idx.Counts)
+	res.Coverage = stream.Coverage
 	if len(mods) == 0 {
 		if stream.HasFailure {
+			res.Diagnostics = stream.Diagnostics
 			return res, formatFailureError("test suite failed before emitting any claims; skipped preview", stream)
 		}
 		return res, nil

@@ -39,7 +39,8 @@ type options struct {
 }
 
 // WithRequestLabel overrides how HTTP requests are labeled on sequence arrows
-// (for example to normalize dynamic REST IDs or label JSON-RPC/MCP methods).
+// (for example to normalize dynamic REST IDs, live content slugs, or dates for
+// deterministic reports, or to label JSON-RPC/MCP methods).
 // Returning an empty string falls back to the default label.
 func WithRequestLabel(fn func(*http.Request) string) Option {
 	return func(o *options) {
@@ -287,7 +288,7 @@ func redactRequestCredentials(seq *claims.Sequence, req *http.Request) {
 }
 
 // WrapHandler wraps next so every real HTTP request and response handled during the test
-// is recorded into seq between client and server.
+// is recorded into seq between client and server. When seq is nil, next is returned unchanged.
 func WrapHandler(seq *claims.Sequence, client, server string, next http.Handler, opts ...Option) http.Handler {
 	if seq == nil || next == nil {
 		return next
@@ -388,8 +389,9 @@ func newDefaultTransport() *http.Transport {
 }
 
 // WrapTransport wraps next so every real HTTP client round trip performed during the test
-// is recorded into seq between client and server. When next is nil, a fresh isolated
-// [http.Transport] with default timeouts and proxy-from-environment settings is used.
+// is recorded into seq between client and server. When seq is nil, next is returned unchanged.
+// When next is nil, a fresh isolated [http.Transport] with default timeouts and
+// proxy-from-environment settings is used.
 func WrapTransport(seq *claims.Sequence, client, server string, next http.RoundTripper, opts ...Option) http.RoundTripper {
 	if seq == nil {
 		return next

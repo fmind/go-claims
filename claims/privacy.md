@@ -8,9 +8,9 @@ Eager secret redaction, automatic panic and log secret harvesting, path scrubbin
 
 ## Overview
 
-| Status        | ID                                                                                                  | Title                                                               | Source                                                                                                     |
-| ------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| [implemented] | [PRIV-REDACT](#priv-redact-secrets-host-paths-comments-and-unsafe-unicode-stay-scrubbed)            | Secrets, host paths, comments, and unsafe Unicode stay scrubbed     | [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivRedactSecretsPathsAndUnicode`)               |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [PRIV-REDACT](#priv-redact-secrets-host-paths-comments-and-unsafe-unicode-stay-scrubbed) | Secrets, host paths, comments, and unsafe Unicode stay scrubbed | [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivRedactSecretsPathsAndUnicode`) |
 | [implemented] | [PRIV-TRANSIENT](#priv-transient-transient-secrets-scrub-failure-reasons-sibling-params-and-panics) | Transient secrets scrub failure reasons, sibling params, and panics | [`claim_privacy_test.go`](../claim_privacy_test.go) (`TestPrivTransientSecretsScrubErrorsParamsAndPanics`) |
 
 ## Dependencies

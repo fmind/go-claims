@@ -30,6 +30,17 @@ const (
 	maxPendingAttrStreams = 1024
 	maxPendingAttrBytes   = 16 << 20
 	maxTestKeyLen         = 2048
+	maxDiagLinesPerKey    = 64
+	maxDiagBytesPerKey    = 8 << 10
+	maxPendingDiagBytes   = 256 << 10
+	maxDiagnosticsLines   = 120
+	maxDiagnosticsBytes   = 16 << 10
+	maxBuildDiagLines     = 80
+	maxDiagBuffers        = 2048
+	maxInAttrEntries      = 2048
+	maxStderrDiagLines    = 24
+	maxStderrDiagBytes    = 4 << 10
+	maxCoverageEntries    = 512
 )
 
 // TestEvent matches Go's cmd/test2json TestEvent struct including Go 1.25+ Attr fields.
@@ -56,6 +67,8 @@ type StreamResult struct {
 	ExecutedTopTests   map[string]map[string]struct{}
 	EmittedTopTests    map[string]map[string]struct{}
 	FailedTests        []string
+	Coverage           []string
+	Diagnostics        string
 	FailureSummary     string
 	HasFailure         bool
 	HasBuildFailure    bool
@@ -78,6 +91,12 @@ type pendingAttrPart struct {
 	buf     strings.Builder
 }
 
+type diagBuffer struct {
+	lines     []string
+	bytes     int
+	truncated bool
+}
+
 type streamParser struct {
 	scrubber           *sanitize.PathScrubber
 	started            map[string]struct{}
@@ -92,6 +111,14 @@ type streamParser struct {
 	firstErr           map[testKey]string
 	testFailed         map[testKey]bool
 	failedTestSet      map[string]struct{}
+	coverage           map[string]string
+	buildOutputLines   []string
+	buildOutputBytes   int
+	buildTruncated     bool
+	diagBuf            map[testKey]*diagBuffer
+	inAttrOutput       map[testKey]bool
+	pendingDiagBytes   int
+	diagTruncated      bool
 	buildOutputSummary string
 	failureSummary     string
 	hasFailure         bool
@@ -109,6 +136,9 @@ func newStreamParser(repoRoot string) *streamParser {
 		firstErr:      make(map[testKey]string),
 		testFailed:    make(map[testKey]bool),
 		failedTestSet: make(map[string]struct{}),
+		coverage:      make(map[string]string),
+		diagBuf:       make(map[testKey]*diagBuffer),
+		inAttrOutput:  make(map[testKey]bool),
 	}
 }
 
@@ -143,11 +173,97 @@ func (p *streamParser) handleEvent(te TestEvent) error {
 	case "fail":
 		p.recordFail(te)
 	case "pass", "skip":
+		p.dropDiagBuf(testKey{pkg: te.Package, test: te.Test})
 		if te.Test == "" && te.Package != "" {
 			p.finished[te.Package] = te.Action
 		}
 	}
 	return nil
+}
+
+func (p *streamParser) dropDiagBuf(tk testKey) {
+	delete(p.inAttrOutput, tk)
+	if buf, ok := p.diagBuf[tk]; ok {
+		p.pendingDiagBytes -= buf.bytes
+		delete(p.diagBuf, tk)
+	}
+}
+
+func (p *streamParser) sanitizeIdent(s string) string {
+	return sanitize.SanitizeSingleLine(s, p.scrubber, sanitize.MaxStringLen, nil)
+}
+
+func (p *streamParser) sanitizeDiagLine(line string) string {
+	clean := sanitize.StripCodeSpanUnsafe(line)
+	clean = p.scrubber.Scrub(sanitize.ScrubDSNCredentials(clean))
+	clean = strings.TrimRight(clean, " ")
+	if strings.TrimSpace(clean) == "" {
+		return ""
+	}
+	return sanitize.TruncateText(clean, sanitize.MaxStringLen)
+}
+
+func sanitizeStderr(raw string, truncated bool, repoRoot string) string {
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: repoRoot})
+	var lines []string
+	total := 0
+	for line := range strings.SplitSeq(raw, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if len(lines) >= maxStderrDiagLines || total >= maxStderrDiagBytes {
+			truncated = true
+			break
+		}
+		clean := sanitize.StripCodeSpanUnsafe(line)
+		clean = scrubber.Scrub(sanitize.ScrubDSNCredentials(clean))
+		clean = strings.TrimRight(clean, " ")
+		if strings.TrimSpace(clean) == "" {
+			continue
+		}
+		clean = sanitize.TruncateText(clean, sanitize.MaxStringLen)
+		if total+len(clean)+1 > maxStderrDiagBytes {
+			truncated = true
+			break
+		}
+		lines = append(lines, clean)
+		total += len(clean) + 1
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	if truncated {
+		lines = append(lines, sanitize.TruncationMarker)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func isDiagNoiseLine(trimmed, outputType string) bool {
+	if outputType == "attr" {
+		return true
+	}
+	if outputType == "frame" && (trimmed == "FAIL" || trimmed == "PASS") {
+		return true
+	}
+	for _, prefix := range []string{
+		"=== RUN",
+		"=== PAUSE",
+		"=== CONT",
+		"=== ATTR",
+		"=== NAME",
+		"--- PASS:",
+		"--- SKIP:",
+		"ok\t",
+		"ok ",
+		"?\t",
+		"? ",
+		"coverage: ",
+	} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return trimmed == "PASS"
 }
 
 func (p *streamParser) recordFailedBuild(te TestEvent) {
@@ -167,16 +283,38 @@ func (p *streamParser) recordFailedBuild(te TestEvent) {
 }
 
 func (p *streamParser) recordBuildOutput(output string) {
-	if p.buildOutputSummary != "" {
+	if p.buildOutputSummary != "" && (len(p.buildOutputLines) >= maxBuildDiagLines || p.buildOutputBytes >= maxDiagnosticsBytes) {
+		p.buildTruncated = true
 		return
 	}
 	for line := range strings.SplitSeq(output, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "# ") {
+		if trimmed == "" {
 			continue
 		}
-		p.buildOutputSummary = sanitize.SanitizeSingleLine(trimmed, p.scrubber, sanitize.MaxStringLen, nil)
-		return
+		if p.buildOutputSummary == "" && !strings.HasPrefix(trimmed, "# ") {
+			p.buildOutputSummary = sanitize.SanitizeSingleLine(trimmed, p.scrubber, sanitize.MaxStringLen, nil)
+		}
+		if len(p.buildOutputLines) >= maxBuildDiagLines || p.buildOutputBytes >= maxDiagnosticsBytes {
+			p.buildTruncated = true
+			if p.buildOutputSummary != "" {
+				return
+			}
+			continue
+		}
+		clean := p.sanitizeDiagLine(line)
+		if clean == "" {
+			continue
+		}
+		if p.buildOutputBytes+len(clean)+1 > maxDiagnosticsBytes {
+			p.buildTruncated = true
+			if p.buildOutputSummary != "" {
+				return
+			}
+			continue
+		}
+		p.buildOutputLines = append(p.buildOutputLines, clean)
+		p.buildOutputBytes += len(clean) + 1
 	}
 }
 
@@ -300,17 +438,130 @@ func (p *streamParser) ensureAttrPart(tk testKey, idx, total int) (*pendingAttrP
 	return part, nil
 }
 
+func (p *streamParser) recordCoverage(te TestEvent, trimmed string) {
+	if te.Test != "" || te.Package == "" {
+		return
+	}
+	if strings.HasPrefix(trimmed, "coverage: ") {
+		if _, exists := p.coverage[te.Package]; exists || len(p.coverage) < maxCoverageEntries {
+			p.coverage[te.Package] = sanitize.SanitizeSingleLine(trimmed, p.scrubber, sanitize.MaxStringLen, nil)
+		}
+		return
+	}
+	if _, exists := p.coverage[te.Package]; exists {
+		return
+	}
+	if strings.HasPrefix(trimmed, "ok\t") || strings.HasPrefix(trimmed, "ok ") {
+		if idx := strings.Index(trimmed, "coverage: "); idx >= 0 && len(p.coverage) < maxCoverageEntries {
+			p.coverage[te.Package] = sanitize.SanitizeSingleLine(trimmed[idx:], p.scrubber, sanitize.MaxStringLen, nil)
+		}
+	}
+}
+
+func (p *streamParser) filterAttrOutput(tk testKey, output, outputType string) string {
+	if !p.inAttrOutput[tk] && outputType != "attr" && !strings.Contains(output, "=== ATTR") {
+		return output
+	}
+	var kept strings.Builder
+	rem := output
+	for rem != "" {
+		seg, after, hasNL := strings.Cut(rem, "\n")
+		rem = after
+		if p.inAttrOutput[tk] {
+			if hasNL {
+				delete(p.inAttrOutput, tk)
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(seg)
+		if outputType == "attr" || strings.HasPrefix(trimmed, "=== ATTR") {
+			if !hasNL && len(p.inAttrOutput) < maxInAttrEntries {
+				p.inAttrOutput[tk] = true
+			}
+			continue
+		}
+		kept.WriteString(seg)
+		if hasNL {
+			kept.WriteByte('\n')
+		}
+	}
+	return kept.String()
+}
+
+func (p *streamParser) bufferDiagOutput(tk testKey, output, outputType string) {
+	if p.pendingDiagBytes >= maxPendingDiagBytes {
+		p.diagTruncated = true
+		return
+	}
+	buf := p.diagBuf[tk]
+	if buf != nil && (len(buf.lines) >= maxDiagLinesPerKey || buf.bytes >= maxDiagBytesPerKey) {
+		buf.truncated = true
+		return
+	}
+	if buf == nil && len(p.diagBuf) >= maxDiagBuffers {
+		p.diagTruncated = true
+		return
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || isDiagNoiseLine(trimmed, outputType) {
+			continue
+		}
+		if p.pendingDiagBytes >= maxPendingDiagBytes {
+			if buf != nil {
+				buf.truncated = true
+			}
+			p.diagTruncated = true
+			return
+		}
+		if buf != nil && (len(buf.lines) >= maxDiagLinesPerKey || buf.bytes >= maxDiagBytesPerKey) {
+			buf.truncated = true
+			return
+		}
+		clean := p.sanitizeDiagLine(line)
+		if clean == "" {
+			continue
+		}
+		if buf == nil {
+			if len(p.diagBuf) >= maxDiagBuffers {
+				p.diagTruncated = true
+				return
+			}
+			buf = &diagBuffer{}
+			p.diagBuf[tk] = buf
+		}
+		if buf.bytes+len(clean)+1 > maxDiagBytesPerKey {
+			buf.truncated = true
+			return
+		}
+		if p.pendingDiagBytes+len(clean)+1 > maxPendingDiagBytes {
+			buf.truncated = true
+			p.diagTruncated = true
+			return
+		}
+		buf.lines = append(buf.lines, clean)
+		buf.bytes += len(clean) + 1
+		p.pendingDiagBytes += len(clean) + 1
+	}
+}
+
 func (p *streamParser) recordOutput(te TestEvent) {
-	trimmed := strings.TrimSpace(te.Output)
+	if te.Output == "" {
+		return
+	}
+	tk := testKey{pkg: te.Package, test: te.Test}
+	output := p.filterAttrOutput(tk, te.Output, te.OutputType)
+	trimmed := strings.TrimSpace(output)
 	if trimmed == "" {
 		return
 	}
-	isPanic := te.OutputType == "" && (strings.HasPrefix(trimmed, "panic:") || strings.HasPrefix(trimmed, "fatal error:"))
-	if te.OutputType != "error" && !isPanic {
+	p.recordCoverage(te, trimmed)
+	p.bufferDiagOutput(tk, output, te.OutputType)
+	isUrgent := te.OutputType == "" && (strings.HasPrefix(trimmed, "panic:") || strings.HasPrefix(trimmed, "fatal error:") || strings.HasPrefix(trimmed, "WARNING: DATA RACE"))
+	if te.OutputType != "error" && !isUrgent {
 		return
 	}
 	if te.Test != "" {
-		tk := testKey{pkg: te.Package, test: te.Test}
 		if _, exists := p.firstErr[tk]; !exists {
 			p.firstErr[tk] = sanitize.SanitizeSingleLine(trimmed, p.scrubber, sanitize.MaxStringLen, nil)
 		}
@@ -333,7 +584,9 @@ func (p *streamParser) recordFail(te TestEvent) {
 	if te.Package != "" {
 		label = te.Package + "." + te.Test
 	}
-	p.failedTestSet[label] = struct{}{}
+	if clean := p.sanitizeIdent(label); clean != "" {
+		p.failedTestSet[clean] = struct{}{}
+	}
 }
 
 func (p *streamParser) result() StreamResult {
@@ -375,10 +628,104 @@ func (p *streamParser) result() StreamResult {
 		ExecutedTopTests:   p.execTop,
 		EmittedTopTests:    p.emittedTop,
 		FailedTests:        slices.Sorted(maps.Keys(p.failedTestSet)),
+		Coverage:           p.formatCoverage(),
+		Diagnostics:        p.buildDiagnostics(),
 		FailureSummary:     p.failureSummary,
 		HasFailure:         p.hasFailure,
 		HasBuildFailure:    p.hasBuildFailure,
 	}
+}
+
+func (p *streamParser) formatCoverage() []string {
+	if len(p.coverage) == 0 {
+		return nil
+	}
+	pkgs := slices.Sorted(maps.Keys(p.coverage))
+	out := make([]string, 0, len(pkgs))
+	for _, pkg := range pkgs {
+		cleanPkg := p.sanitizeIdent(pkg)
+		if cleanPkg == "" {
+			continue
+		}
+		out = append(out, cleanPkg+"\t"+p.coverage[pkg])
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (p *streamParser) buildDiagnostics() string {
+	if !p.hasFailure && !p.hasBuildFailure {
+		return ""
+	}
+	var out []string
+	totalBytes := 0
+	truncated := p.buildTruncated || p.diagTruncated
+	appendLine := func(line string) bool {
+		if len(out) >= maxDiagnosticsLines || totalBytes+len(line)+1 > maxDiagnosticsBytes {
+			truncated = true
+			return false
+		}
+		out = append(out, line)
+		totalBytes += len(line) + 1
+		return true
+	}
+
+	for _, line := range p.buildOutputLines {
+		if !appendLine(line) {
+			break
+		}
+	}
+
+	var failedKeys []testKey
+	for tk := range p.diagBuf {
+		if p.testFailed[tk] || p.finished[tk.pkg] == "fail" {
+			failedKeys = append(failedKeys, tk)
+		}
+	}
+	slices.SortFunc(failedKeys, func(a, b testKey) int {
+		if c := strings.Compare(a.pkg, b.pkg); c != 0 {
+			return c
+		}
+		return strings.Compare(a.test, b.test)
+	})
+
+	for _, tk := range failedKeys {
+		buf := p.diagBuf[tk]
+		if buf.truncated {
+			truncated = true
+		}
+		if len(buf.lines) == 0 {
+			continue
+		}
+		if tk.test != "" && !strings.HasPrefix(strings.TrimSpace(buf.lines[0]), "--- FAIL:") {
+			label := tk.test
+			if tk.pkg != "" {
+				label = tk.pkg + "." + tk.test
+			}
+			if clean := p.sanitizeIdent(label); clean != "" {
+				if !appendLine("--- FAIL: " + clean) {
+					break
+				}
+			}
+		}
+		for _, line := range buf.lines {
+			if !appendLine(line) {
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		if truncated {
+			return sanitize.TruncationMarker
+		}
+		return ""
+	}
+	if truncated {
+		out = append(out, sanitize.TruncationMarker)
+	}
+	return strings.Join(out, "\n")
 }
 
 func (p *streamParser) applyFailureReason(ev *model.WireEvent, tk testKey) {
@@ -491,7 +838,7 @@ func RunGoTest(ctx context.Context, repoRoot string, patterns, extraArgs []strin
 		return StreamResult{}, parseErr
 	}
 	if waitErr != nil && !res.HasFailure {
-		msg := strings.TrimSpace(stderr.String())
+		msg := sanitizeStderr(stderr.String(), stderr.truncated, repoRoot)
 		if msg != "" {
 			return res, fmt.Errorf("go test failed: %w: %s", waitErr, msg)
 		}

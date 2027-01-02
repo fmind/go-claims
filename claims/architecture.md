@@ -8,11 +8,11 @@ System I/O boundaries, zero-dependency package layers, and confined runtime exec
 
 ## Overview
 
-| Status        | ID                                                                                                             | Title                                                                        | Source                                                                                           |
-| ------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| [implemented] | [ARCH-BOUNDARIES](#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts)                  | CLI, Go toolchain, and storage boundaries enforce contracts                  | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchSystemBoundaries`)       |
-| [implemented] | [ARCH-LAYERS](#arch-layers-packages-follow-a-one-way-stdlib-only-layer-dag)                                    | Packages follow a one-way stdlib-only layer DAG                              | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackageLayersAndPolicy`) |
-| [implemented] | [ARCH-PKG-POLICY](#arch-pkg-policy-package-checks-reject-layer-violations-forbidden-deps-and-external-imports) | Package checks reject layer violations, forbidden deps, and external imports | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackagesPolicyGuards`)   |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [ARCH-BOUNDARIES](#arch-boundaries-cli-go-toolchain-and-storage-boundaries-enforce-contracts) | CLI, Go toolchain, and storage boundaries enforce contracts | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchSystemBoundaries`) |
+| [implemented] | [ARCH-LAYERS](#arch-layers-packages-follow-a-one-way-stdlib-only-layer-dag) | Packages follow a one-way stdlib-only layer DAG | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackageLayersAndPolicy`) |
+| [implemented] | [ARCH-PKG-POLICY](#arch-pkg-policy-package-checks-reject-layer-violations-forbidden-deps-and-external-imports) | Package checks reject layer violations, forbidden deps, and external imports | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestArchPackagesPolicyGuards`) |
 
 ## Dependencies
 
@@ -72,7 +72,8 @@ Steps:
 - [x] reject: upward layer imports and unclassified packages
 - [x] reject: forbidden direct imports and transitive dependencies
 - [x] reject: unapproved external dependencies
-- [x] accept: explicit peer imports and layer exceptions pass cleanly
+- [x] accept: explicit peer imports, layer exceptions, and Except rules pass cleanly
+- [x] reject: unused IgnorePackages and unmatched Except patterns
 
 Metadata:
 

@@ -114,6 +114,8 @@ type Spec struct {
 }
 
 // Case configures one sub-case inside a parameterized claim test.
+// Omit Params when Name already identifies the case, or omit Name when Params
+// columns tell the story, to avoid duplicate columns in rendered tables.
 // Register any secret appearing in Name (or unmasked Params and Tags) via
 // [C.Redact] on the parent handle before calling [C.Case] so go test subtest
 // names are scrubbed before the callback runs.

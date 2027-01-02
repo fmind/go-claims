@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -727,5 +728,108 @@ func TestCLIDiffCommand(t *testing.T) {
 	errBuf.Reset()
 	if code := cli.Run(t.Context(), []string{"help", "diff"}, nil, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "go-claims diff") {
 		t.Fatalf("help diff code=%d out=%q", code, out.String())
+	}
+}
+
+func TestCLICoverageAndFailureDiagnosticsOutput(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	covStream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestOne"}`,
+		`{"Action":"attr","Package":"example.com/demo","Test":"TestOne","Key":"claims.event","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"CLI-1\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_description\":\"CLI demo.\",\"module_slug\":\"cli\",\"module_title\":\"CLI\",\"params\":{},\"qualname\":\"TestOne\",\"reason\":null,\"records\":[],\"section\":null,\"source\":{\"path\":\"claim_cli_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[\"cli\"],\"title\":\"CLI works\"}"}`,
+		`{"Action":"pass","Package":"example.com/demo","Test":"TestOne","Elapsed":0.01}`,
+		`{"Action":"output","Package":"example.com/demo","Output":"coverage: 87.5% of statements\n"}`,
+		`{"Action":"pass","Package":"example.com/demo","Elapsed":0.01}`,
+	}, "\n") + "\n"
+
+	// Plain mode prints coverage before summary.
+	var out, errBuf bytes.Buffer
+	code := cli.Run(t.Context(), []string{"generate", "-root", repo, "-stdin"}, strings.NewReader(covStream), &out, &errBuf)
+	if code != 0 || errBuf.Len() != 0 {
+		t.Fatalf("generate plain coverage code=%d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "example.com/demo\tcoverage: 87.5% of statements\n") || !strings.Contains(out.String(), "go-claims: wrote 1 module(s)") {
+		t.Fatalf("generate plain coverage stdout mismatch:\n%s", out.String())
+	}
+
+	// -json mode includes coverage array cleanly without breaking JSON stdout.
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-json", "-root", repo, "-stdin"}, strings.NewReader(covStream), &out, &errBuf)
+	if code != 0 || errBuf.Len() != 0 {
+		t.Fatalf("check -json coverage code=%d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"coverage":["example.com/demo\tcoverage: 87.5% of statements"]`) {
+		t.Fatalf("check -json missing coverage field:\n%s", out.String())
+	}
+
+	// -test-json keeps stdout strictly equal to raw NDJSON stream.
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-test-json", "-root", repo, "-stdin"}, strings.NewReader(covStream), &out, &errBuf)
+	if code != 0 || out.String() != covStream || errBuf.Len() != 0 {
+		t.Fatalf("check -test-json coverage code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Plain failure prints multi-line diagnostics to stderr.
+	failStream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/demo"}`,
+		`{"Action":"run","Package":"example.com/demo","Test":"TestRace"}`,
+		`{"Action":"output","Package":"example.com/demo","Test":"TestRace","Output":"WARNING: DATA RACE\n"}`,
+		`{"Action":"output","Package":"example.com/demo","Test":"TestRace","Output":"Read at 0x00c0001 by goroutine 9\n"}`,
+		`{"Action":"fail","Package":"example.com/demo","Test":"TestRace"}`,
+		`{"Action":"fail","Package":"example.com/demo"}`,
+	}, "\n") + "\n"
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-root", repo, "-stdin"}, strings.NewReader(failStream), &out, &errBuf)
+	if code != 1 || !strings.Contains(errBuf.String(), "WARNING: DATA RACE") || !strings.Contains(errBuf.String(), "Read at 0x00c0001 by goroutine 9") {
+		t.Fatalf("check failure diagnostics code=%d err=%q", code, errBuf.String())
+	}
+
+	// Scaling warning (omitted >20-module overview diagram) prints to stderr in plain mode and warnings array in -json while exiting 0.
+	hugeLines := make([]string, 0, 65)
+	hugeLines = append(hugeLines, `{"Action":"start","Package":"example.com/huge"}`)
+	for i := range 21 {
+		slug := "m" + string(rune('a'+i))
+		id := "M" + string(rune('A'+i)) + "-1"
+		req := ""
+		if i > 0 {
+			req = `,\"requires\":[\"M` + string(rune('A'+i-1)) + `-1\"]`
+		}
+		testName := "TestMod" + string(rune('A'+i))
+		hugeLines = append(hugeLines,
+			`{"Action":"run","Package":"example.com/huge","Test":"`+testName+`"}`,
+			`{"Action":"attr","Package":"example.com/huge","Test":"`+testName+`","Key":"claims.event","Value":"{\"base_declared_status\":\"implemented\",\"claim_id\":\"`+id+`\",\"declared_status\":\"implemented\",\"id_explicit\":true,\"module_slug\":\"`+slug+`\",\"module_title\":\"Mod `+slug+`\",\"params\":{},\"qualname\":\"`+testName+`\",\"reason\":null,\"records\":[]`+req+`,\"section\":null,\"source\":{\"path\":\"claim_`+slug+`_test.go\"},\"status\":\"implemented\",\"steps\":[],\"summary\":\"\",\"tags\":[],\"title\":\"Claim `+id+`\"}"}`,
+			`{"Action":"pass","Package":"example.com/huge","Test":"`+testName+`"}`,
+		)
+	}
+	hugeLines = append(hugeLines, `{"Action":"pass","Package":"example.com/huge"}`)
+	hugeStream := strings.Join(hugeLines, "\n") + "\n"
+
+	hugeRepo := t.TempDir()
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"generate", "-root", hugeRepo, "-stdin"}, strings.NewReader(hugeStream), &out, &errBuf)
+	if code != 0 || !strings.Contains(errBuf.String(), "go-claims: warning:") || !strings.Contains(errBuf.String(), "diagrams/requirements.md") {
+		t.Fatalf("generate scaling warning plain code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-json", "-root", hugeRepo, "-stdin"}, strings.NewReader(hugeStream), &out, &errBuf)
+	if code != 0 || errBuf.Len() != 0 || !strings.Contains(out.String(), `"warnings":[`) {
+		t.Fatalf("check scaling warning json code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Invalid UTF-8 in CLI error paths must still emit valid JSON in -json mode.
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"check", "-json", "-root", hugeRepo, "-dir", "/bad\xffdir", "-stdin"}, strings.NewReader(""), &out, &errBuf)
+	var env map[string]any
+	if code == 0 || json.Unmarshal(errBuf.Bytes(), &env) != nil || env["error_code"] == "" {
+		t.Fatalf("invalid UTF-8 -json error should stay valid JSON (code=%d err=%q)", code, errBuf.String())
 	}
 }

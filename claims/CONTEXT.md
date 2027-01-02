@@ -21,14 +21,15 @@ Code holds details and `claims/` holds high-level intent, so start with [claims/
 
 ## Runtime & Safety Budgets
 
-| Surface         | Cap                                                                                         |
-| --------------- | ------------------------------------------------------------------------------------------- |
-| Text lengths    | 400 B single-line field, 4,000 B claim summary, 4,096 B raw capture before redaction        |
-| Case evidence   | 100 steps (max depth 8), 50 records, 64 tags, 32 rules per item                             |
-| Diagram facts   | 32 boundaries or entities, 64 attributes, relations, transitions, or messages per item      |
-| Package graphs  | 128 packages, 512 edges, 64 policies or exceptions, 128 external dependencies               |
-| Requirements    | 32 prerequisites per claim, 20 connected modules in overview graph, 32 nodes in module zoom |
-| Markdown tables | 256 KiB padded table ceiling before falling back to compact unpadded Markdown               |
+| Surface         | Cap                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------ |
+| Text lengths    | 400 B single-line field, 4,000 B claim summary, 4,096 B raw capture before redaction                   |
+| Case evidence   | 100 steps (max depth 8), 50 records, 64 tags, 32 rules per item                                        |
+| Diagram facts   | 32 boundaries or entities, 64 attributes, relations, transitions, or messages per item                 |
+| Package graphs  | 128 packages, 512 edges, 64 policies or exceptions, 128 external dependencies                          |
+| Requirements    | 32 prerequisites per claim, 20 connected modules in overview graph, 32 nodes in module zoom            |
+| Markdown tables | 240-rune row width or 256 KiB padded table ceiling before falling back to compact unpadded Markdown    |
+| Report warnings | 32 KiB per generated `.md`, 64 KiB per generated `.json`, plus omitted dependency diagrams (non-fatal) |
 
 ## Non-Goals
 

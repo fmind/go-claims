@@ -2231,3 +2231,202 @@ func TestFieldAndChanPropagateTaint(t *testing.T) {
 		})
 	})
 }
+
+func TestParseStreamCapturesCoverageAndBoundedScrubbedDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	t.Run("extracts deterministic sorted coverage lines from standalone and ok-summary events", func(t *testing.T) {
+		t.Parallel()
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/z"}`,
+			`{"Action":"output","Package":"example.com/z","Output":"coverage: 91.5% of statements\n"}`,
+			`{"Action":"pass","Package":"example.com/z","Elapsed":0.01}`,
+			`{"Action":"start","Package":"example.com/a"}`,
+			`{"Action":"output","Package":"example.com/a","Output":"ok  \texample.com/a\t0.02s\tcoverage: 64.0% of statements\n"}`,
+			`{"Action":"pass","Package":"example.com/a","Elapsed":0.02}`,
+		}, "\n") + "\n"
+
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
+		if err != nil {
+			t.Fatalf("ParseStream() error: %v", err)
+		}
+		want := []string{
+			"example.com/a\tcoverage: 64.0% of statements",
+			"example.com/z\tcoverage: 91.5% of statements",
+		}
+		if !slices.Equal(res.Coverage, want) {
+			t.Fatalf("Coverage = %v, want %v", res.Coverage, want)
+		}
+		if res.Diagnostics != "" {
+			t.Fatalf("expected empty Diagnostics on passing run, got %q", res.Diagnostics)
+		}
+	})
+
+	t.Run("captures failing test logs, race detector output, and build errors while excluding passing tests and scrubbing paths/DSNs", func(t *testing.T) {
+		t.Parallel()
+		repoRoot := filepath.Join(t.TempDir(), "myrepo")
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/app"}`,
+			`{"Action":"run","Package":"example.com/app","Test":"TestPass"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestPass","Output":"    pass_test.go:10: secret-passing-noise\n"}`,
+			`{"Action":"pass","Package":"example.com/app","Test":"TestPass"}`,
+			`{"Action":"run","Package":"example.com/app","Test":"TestRaceAndDiff"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestRaceAndDiff","Output":"=== ATTR  TestRaceAndDiff claims.event {\"secret\":\"ignore\","}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestRaceAndDiff","Output":"\"continuation\":\"attr-payload-chunk\"}\n"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestRaceAndDiff","Output":"==================\n"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestRaceAndDiff","Output":"WARNING: DATA RACE\n"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestRaceAndDiff","Output":"Write at 0x00c0001 by goroutine 7:\n"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestRaceAndDiff","Output":"  ` + filepath.ToSlash(filepath.Join(repoRoot, "race_test.go")) + `:42\n"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestRaceAndDiff","Output":"    diff_test.go:18: connect postgres://user:synth-pw@db.example/app failed\n","OutputType":"error"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestRaceAndDiff","Output":"    --- want\n    +++ got\n","OutputType":"error"}`,
+			`{"Action":"fail","Package":"example.com/app","Test":"TestRaceAndDiff"}`,
+			`{"Action":"fail","Package":"example.com/app"}`,
+		}, "\n") + "\n"
+
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), repoRoot)
+		if err != nil {
+			t.Fatalf("ParseStream() error: %v", err)
+		}
+		if !res.HasFailure {
+			t.Fatal("expected HasFailure")
+		}
+		if !strings.Contains(res.FailureSummary, "WARNING: DATA RACE") {
+			t.Errorf("FailureSummary = %q, want WARNING: DATA RACE", res.FailureSummary)
+		}
+		for _, want := range []string{
+			"WARNING: DATA RACE",
+			"Write at 0x00c0001 by goroutine 7:",
+			"race_test.go:42",
+			"postgres://***@db.example/app",
+			"--- want",
+			"+++ got",
+		} {
+			if !strings.Contains(res.Diagnostics, want) {
+				t.Errorf("Diagnostics missing %q:\n%s", want, res.Diagnostics)
+			}
+		}
+		for _, forbid := range []string{"secret-passing-noise", "=== ATTR", "attr-payload-chunk", "synth-pw", repoRoot} {
+			if strings.Contains(res.Diagnostics, forbid) {
+				t.Errorf("Diagnostics unexpectedly contains %q:\n%s", forbid, res.Diagnostics)
+			}
+		}
+	})
+
+	t.Run("captures build-output errors and crash/timeout stacks with package-only fail", func(t *testing.T) {
+		t.Parallel()
+		repoRoot := filepath.Join(t.TempDir(), "myrepo")
+		buildStream := strings.Join([]string{
+			`{"Action":"build-output","ImportPath":"example.com/broken","Output":"# example.com/broken\n"}`,
+			`{"Action":"build-output","ImportPath":"example.com/broken","Output":"` + filepath.ToSlash(filepath.Join(repoRoot, "broken.go")) + `:7:2: undefined: MissingSym\n"}`,
+			`{"Action":"build-fail","ImportPath":"example.com/broken"}`,
+		}, "\n") + "\n"
+		buildRes, err := runner.ParseStream(t.Context(), strings.NewReader(buildStream), repoRoot)
+		if err != nil {
+			t.Fatalf("ParseStream(build-fail) error: %v", err)
+		}
+		if !buildRes.HasBuildFailure || !strings.Contains(buildRes.Diagnostics, "broken.go:7:2: undefined: MissingSym") || strings.Contains(buildRes.Diagnostics, repoRoot) {
+			t.Fatalf("unexpected build Diagnostics (HasBuildFailure=%v):\n%s", buildRes.HasBuildFailure, buildRes.Diagnostics)
+		}
+
+		// Goroutine panic or timeout emits test-scoped stack lines with only package-level fail.
+		crashStream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/crash"}`,
+			`{"Action":"run","Package":"example.com/crash","Test":"TestGoroutinePanic"}`,
+			`{"Action":"output","Package":"example.com/crash","Test":"TestGoroutinePanic","Output":"panic: test timed out after 5s\n"}`,
+			`{"Action":"output","Package":"example.com/crash","Test":"TestGoroutinePanic","Output":"goroutine 19 [running]:\n"}`,
+			`{"Action":"fail","Package":"example.com/crash"}`,
+		}, "\n") + "\n"
+		crashRes, err := runner.ParseStream(t.Context(), strings.NewReader(crashStream), repoRoot)
+		if err != nil {
+			t.Fatalf("ParseStream(crash) error: %v", err)
+		}
+		for _, want := range []string{"--- FAIL: example.com/crash.TestGoroutinePanic", "panic: test timed out after 5s", "goroutine 19 [running]:"} {
+			if !strings.Contains(crashRes.Diagnostics, want) {
+				t.Fatalf("crash Diagnostics missing %q:\n%s", want, crashRes.Diagnostics)
+			}
+		}
+	})
+
+	t.Run("handles newline-only attr terminators, mixed multi-line chunks, and hostile identifiers", func(t *testing.T) {
+		t.Parallel()
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/edge"}`,
+			`{"Action":"run","Package":"example.com/edge","Test":"TestAttrEdge"}`,
+			// Split immediately before trailing newline: chunk 2 is solely "\n".
+			`{"Action":"output","Package":"example.com/edge","Test":"TestAttrEdge","Output":"=== ATTR TestAttrEdge claims.event {\"a\":1}"}`,
+			`{"Action":"output","Package":"example.com/edge","Test":"TestAttrEdge","Output":"\n"}`,
+			`{"Action":"output","Package":"example.com/edge","Test":"TestAttrEdge","Output":"    after_nl_test.go:11: real failure after newline terminator\n","OutputType":"error"}`,
+			// Mixed multi-line chunk ending with unterminated === ATTR followed by continuation containing fake panic.
+			`{"Action":"output","Package":"example.com/edge","Test":"TestAttrEdge","Output":"    before_attr_test.go:12: kept log line\n=== ATTR TestAttrEdge claims.event {\"x\":\""}`,
+			`{"Action":"output","Package":"example.com/edge","Test":"TestAttrEdge","Output":"panic: leaked-attr-continuation\"}\n"}`,
+			// Mixed multi-line chunk starting with === ATTR followed by real error line.
+			`{"Action":"output","Package":"example.com/edge","Test":"TestAttrEdge","Output":"=== ATTR TestAttrEdge claims.event {}\n    after_attr_test.go:13: kept trailing error\n"}`,
+			`{"Action":"fail","Package":"example.com/edge","Test":"TestAttrEdge"}`,
+			// Hostile ANSI + DSN in package/test identifiers must be scrubbed in Coverage, FailedTests, and Diagnostics.
+			`{"Action":"output","Package":"example.com/\u001b[31mhttps://u:pw@host/pkg","Output":"coverage: 50.0% of statements\n"}`,
+			`{"Action":"run","Package":"example.com/\u001b[31mhttps://u:pw@host/pkg","Test":"Test\u001b[32mBad"}`,
+			`{"Action":"output","Package":"example.com/\u001b[31mhttps://u:pw@host/pkg","Test":"Test\u001b[32mBad","Output":"    bad_test.go:5: boom\n","OutputType":"error"}`,
+			`{"Action":"fail","Package":"example.com/\u001b[31mhttps://u:pw@host/pkg","Test":"Test\u001b[32mBad"}`,
+			`{"Action":"fail","Package":"example.com/edge"}`,
+		}, "\n") + "\n"
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
+		if err != nil {
+			t.Fatalf("ParseStream(attr edge) error: %v", err)
+		}
+		for _, want := range []string{
+			"after_nl_test.go:11: real failure after newline terminator",
+			"before_attr_test.go:12: kept log line",
+			"after_attr_test.go:13: kept trailing error",
+			"https://***@host/pkg",
+		} {
+			if !strings.Contains(res.Diagnostics, want) {
+				t.Errorf("Diagnostics missing %q:\n%s", want, res.Diagnostics)
+			}
+		}
+		for _, forbid := range []string{"leaked-attr-continuation", "=== ATTR", "\x1b[", "u:pw"} {
+			if strings.Contains(res.Diagnostics, forbid) || strings.Contains(strings.Join(res.Coverage, "\n"), forbid) || strings.Contains(strings.Join(res.FailedTests, "\n"), forbid) {
+				t.Errorf("output unexpectedly contains %q (diag=%q cov=%v failed=%v)", forbid, res.Diagnostics, res.Coverage, res.FailedTests)
+			}
+		}
+	})
+
+	t.Run("bounds massive failing test output with truncation marker", func(t *testing.T) {
+		t.Parallel()
+		lines := make([]string, 0, 204)
+		lines = append(lines, `{"Action":"start","Package":"example.com/flood"}`, `{"Action":"run","Package":"example.com/flood","Test":"TestFlood"}`)
+		for range 200 {
+			lines = append(lines, `{"Action":"output","Package":"example.com/flood","Test":"TestFlood","Output":"    flood_test.go:9: `+strings.Repeat("x", 150)+`\n","OutputType":"error"}`)
+		}
+		lines = append(lines, `{"Action":"fail","Package":"example.com/flood","Test":"TestFlood"}`, `{"Action":"fail","Package":"example.com/flood"}`)
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(strings.Join(lines, "\n")+"\n"), "")
+		if err != nil {
+			t.Fatalf("ParseStream() error: %v", err)
+		}
+		if !strings.Contains(res.Diagnostics, "... [truncated]") || len(res.Diagnostics) > 20<<10 {
+			t.Fatalf("expected bounded Diagnostics with truncation marker (len=%d):\n%s", len(res.Diagnostics), res.Diagnostics)
+		}
+	})
+
+	t.Run("scrubs repo root and DSN creds from pre-event go test stderr failures", func(t *testing.T) {
+		t.Parallel()
+		repoRoot := filepath.Join(t.TempDir(), "secret-workspace-root")
+		if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repoRoot, "go.mod"), []byte("bad_directive https://user:synth-pass@git.example/mod\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := runner.RunGoTest(t.Context(), repoRoot, []string{"./..."}, nil, nil)
+		if err == nil {
+			t.Fatal("expected pre-event go test failure on malformed go.mod")
+		}
+		if !strings.Contains(err.Error(), "go.mod:1") {
+			t.Fatalf("expected scrubbed go.mod:1 error detail, got: %v", err)
+		}
+		for _, forbid := range []string{repoRoot, "synth-pass"} {
+			if strings.Contains(err.Error(), forbid) {
+				t.Fatalf("expected pre-event go test error to scrub %q, got: %v", forbid, err)
+			}
+		}
+	})
+}

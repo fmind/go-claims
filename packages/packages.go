@@ -133,16 +133,16 @@ func validateAndPrepareSpec(ctx context.Context, caller, modSlug, sinkRoot strin
 	if forbidAllExt && len(spec.AllowExternal) > 0 {
 		return validatedSpec{}, fmt.Errorf("%s: cannot combine whole-module ForbidExternal with AllowExternal; scope ForbidExternal to specific packages or use AllowExternal alone", caller)
 	}
-	if err := validateEdgeRules(caller, "LayerExceptions", spec.LayerExceptions, true); err != nil {
+	if err := validateEdgeRules(caller, "LayerExceptions", spec.LayerExceptions, true, false); err != nil {
 		return validatedSpec{}, err
 	}
-	if err := validateEdgeRules(caller, "AllowOnlyEdges", spec.AllowOnlyEdges, true); err != nil {
+	if err := validateEdgeRules(caller, "AllowOnlyEdges", spec.AllowOnlyEdges, true, false); err != nil {
 		return validatedSpec{}, err
 	}
-	if err := validateEdgeRules(caller, "ForbidImports", spec.ForbidImports, false); err != nil {
+	if err := validateEdgeRules(caller, "ForbidImports", spec.ForbidImports, false, true); err != nil {
 		return validatedSpec{}, err
 	}
-	if err := validateEdgeRules(caller, "ForbidDeps", spec.ForbidDeps, false); err != nil {
+	if err := validateEdgeRules(caller, "ForbidDeps", spec.ForbidDeps, false, true); err != nil {
 		return validatedSpec{}, err
 	}
 	if err := validateAllowExternalRules(caller, spec.AllowExternal); err != nil {
@@ -244,16 +244,17 @@ func validateAndPrepareSpec(ctx context.Context, caller, modSlug, sinkRoot strin
 	}, nil
 }
 
-func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (map[string]*pkgEntry, treeScanResult, []string, error) {
+func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (map[string]*pkgEntry, treeScanResult, map[string]bool, []string, error) {
 	scan, scanErr := scanTreeStructure(vs.rootDir, vs.explicitSkip, vs.workspace)
 	if scanErr != nil {
-		return nil, treeScanResult{}, nil, scanErr
+		return nil, treeScanResult{}, nil, nil, scanErr
 	}
 	violations := scan.violations
+	matchedIgnored := make(map[string]bool, len(vs.ignorePkgs))
 
 	loaded, loadErr := listGoPackages(ctx, vs.rootDir, vs.workspace, vs.explicitSkip)
 	if loadErr != nil {
-		return nil, treeScanResult{}, nil, fmt.Errorf("load packages in %s: %w", vs.rootDir, loadErr)
+		return nil, treeScanResult{}, nil, nil, fmt.Errorf("load packages in %s: %w", vs.rootDir, loadErr)
 	}
 
 	entries := make(map[string]*pkgEntry)
@@ -273,6 +274,9 @@ func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (ma
 	for _, pkg := range loaded {
 		relDir, inModule := resolveLoadedPkgRelDir(pkg, vs.workspace, vs.rootDir)
 		if inModule && (vs.ignorePkgs[relDir] || isUnderAnyDir(relDir, vs.explicitSkip) || vs.workspace.matchesIgnoredPackage(relDir)) {
+			if vs.ignorePkgs[relDir] && len(pkg.GoFiles) > 0 {
+				matchedIgnored[relDir] = true
+			}
 			continue
 		}
 		if pkg.Error != nil && pkg.Error.Err != "" {
@@ -308,12 +312,20 @@ func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (ma
 	// Parse imports across all non-ignore production .go files (including non-active build tags).
 	rootHandle, err := os.OpenRoot(vs.rootDir)
 	if err != nil {
-		return nil, treeScanResult{}, nil, fmt.Errorf("open root %s: %w", vs.rootDir, err)
+		return nil, treeScanResult{}, nil, nil, fmt.Errorf("open root %s: %w", vs.rootDir, err)
 	}
 	defer func() { _ = rootHandle.Close() }()
 
 	for _, relDir := range scan.prodDirs {
-		if vs.ignorePkgs[relDir] || isUnderAnyDir(relDir, vs.explicitSkip) || vs.workspace.matchesIgnoredPackage(relDir) {
+		if isUnderAnyDir(relDir, vs.explicitSkip) || vs.workspace.matchesIgnoredPackage(relDir) {
+			continue
+		}
+		if vs.ignorePkgs[relDir] {
+			if !matchedIgnored[relDir] {
+				if parsed, perr := parseNonIgnoreDirImports(rootHandle, relDir, false); perr == nil && parsed.hasNonIgnoreProd {
+					matchedIgnored[relDir] = true
+				}
+			}
 			continue
 		}
 		parsed, perr := parseNonIgnoreDirImports(rootHandle, relDir, false)
@@ -365,7 +377,7 @@ func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (ma
 	if len(inactiveImports) > 0 {
 		depsByImp, depViolations, derr := listImportDeps(ctx, vs.rootDir, vs.goroot, vs.workspace, slices.Sorted(maps.Keys(inactiveImports)))
 		if derr != nil {
-			return nil, treeScanResult{}, nil, fmt.Errorf("resolve build-tag imports in %s: %w", vs.rootDir, derr)
+			return nil, treeScanResult{}, nil, nil, fmt.Errorf("resolve build-tag imports in %s: %w", vs.rootDir, derr)
 		}
 		violations = append(violations, depViolations...)
 		for _, e := range entries {
@@ -377,7 +389,7 @@ func collectPackageEntries(ctx context.Context, vs validatedSpec, spec Spec) (ma
 		}
 	}
 
-	return entries, scan, violations, nil
+	return entries, scan, matchedIgnored, violations, nil
 }
 
 func collectConstrainedDirs(entries map[string]*pkgEntry, vs validatedSpec, spec Spec) (forbidDeps, forbidExt map[string]bool) {
@@ -430,7 +442,7 @@ func collectConstrainedDirs(entries map[string]*pkgEntry, vs validatedSpec, spec
 		var seeds []string
 		for relDir := range entries {
 			for _, r := range spec.ForbidDeps {
-				if matchesPathPattern(normRulePath(r.From), relDir) {
+				if matchesRuleSource(r, relDir) {
 					seeds = append(seeds, relDir)
 					break
 				}
@@ -458,7 +470,7 @@ type evaluatedGraph struct {
 	violations []string
 }
 
-func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, baseViolations []string, vs validatedSpec, spec Spec) evaluatedGraph {
+func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, matchedIgnored map[string]bool, baseViolations []string, vs validatedSpec, spec Spec) evaluatedGraph {
 	violations := append([]string(nil), baseViolations...)
 	seenPkgs := make(map[string]bool)
 	pkgInfoMap := make(map[string]model.PackageInfo)
@@ -526,6 +538,7 @@ func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, 
 			// before layer/edge classification runs so AllowExternal works cleanly alongside Layers.
 			if isUnderAnySlice(dstRel, scan.nestedMods) {
 				if vs.ignorePkgs[dstRel] {
+					matchedIgnored[dstRel] = true
 					continue
 				}
 				if vs.forbidAllExternal || matchesAnyPathPattern(vs.scopedForbidExt, relDir) {
@@ -541,6 +554,7 @@ func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, 
 				continue
 			}
 			if vs.ignorePkgs[dstRel] {
+				matchedIgnored[dstRel] = true
 				continue
 			}
 			if vs.hasLayers {
@@ -605,6 +619,31 @@ func evaluatePackagePolicies(entries map[string]*pkgEntry, scan treeScanResult, 
 			violations = append(violations, fmt.Sprintf("ForbidExternal pattern %q matched zero packages", normPat))
 		}
 	}
+	for _, ign := range vs.declaredIgnored {
+		if !matchedIgnored[ign] {
+			violations = append(violations, fmt.Sprintf("IgnorePackages entry %q matched zero packages", ign))
+		}
+	}
+	checkExceptPatterns := func(kind string, rules []EdgeRule) {
+		for _, r := range rules {
+			for _, rawEx := range r.Except {
+				normEx := normRulePath(rawEx)
+				matched := false
+				for pkg := range seenPkgs {
+					if matchesPathPattern(normEx, pkg) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					violations = append(violations, fmt.Sprintf("%s Except pattern %q matched zero packages", kind, normEx))
+				}
+			}
+		}
+	}
+	checkExceptPatterns("ForbidImports", spec.ForbidImports)
+	checkExceptPatterns("ForbidDeps", spec.ForbidDeps)
+	checkExceptPatterns("AllowExternal", spec.AllowExternal)
 	// Enforce transitive ForbidDeps and ForbidExternal across active go-list Deps, build-tag import deps, and internal closure.
 	if len(spec.ForbidDeps) > 0 || vs.forbidAllExternal || len(vs.scopedForbidExt) > 0 {
 		allDeps := computeTransitiveDeps(seenPkgs, directDeps, adj)
@@ -756,11 +795,11 @@ func buildPackagesFact(ev evaluatedGraph, scan treeScanResult, vs validatedSpec,
 }
 
 func runAnalysis(ctx context.Context, vs validatedSpec, spec Spec) (model.PackagesFact, error) {
-	entries, scan, baseViolations, cerr := collectPackageEntries(ctx, vs, spec)
+	entries, scan, matchedIgnored, baseViolations, cerr := collectPackageEntries(ctx, vs, spec)
 	if cerr != nil {
 		return model.PackagesFact{}, cerr
 	}
-	ev := evaluatePackagePolicies(entries, scan, baseViolations, vs, spec)
+	ev := evaluatePackagePolicies(entries, scan, matchedIgnored, baseViolations, vs, spec)
 	if len(ev.violations) > 0 {
 		slices.Sort(ev.violations)
 		ev.violations = slices.Compact(ev.violations)

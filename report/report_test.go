@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -979,5 +980,214 @@ func TestLongDescAndParams(t *testing.T) {
 	}
 	if !editedDiff.HasChanges || len(editedDiff.ClaimsChanged) != 1 || !strings.Contains(editedDiff.ClaimsChanged[0].Detail, "summary") {
 		t.Fatalf("expected edit past byte 400 to trigger summary change, got: %+v", editedDiff)
+	}
+}
+
+func TestReportPropagatesCoverageAndFailureDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	repo := writeTempModule(t, map[string]string{
+		"demo.go": "package demo\n\nfunc Double(n int) int { return n * 2 }\n",
+		"claim_demo_test.go": `package demo_test
+
+import (
+	"testing"
+
+	"example.com/demo"
+	"github.com/fmind/go-claims"
+)
+
+var modDemo = claims.Module{Slug: "demo", Title: "Demo"}
+
+func TestDemoDouble(t *testing.T) {
+	modDemo.Test(t, claims.Spec{ID: "DEMO-1", Title: "Doubles integers"}, func(c *claims.C) {
+		if got := demo.Double(3); got != 6 {
+			c.Fatalf("got %d, want 6", got)
+		}
+	})
+}
+`,
+	})
+
+	genRes, err := report.Generate(t.Context(), report.Options{Root: repo, TestArgs: []string{"-cover"}})
+	if err != nil {
+		t.Fatalf("Generate(-cover) error: %v", err)
+	}
+	if len(genRes.Coverage) != 1 || !strings.Contains(genRes.Coverage[0], "coverage: 100.0% of statements") {
+		t.Fatalf("Generate(-cover) Coverage = %v, want 100.0%% coverage", genRes.Coverage)
+	}
+
+	checkRes, err := report.Check(t.Context(), report.Options{Root: repo, TestArgs: []string{"-cover"}})
+	if err != nil {
+		t.Fatalf("Check(-cover) error: %v", err)
+	}
+	if len(checkRes.Coverage) != 1 || !strings.Contains(checkRes.Coverage[0], "coverage: 100.0% of statements") {
+		t.Fatalf("Check(-cover) Coverage = %v, want 100.0%% coverage", checkRes.Coverage)
+	}
+
+	// Failing test propagates multi-line diagnostics on Check and Generate.
+	failRepo := writeTempModule(t, map[string]string{
+		"claim_fail_test.go": `package fail_test
+
+import (
+	"testing"
+	"github.com/fmind/go-claims"
+)
+
+func TestMultiLineFail(t *testing.T) {
+	(claims.Module{Title: "Fail"}).Test(t, claims.Spec{ID: "F-1", Title: "Fails with details"}, func(c *claims.C) {
+		c.Log("context-line-alpha")
+		c.Fatalf("mismatch:\n- want: 1\n+ got:  2")
+	})
+}
+`,
+	})
+	failRes, err := report.Check(t.Context(), report.Options{Root: failRepo})
+	if err == nil {
+		t.Fatal("Check(failing) expected error")
+	}
+	for _, want := range []string{"context-line-alpha", "- want: 1", "+ got:  2"} {
+		if !strings.Contains(failRes.Diagnostics, want) {
+			t.Fatalf("Check(failing) Diagnostics missing %q:\n%s", want, failRes.Diagnostics)
+		}
+	}
+}
+
+func TestReportScalingWarningsForSizeAndOmittedDiagrams(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/big"}`,
+		`{"Action":"run","Package":"example.com/big","Test":"TestBig"}`,
+		makeClaimStreamLine("example.com/big", "TestBig", `{"base_declared_status":"implemented","claim_id":"BIG-1","declared_status":"implemented","id_explicit":true,"module_description":"Big module description.","module_slug":"big","module_title":"Big","params":{},"qualname":"TestBig","reason":null,"records":[],"section":null,"source":{"path":"claim_big_test.go"},"status":"implemented","steps":[{"status":"passed","title":"Verify behavior"}],"summary":"Detailed summary text for size budget warning.","tags":["big"],"title":"Big module claim"}`),
+		`{"Action":"pass","Package":"example.com/big","Test":"TestBig"}`,
+		`{"Action":"pass","Package":"example.com/big"}`,
+	}, "\n") + "\n"
+
+	// Default budgets stay clean on small reports.
+	cleanRes, err := report.Generate(t.Context(), report.Options{Root: repo, Stdin: strings.NewReader(stream)})
+	if err != nil {
+		t.Fatalf("Generate(default budgets) error: %v", err)
+	}
+	if len(cleanRes.Warnings) != 0 {
+		t.Fatalf("expected zero warnings on small report, got %v", cleanRes.Warnings)
+	}
+
+	// Custom low limits trigger deterministic non-fatal size warnings with actionable split advice.
+	warnRes, err := report.Check(t.Context(), report.Options{
+		Root:             repo,
+		Stdin:            strings.NewReader(stream),
+		MaxMarkdownBytes: 100,
+		MaxJSONBytes:     100,
+	})
+	if err != nil {
+		t.Fatalf("Check(low size budget) should stay non-fatal, got error: %v", err)
+	}
+	joined := strings.Join(warnRes.Warnings, "\n")
+	for _, want := range []string{
+		"README.md is ",
+		"big.md is ",
+		"json/big.json is ",
+		"json/index.json is ",
+		"split claims across focused claim_<domain>_test.go modules",
+		"separate Go submodules",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Warnings missing %q:\n%s", want, joined)
+		}
+	}
+
+	// Negative limits suppress size warnings cleanly.
+	quietRes, err := report.Check(t.Context(), report.Options{
+		Root:             repo,
+		Stdin:            strings.NewReader(stream),
+		MaxMarkdownBytes: -1,
+		MaxJSONBytes:     -1,
+	})
+	if err != nil || len(quietRes.Warnings) != 0 {
+		t.Fatalf("Check(disabled budgets) got err=%v warnings=%v", err, quietRes.Warnings)
+	}
+
+	// Omitted overview (>20 modules) and omitted module deps (>32 nodes) also emit scaling warnings.
+	omittedLines := make([]string, 0, 68)
+	omittedLines = append(omittedLines, `{"Action":"start","Package":"example.com/huge"}`)
+	for i := range 22 {
+		slug := "m" + string(rune('a'+i))
+		id := "M" + string(rune('A'+i)) + "-1"
+		reqJSON := ""
+		if i > 0 {
+			reqJSON = `,"requires":["M` + string(rune('A'+i-1)) + `-1"]`
+		}
+		testName := "TestMod" + string(rune('A'+i))
+		omittedLines = append(omittedLines,
+			`{"Action":"run","Package":"example.com/huge","Test":"`+testName+`"}`,
+			makeClaimStreamLine("example.com/huge", testName, `{"base_declared_status":"implemented","claim_id":"`+id+`","declared_status":"implemented","id_explicit":true,"module_slug":"`+slug+`","module_title":"Mod `+slug+`","params":{},"qualname":"`+testName+`","reason":null,"records":[]`+reqJSON+`,"section":null,"source":{"path":"claim_`+slug+`_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Claim `+id+`"}`),
+			`{"Action":"pass","Package":"example.com/huge","Test":"`+testName+`"}`,
+		)
+	}
+	omittedLines = append(omittedLines, `{"Action":"pass","Package":"example.com/huge"}`)
+
+	omittedRes, err := report.Generate(t.Context(), report.Options{
+		Root:             t.TempDir(),
+		Stdin:            strings.NewReader(strings.Join(omittedLines, "\n") + "\n"),
+		MaxMarkdownBytes: -1,
+		MaxJSONBytes:     -1,
+	})
+	if err != nil {
+		t.Fatalf("Generate(22 connected modules) error: %v", err)
+	}
+	if !strings.Contains(strings.Join(omittedRes.Warnings, "\n"), "diagrams/requirements.md: module overview diagram omitted") {
+		t.Fatalf("expected omitted overview diagram warning, got %v", omittedRes.Warnings)
+	}
+	if !strings.Contains(strings.Join(omittedRes.Warnings, "\n"), "go-claims generate -root <submodule>") {
+		t.Fatalf("expected valid subcommand before -root in warning, got %v", omittedRes.Warnings)
+	}
+
+	// Single module exceeding 32 dependency nodes triggers per-module omitted dependency diagram warning.
+	bigModLines := make([]string, 0, 108)
+	bigModLines = append(bigModLines, `{"Action":"start","Package":"example.com/bigmod"}`)
+	for i := range 35 {
+		id := fmt.Sprintf("BM-%02d", i+1)
+		reqJSON := ""
+		if i > 0 {
+			reqJSON = fmt.Sprintf(`,"requires":["BM-%02d"]`, i)
+		}
+		testName := fmt.Sprintf("TestBM%02d", i+1)
+		bigModLines = append(bigModLines,
+			`{"Action":"run","Package":"example.com/bigmod","Test":"`+testName+`"}`,
+			makeClaimStreamLine("example.com/bigmod", testName, `{"base_declared_status":"implemented","claim_id":"`+id+`","declared_status":"implemented","id_explicit":true,"module_slug":"bigmod","module_title":"Big Mod","params":{},"qualname":"`+testName+`","reason":null,"records":[]`+reqJSON+`,"section":null,"source":{"path":"claim_bigmod_test.go"},"status":"implemented","steps":[],"summary":"","tags":[],"title":"Claim `+id+`"}`),
+			`{"Action":"pass","Package":"example.com/bigmod","Test":"`+testName+`"}`,
+		)
+	}
+	bigModLines = append(bigModLines, `{"Action":"pass","Package":"example.com/bigmod"}`)
+	bigModRes, err := report.Generate(t.Context(), report.Options{
+		Root:             t.TempDir(),
+		Stdin:            strings.NewReader(strings.Join(bigModLines, "\n") + "\n"),
+		MaxMarkdownBytes: -1,
+		MaxJSONBytes:     -1,
+	})
+	if err != nil {
+		t.Fatalf("Generate(35-node module) error: %v", err)
+	}
+	if !strings.Contains(strings.Join(bigModRes.Warnings, "\n"), "bigmod.md: dependency diagram omitted (35 nodes exceed 32-node limit)") {
+		t.Fatalf("expected per-module omitted dependency diagram warning, got %v", bigModRes.Warnings)
+	}
+
+	// Many package-only failures cap PackagesFailed display in error message.
+	pkgFailLines := make([]string, 0, 14)
+	for i := range 7 {
+		pkg := fmt.Sprintf("example.com/p%d", i+1)
+		pkgFailLines = append(pkgFailLines,
+			`{"Action":"start","Package":"`+pkg+`"}`,
+			`{"Action":"fail","Package":"`+pkg+`"}`,
+		)
+	}
+	_, err = report.Check(t.Context(), report.Options{
+		Root:  repo,
+		Stdin: strings.NewReader(strings.Join(pkgFailLines, "\n") + "\n"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "(+2 more)") {
+		t.Fatalf("expected capped PackagesFailed error with (+2 more), got %v", err)
 	}
 }

@@ -23,9 +23,14 @@ type Layer struct {
 
 // EdgeRule matches a directed import or dependency edge from one package (or "*" / segment-boundary
 // subtree ending in "/...") to a target package or import path (also supporting "/..." subtree matching).
+// On ForbidImports, ForbidDeps, and AllowExternal rules, Except excludes matching importing packages
+// or subtrees from From.
 type EdgeRule struct {
 	// From matches the importing module-relative package path ("*", ".", "pkg", or "pkg/...").
 	From string
+	// Except excludes exact module-relative package paths or "pkg/..." subtrees from From
+	// on ForbidImports, ForbidDeps, and AllowExternal rules.
+	Except []string
 	// To matches the target module-relative package or external/stdlib import path.
 	To string
 }
@@ -164,7 +169,33 @@ func validateRuleEndpoint(caller, kind, field, raw string, allowBareStar bool) e
 	return nil
 }
 
-func validateEdgeRules(caller, kind string, rules []EdgeRule, forbidWildcardAll bool) error {
+func validateRuleExcept(caller, kind, from, rawFrom string, except []string) error {
+	if !isWholeModulePattern(from) && !strings.HasSuffix(from, "/...") {
+		return fmt.Errorf("%s: %s Except requires wildcard or '/...' From pattern, got %q", caller, kind, rawFrom)
+	}
+	for _, rawEx := range except {
+		if err := validateRuleEndpoint(caller, kind, "Except", rawEx, false); err != nil {
+			return err
+		}
+		normEx := normRulePath(rawEx)
+		if isWholeModulePattern(normEx) {
+			return fmt.Errorf("%s: %s Except %q cannot exclude the entire module", caller, kind, rawEx)
+		}
+		if normEx == "" || normEx == ".." || strings.HasPrefix(normEx, "../") || strings.HasPrefix(normEx, "/") {
+			return fmt.Errorf("%s: invalid %s Except path %q", caller, kind, rawEx)
+		}
+		if normEx == from || matchesPathPattern(normEx, from) {
+			return fmt.Errorf("%s: %s Except %q cannot equal or cover From %q", caller, kind, rawEx, rawFrom)
+		}
+		exBase := strings.TrimSuffix(normEx, "/...")
+		if !matchesPathPattern(from, exBase) {
+			return fmt.Errorf("%s: %s Except %q is not within From %q", caller, kind, rawEx, rawFrom)
+		}
+	}
+	return nil
+}
+
+func validateEdgeRules(caller, kind string, rules []EdgeRule, forbidWildcardAll, allowExcept bool) error {
 	for _, r := range rules {
 		if err := validateRuleEndpoint(caller, kind, "From", r.From, true); err != nil {
 			return err
@@ -177,6 +208,14 @@ func validateEdgeRules(caller, kind string, rules []EdgeRule, forbidWildcardAll 
 		if forbidWildcardAll && isWholeModulePattern(from) && isWholeModulePattern(to) {
 			return fmt.Errorf("%s: %s rule cannot use wildcard From=%q To=%q", caller, kind, r.From, r.To)
 		}
+		if len(r.Except) > 0 {
+			if !allowExcept {
+				return fmt.Errorf("%s: %s does not support Except", caller, kind)
+			}
+			if err := validateRuleExcept(caller, kind, from, r.From, r.Except); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -188,6 +227,12 @@ func validateAllowExternalRules(caller string, rules []EdgeRule) error {
 		}
 		if err := validateRuleEndpoint(caller, "AllowExternal", "To", r.To, false); err != nil {
 			return err
+		}
+		from := normRulePath(r.From)
+		if len(r.Except) > 0 {
+			if err := validateRuleExcept(caller, "AllowExternal", from, r.From, r.Except); err != nil {
+				return err
+			}
 		}
 		normTo := normRulePath(r.To)
 		if isWholeModulePattern(normTo) {
@@ -281,10 +326,21 @@ func matchesPathPattern(pattern, target string) bool {
 	return pattern == target
 }
 
+func matchesRuleSource(r EdgeRule, src string) bool {
+	if !matchesPathPattern(normRulePath(r.From), src) {
+		return false
+	}
+	for _, rawEx := range r.Except {
+		if matchesPathPattern(normRulePath(rawEx), src) {
+			return false
+		}
+	}
+	return true
+}
+
 func matchesEdgeRule(rules []EdgeRule, src, target string) bool {
 	for _, r := range rules {
-		from := normRulePath(r.From)
-		if !matchesPathPattern(from, src) {
+		if !matchesRuleSource(r, src) {
 			continue
 		}
 		rawTo := strings.TrimSpace(r.To)
@@ -298,8 +354,7 @@ func matchesEdgeRule(rules []EdgeRule, src, target string) bool {
 
 func matchesExternalRule(rules []EdgeRule, src, imp string) bool {
 	for _, r := range rules {
-		from := normRulePath(r.From)
-		if !matchesPathPattern(from, src) {
+		if !matchesRuleSource(r, src) {
 			continue
 		}
 		to := normRulePath(r.To)
@@ -317,6 +372,25 @@ func matchesExternalRule(rules []EdgeRule, src, imp string) bool {
 		}
 	}
 	return false
+}
+
+func formatRuleFrom(r EdgeRule) string {
+	from := normRulePath(r.From)
+	if len(r.Except) == 0 {
+		return from
+	}
+	ex := make([]string, 0, len(r.Except))
+	for _, raw := range r.Except {
+		if n := normRulePath(raw); n != "" {
+			ex = append(ex, n)
+		}
+	}
+	slices.Sort(ex)
+	ex = slices.Compact(ex)
+	if len(ex) == 0 {
+		return from
+	}
+	return fmt.Sprintf("%s (except %s)", from, strings.Join(ex, ", "))
 }
 
 func buildVerifiedPolicies(spec Spec, forbidAllExternal bool, scopedForbidExt []string, layerExceptionCount int) []string {
@@ -345,14 +419,14 @@ func buildVerifiedPolicies(spec Spec, forbidAllExternal bool, scopedForbidExt []
 		}
 	}
 	for _, r := range spec.ForbidImports {
-		from := normRulePath(r.From)
+		from := formatRuleFrom(r)
 		to := strings.TrimSpace(r.To)
 		if from != "" && to != "" {
 			policies = append(policies, fmt.Sprintf("forbid %s -> %s", from, to))
 		}
 	}
 	for _, r := range spec.ForbidDeps {
-		from := normRulePath(r.From)
+		from := formatRuleFrom(r)
 		to := strings.TrimSpace(r.To)
 		if from != "" && to != "" {
 			policies = append(policies, fmt.Sprintf("forbid deps %s -> %s", from, to))

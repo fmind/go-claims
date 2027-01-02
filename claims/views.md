@@ -8,14 +8,14 @@ Grounded Mermaid diagram compilation across boundaries, packages, requirements, 
 
 ## Overview
 
-| Status        | ID                                                                                                             | Title                                                                      | Source                                                                                          |
-| ------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
 | [implemented] | [VIEW-ENTITY-REL](#view-entity-rel-entity-descriptors-verify-keys-and-render-accurate-foreign-key-cardinality) | Entity descriptors verify keys and render accurate foreign-key cardinality | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsEntityKeysAndForeignKeyCardinality`) |
-| [implemented] | [VIEW-GROUNDED](#view-grounded-diagrams-include-only-passing-implemented-claims)                               | Diagrams include only passing implemented claims                           | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsGroundedDiagramExclusion`)           |
-| [implemented] | [VIEW-HTTPSEQ](#view-httpseq-sequences-and-httpseq-adapters-capture-http-flows-and-enforce-bounds)             | Sequences and httpseq adapters capture HTTP flows and enforce bounds       | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsHTTPSeqComposition`)                 |
-| [implemented] | [VIEW-REQUIRES](#view-requires-specrequires-validates-claim-dags-and-emits-requirements-diagrams)              | Spec.Requires validates claim DAGs and emits requirements diagrams         | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsRequirementsGraphAndDiagram`)        |
-| [implemented] | [VIEW-SDK](#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants)                               | Authoring structs enforce slug, ID, and parameter invariants               | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsAuthoringEntitiesAndConstraints`)    |
-| [implemented] | [VIEW-STATES](#view-states-state-machines-verify-terminal-exits-unreached-states-and-closed-sets)              | State machines verify terminal exits, unreached states, and closed sets    | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsStateMachineGuardsAndTerminal`)      |
+| [implemented] | [VIEW-GROUNDED](#view-grounded-diagrams-include-only-passing-implemented-claims) | Diagrams include only passing implemented claims | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsGroundedDiagramExclusion`) |
+| [implemented] | [VIEW-HTTPSEQ](#view-httpseq-sequences-and-httpseq-adapters-capture-http-flows-and-enforce-bounds) | Sequences and httpseq adapters capture HTTP flows and enforce bounds | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsHTTPSeqComposition`) |
+| [implemented] | [VIEW-REQUIRES](#view-requires-specrequires-validates-claim-dags-and-emits-requirements-diagrams) | Spec.Requires validates claim DAGs and emits requirements diagrams | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsRequirementsGraphAndDiagram`) |
+| [implemented] | [VIEW-SDK](#view-sdk-authoring-structs-enforce-slug-id-and-parameter-invariants) | Authoring structs enforce slug, ID, and parameter invariants | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsAuthoringEntitiesAndConstraints`) |
+| [implemented] | [VIEW-STATES](#view-states-state-machines-verify-terminal-exits-unreached-states-and-closed-sets) | State machines verify terminal exits, unreached states, and closed sets | [`claim_views_test.go`](../claim_views_test.go) (`TestViewsStateMachineGuardsAndTerminal`) |
 
 ## Dependencies
 

@@ -10,6 +10,44 @@
           "steps": [
             {
               "status": "passed",
+              "title": "Print package coverage lines in plain mode and bounded diagnostics on failing runs"
+            },
+            {
+              "status": "passed",
+              "title": "Emit non-fatal scaling warnings when reports exceed size budgets or omit diagrams"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "RPT-DIAGNOSTICS",
+      "id_explicit": true,
+      "qualname": "TestRptCoverageDiagnosticsAndScalingWarnings",
+      "requires": [
+        "RPT-PAIRED"
+      ],
+      "section": null,
+      "source": {
+        "path": "claim_reporting_test.go"
+      },
+      "status": "implemented",
+      "summary": "Passing `-cover` prints per-package coverage lines in plain mode and JSON summaries without altering `-test-json`, failing tests print bounded scrubbed diagnostics to stderr, and oversized reports or omitted dependency diagrams emit non-fatal scaling warnings.",
+      "tags": [
+        "cli",
+        "reporting"
+      ],
+      "title": "Single-pass CLI surfaces coverage, failure diagnostics, and scaling warnings"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
               "title": "Report added, removed, status-changed, and edited claims plus diagram deltas against live tests"
             },
             {
@@ -228,10 +266,10 @@
   ],
   "counts": {
     "broken": 0,
-    "implemented": 6,
+    "implemented": 7,
     "skipped": 0,
     "todo": 0,
-    "total": 6
+    "total": 7
   },
   "description": "Deterministic Markdown and JSON claim generation, semantic diffing, and drift verification across packages and shuffled runs.",
   "schema_version": 5,

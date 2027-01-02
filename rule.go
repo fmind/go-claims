@@ -53,7 +53,8 @@ func AcceptErr(label string, fn func() error) Rule {
 
 // Reject constructs a negative behavioral proof verified by assertions inside fn
 // (such as asserting a non-zero CLI exit code, HTTP 4xx/5xx status, or MCP error).
-// Fails if fn calls c.Error, c.Fatal, c.Skip, or panics.
+// Write label as the rejected condition without a leading "rejects " prefix because
+// rendered steps prefix "reject: ". Fails if fn calls c.Error, c.Fatal, c.Skip, or panics.
 func Reject(label string, fn func()) Rule {
 	return Rule{
 		kind:  model.RuleKindReject,
@@ -65,6 +66,7 @@ func Reject(label string, fn func()) Rule {
 
 // RejectErr constructs a negative behavioral proof that passes when fn returns a non-nil error
 // matching want (or any sentinel in more) via errors.Is. A non-nil want sentinel is required.
+// Write label as the rejected condition without a leading "rejects " prefix.
 func RejectErr(label string, fn func() error, want error, more ...error) Rule {
 	wants := make([]error, 0, 1+len(more))
 	wants = append(wants, want)

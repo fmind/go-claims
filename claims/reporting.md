@@ -4,18 +4,19 @@ Deterministic Markdown and JSON claim generation, semantic diffing, and drift ve
 
 | Total | Implemented | Todo | Skipped | Broken |
 | ----: | ----------: | ---: | ------: | -----: |
-|     6 |           6 |    0 |       0 |      0 |
+|     7 |           7 |    0 |       0 |      0 |
 
 ## Overview
 
-| Status        | ID                                                                                           | Title                                                              | Source                                                                                             |
-| ------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| [implemented] | [RPT-DIFF](#rpt-diff-semantic-diff-reports-claim-and-diagram-deltas-offline)                 | Semantic diff reports claim and diagram deltas offline             | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptSemanticDiff`)                    |
-| [implemented] | [RPT-MULTIPKG](#rpt-multipkg-cross-package-test-streams-aggregate-cleanly-without-testmain)  | Cross-package test streams aggregate cleanly without TestMain      | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptMultiPackageAggregation`)         |
-| [implemented] | [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift) | Generate writes paired Markdown and JSON while check detects drift | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPairedMarkdownAndJSON`)           |
-| [implemented] | [RPT-PREVIEW](#rpt-preview-preview-skips-disk-writes-and-json-only-mode-omits-markdown)      | Preview skips disk writes and JSON-only mode omits Markdown        | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPreviewAndFormats`)               |
-| [implemented] | [RPT-PRUNE](#rpt-prune-regeneration-prunes-removed-modules-while-preserving-unowned-files)   | Regeneration prunes removed modules while preserving unowned files | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPrunePreservesContextAndUnowned`) |
-| [implemented] | [RPT-DETERM](#rpt-determ-generated-reports-stay-byte-identical-across-shuffled-test-runs)    | Generated reports stay byte-identical across shuffled test runs    | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptDeterminismAcrossShuffle`)        |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [RPT-DIAGNOSTICS](#rpt-diagnostics-single-pass-cli-surfaces-coverage-failure-diagnostics-and-scaling-warnings) | Single-pass CLI surfaces coverage, failure diagnostics, and scaling warnings | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptCoverageDiagnosticsAndScalingWarnings`) |
+| [implemented] | [RPT-DIFF](#rpt-diff-semantic-diff-reports-claim-and-diagram-deltas-offline) | Semantic diff reports claim and diagram deltas offline | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptSemanticDiff`) |
+| [implemented] | [RPT-MULTIPKG](#rpt-multipkg-cross-package-test-streams-aggregate-cleanly-without-testmain) | Cross-package test streams aggregate cleanly without TestMain | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptMultiPackageAggregation`) |
+| [implemented] | [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift) | Generate writes paired Markdown and JSON while check detects drift | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPairedMarkdownAndJSON`) |
+| [implemented] | [RPT-PREVIEW](#rpt-preview-preview-skips-disk-writes-and-json-only-mode-omits-markdown) | Preview skips disk writes and JSON-only mode omits Markdown | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPreviewAndFormats`) |
+| [implemented] | [RPT-PRUNE](#rpt-prune-regeneration-prunes-removed-modules-while-preserving-unowned-files) | Regeneration prunes removed modules while preserving unowned files | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptPrunePreservesContextAndUnowned`) |
+| [implemented] | [RPT-DETERM](#rpt-determ-generated-reports-stay-byte-identical-across-shuffled-test-runs) | Generated reports stay byte-identical across shuffled test runs | [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptDeterminismAcrossShuffle`) |
 
 ## Dependencies
 
@@ -24,6 +25,7 @@ flowchart LR
   accTitle: Reporting Dependencies
   accDescr: Local claim dependencies and direct external prerequisites.
   RPT_DETERM["RPT-DETERM"]
+  RPT_DIAGNOSTICS["RPT-DIAGNOSTICS"]
   RPT_DIFF["RPT-DIFF"]
   RPT_MULTIPKG["RPT-MULTIPKG"]
   RPT_PAIRED["RPT-PAIRED"]
@@ -42,6 +44,7 @@ flowchart LR
     SEC_CONFINE(["SEC-CONFINE"])
   end
   RPT_DETERM --> RPT_PAIRED
+  RPT_DIAGNOSTICS --> RPT_PAIRED
   RPT_DIFF --> RPT_PAIRED
   RPT_MULTIPKG --> RPT_PAIRED
   RPT_PREVIEW --> RPT_PAIRED
@@ -51,6 +54,22 @@ flowchart LR
   RPT_PAIRED -.-> PRIV_REDACT
   RPT_PRUNE -.-> SEC_CONFINE
 ```
+
+## RPT-DIAGNOSTICS: Single-pass CLI surfaces coverage, failure diagnostics, and scaling warnings
+
+Passing `-cover` prints per-package coverage lines in plain mode and JSON summaries without altering `-test-json`, failing tests print bounded scrubbed diagnostics to stderr, and oversized reports or omitted dependency diagrams emit non-fatal scaling warnings.
+
+Steps:
+
+- [x] Print package coverage lines in plain mode and bounded diagnostics on failing runs
+- [x] Emit non-fatal scaling warnings when reports exceed size budgets or omit diagrams
+
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_reporting_test.go`](../claim_reporting_test.go) (`TestRptCoverageDiagnosticsAndScalingWarnings`)
+- Requires: [RPT-PAIRED](#rpt-paired-generate-writes-paired-markdown-and-json-while-check-detects-drift)
+- Tags: `cli` `reporting`
 
 ## RPT-DIFF: Semantic diff reports claim and diagram deltas offline
 

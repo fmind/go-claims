@@ -39,6 +39,7 @@ type DiffResult struct {
 	ClaimsStatusChanged []ClaimDiff   `json:"claims_status_changed,omitzero"`
 	DiagramChanges      []DiagramDiff `json:"diagram_changes,omitzero"`
 	HasChanges          bool          `json:"has_changes"`
+	Diagnostics         string        `json:"-"`
 	Markdown            string        `json:"-"`
 }
 
@@ -115,7 +116,7 @@ func Diff(ctx context.Context, opts Options) (DiffResult, error) {
 		"zero claims executed",
 	)
 	if err != nil {
-		return DiffResult{}, err
+		return DiffResult{Diagnostics: prep.res.Diagnostics}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return DiffResult{}, err
