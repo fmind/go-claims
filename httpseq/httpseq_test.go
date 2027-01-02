@@ -356,17 +356,22 @@ func TestHTTPSeqQueryHeaderRedactionAndOptions(t *testing.T) {
 		setCookieSecret := "synth-setcookie-val-3344"
 
 		mux := http.NewServeMux()
-		mux.Handle("GET /orders/{id}", httpseq.WrapHandler(seq, "Edge", "OrdersAPI", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, _ *http.Request) {
 			http.SetCookie(w, &http.Cookie{Name: "sid", Value: setCookieSecret})
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("{}"))
-		})))
+		})
+		wrappedMux := httpseq.WrapHandler(seq, "Edge", "OrdersAPI", mux)
 
 		req := httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/orders/99?api_key="+qSecret, nil)
 		req.Header.Set("Authorization", "Bearer "+bearerSecret)
 		req.Header.Set("Cookie", "session="+cookieSecret)
-		mux.ServeHTTP(httptest.NewRecorder(), req)
+		wrappedMux.ServeHTTP(httptest.NewRecorder(), req)
+
+		// Unmatched path on wrapped mux falls back cleanly to URL path without panicking.
+		req404 := httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/missing/42", nil)
+		wrappedMux.ServeHTTP(httptest.NewRecorder(), req404)
 
 		basicHdr := "Basic " + base64.StdEncoding.EncodeToString([]byte("svc:"+basicPw))
 		reqBasic := httptest.NewRequestWithContext(c.Context(), http.MethodPost, "https://api.example.invalid/mcp", nil)
@@ -419,10 +424,13 @@ func TestHTTPSeqQueryHeaderRedactionAndOptions(t *testing.T) {
 				t.Fatalf("secret %q leaked in httpseq output:\n%s", secret, got)
 			}
 		}
-		for _, want := range []string{"GET /orders/{id}", "MCP tools/call", "200 ok", "GET /ping"} {
+		for _, want := range []string{"GET /orders/{id}", "GET /missing/42", "MCP tools/call", "200 ok", "GET /ping"} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("httpseq output missing %q:\n%s", want, got)
 			}
+		}
+		if strings.Contains(got, "/orders/99") {
+			t.Fatalf("httpseq output leaked raw parameterized URL path /orders/99:\n%s", got)
 		}
 	})
 

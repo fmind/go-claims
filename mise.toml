@@ -9,6 +9,7 @@ lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64", "windows-x64"]
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
+# First-party theme repo (pinned by checksum and GitHub attestation in mise.lock).
 minimum_release_age_excludes = ["github:fmind/theme"]
 task.quiet = true
 task.run_auto_install = false

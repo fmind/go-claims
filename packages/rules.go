@@ -36,6 +36,7 @@ type EdgeRule struct {
 }
 
 // Result holds the verified Go package dependency graph produced by [Analyze].
+// Returned [EdgeRule] entries represent concrete resolved edges with empty Except slices.
 type Result struct {
 	Title           string
 	Packages        []string

@@ -252,11 +252,15 @@ func ingestEventSemantics(sem *EventSemantics, prov Provenance, getGroup func(st
 			return fmt.Errorf("state %q exceeds %d declared states across claims", sm.Name, sanitize.MaxDeclaredStates)
 		}
 		sb.fact.Provenance = appendProvenance(sb.fact.Provenance, prov)
+		maxTr := sanitize.MaxTransitionsPerCase * sanitize.MaxStatesPerCase
 		for _, tr := range sm.Transitions {
 			tkey := transitionKey{from: tr.From, trigger: tr.Trigger, to: tr.To, rejected: tr.Rejected, terminal: tr.Terminal}
 			if existing, dup := sb.transitions[tkey]; dup {
 				existing.Provenance = appendProvenance(existing.Provenance, prov)
 			} else {
+				if len(sb.transitions) >= maxTr {
+					return fmt.Errorf("state %q exceeds %d transitions across claims", sm.Name, maxTr)
+				}
 				copyT := tr
 				copyT.Provenance = []Provenance{prov}
 				sb.transitions[tkey] = &copyT

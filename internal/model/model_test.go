@@ -1598,6 +1598,48 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 		}
 	})
 
+	t.Run("merged state transitions overflow fails closed", func(t *testing.T) {
+		t.Parallel()
+		events := make([]model.WireEvent, 0, 17)
+		for i := range 17 {
+			trs := make([]model.StateTransition, 64)
+			for j := range 64 {
+				trs[j] = model.StateTransition{
+					From:    "open",
+					Trigger: fmt.Sprintf("step_%02d_%02d", i, j),
+					To:      "closed",
+				}
+			}
+			events = append(events, model.WireEvent{
+				BaseDeclaredStatus: model.DeclaredImplemented,
+				ClaimID:            fmt.Sprintf("TR-%02d", i),
+				DeclaredStatus:     model.DeclaredImplemented,
+				IDExplicit:         true,
+				ModuleSlug:         "trcap",
+				ModuleTitle:        "TrCap",
+				Qualname:           fmt.Sprintf("TestTr%02d", i),
+				Source:             &model.SourceLocation{Path: "claim_trcap_test.go"},
+				Status:             model.StatusImplemented,
+				Title:              fmt.Sprintf("Transition cap %02d", i),
+				Semantics: &model.EventSemantics{
+					States: []model.WireState{
+						{
+							Group:          "trcap",
+							DeclaredStates: []string{"open", "closed"},
+							State: model.StateFact{
+								Name:        "Flow",
+								Transitions: trs,
+							},
+						},
+					},
+				},
+			})
+		}
+		if _, _, _, err := model.BuildReportsWithDiagrams(events, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "transitions") {
+			t.Fatalf("expected fail-closed merged transitions overflow error, got %v", err)
+		}
+	})
+
 	t.Run("subtree self-rules in AllowedEdges survive sanitize, merge, and strict reload", func(t *testing.T) {
 		t.Parallel()
 		selfRule := model.PackageEdge{From: "internal/legacy/...", To: "internal/legacy/..."}

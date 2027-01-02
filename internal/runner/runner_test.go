@@ -2390,6 +2390,122 @@ func TestParseStreamCapturesCoverageAndBoundedScrubbedDiagnostics(t *testing.T) 
 		}
 	})
 
+	t.Run("retains multi-line error and log lines starting with package summary prefixes", func(t *testing.T) {
+		t.Parallel()
+		stream := strings.Join([]string{
+			`{"Action":"start","Package":"example.com/app"}`,
+			`{"Action":"run","Package":"example.com/app","Test":"TestMultiLineDiff"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestMultiLineDiff","Output":"    diff_test.go:20: unexpected output:\n","OutputType":"error"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestMultiLineDiff","Output":"    ok   example.com/sub\n    ?\texample.com/notest\n    coverage: 80.0% of statements\n    PASS\n    === RUN   TestInner\n    --- PASS: TestInner (0.00s)\n","OutputType":"error-continue"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestMultiLineDiff","Output":"    diff_test.go:21: log context:\n","OutputType":"log"}`,
+			`{"Action":"output","Package":"example.com/app","Test":"TestMultiLineDiff","Output":"    ok\texample.com/logged\n    --- SKIP: TestSkippedInner (0.00s)\n","OutputType":"log-continue"}`,
+			`{"Action":"fail","Package":"example.com/app","Test":"TestMultiLineDiff"}`,
+			`{"Action":"output","Package":"example.com/app","Output":"coverage: 12.0% of statements\n"}`,
+			`{"Action":"fail","Package":"example.com/app"}`,
+		}, "\n") + "\n"
+		res, err := runner.ParseStream(t.Context(), strings.NewReader(stream), "")
+		if err != nil {
+			t.Fatalf("ParseStream() error: %v", err)
+		}
+		for _, want := range []string{
+			"ok   example.com/sub",
+			"? example.com/notest",
+			"coverage: 80.0% of statements",
+			"PASS",
+			"=== RUN   TestInner",
+			"--- PASS: TestInner (0.00s)",
+			"ok example.com/logged",
+			"--- SKIP: TestSkippedInner (0.00s)",
+		} {
+			if !strings.Contains(res.Diagnostics, want) {
+				t.Errorf("Diagnostics dropped real error/log line %q:\n%s", want, res.Diagnostics)
+			}
+		}
+		if strings.Contains(res.Diagnostics, "coverage: 12.0% of statements") {
+			t.Errorf("Diagnostics should still exclude package-level coverage noise:\n%s", res.Diagnostics)
+		}
+	})
+
+	t.Run("sanitizes hostile identifiers in IncompletePackages and ParseStream errors and scrubs runGoCmd stderr", func(t *testing.T) {
+		t.Parallel()
+		hostilePkg := `example.com/\u001b[31mhttps://u:pw@host.invalid/` + strings.Repeat("p", 500)
+		hostileTest := `Test\u001b[32m` + strings.Repeat("t", 500)
+
+		incStream := `{"Action":"start","Package":"` + hostilePkg + `"}` + "\n"
+		incRes, err := runner.ParseStream(t.Context(), strings.NewReader(incStream), "")
+		if err != nil {
+			t.Fatalf("ParseStream(incomplete) error: %v", err)
+		}
+		if len(incRes.IncompletePackages) != 1 {
+			t.Fatalf("IncompletePackages = %v, want 1 entry", incRes.IncompletePackages)
+		}
+		checkErr := runner.CheckPartialRunWithConfig(t.Context(), "", nil, runner.FullRunConfig{}, incRes, false)
+		if checkErr == nil {
+			t.Fatal("expected incomplete package error")
+		}
+		for _, got := range []string{incRes.IncompletePackages[0], checkErr.Error()} {
+			if strings.Contains(got, "\x1b[") || strings.Contains(got, "u:pw") || len(got) > 512 {
+				t.Errorf("unsanitized incomplete package leaked: %q", got)
+			}
+		}
+
+		// ANSI-only or whitespace-only unfinished packages must still fail closed (never drop from IncompletePackages).
+		emptySanitizedStream := `{"Action":"start","Package":"\u001b[31m"}` + "\n" + `{"Action":"start","Package":"   "}` + "\n"
+		emptyIncRes, err := runner.ParseStream(t.Context(), strings.NewReader(emptySanitizedStream), "")
+		if err != nil {
+			t.Fatalf("ParseStream(empty-sanitized incomplete) error: %v", err)
+		}
+		if len(emptyIncRes.IncompletePackages) == 0 {
+			t.Fatal("expected non-empty IncompletePackages for ANSI/whitespace-only unfinished package")
+		}
+		if err := runner.CheckPartialRunWithConfig(t.Context(), "", nil, runner.FullRunConfig{}, emptyIncRes, false); err == nil {
+			t.Fatal("expected CheckPartialRunWithConfig to fail closed on ANSI/whitespace-only unfinished package")
+		}
+
+		// More than 5 incomplete packages must be bounded with a (+N more) suffix.
+		manyInc := make([]string, 0, 8)
+		for i := range 8 {
+			manyInc = append(manyInc, "example.com/p"+strconv.Itoa(i))
+		}
+		manyErr := runner.CheckPartialRunWithConfig(t.Context(), "", nil, runner.FullRunConfig{}, runner.StreamResult{
+			PackagesStarted:    manyInc,
+			IncompletePackages: manyInc,
+		}, false)
+		if manyErr == nil || !strings.Contains(manyErr.Error(), "(+3 more)") || strings.Contains(manyErr.Error(), "example.com/p7") {
+			t.Fatalf("expected bounded (+3 more) incomplete packages error, got %v", manyErr)
+		}
+
+		badPartStream := `{"Action":"attr","Package":"` + hostilePkg + `","Test":"` + hostileTest + `","Key":"claims.event.part","Value":"badheader"}` + "\n"
+		if _, err := runner.ParseStream(t.Context(), strings.NewReader(badPartStream), ""); err == nil {
+			t.Fatal("expected malformed attr part error")
+		} else if strings.Contains(err.Error(), "\x1b[") || strings.Contains(err.Error(), "u:pw") || len(err.Error()) > 1024 {
+			t.Errorf("unsanitized attr part error leaked: %q", err.Error())
+		}
+
+		badAttrStream := `{"Action":"attr","Package":"` + hostilePkg + `","Test":"` + hostileTest + `","Key":"claims.event","Value":"{badjson"}` + "\n"
+		if _, err := runner.ParseStream(t.Context(), strings.NewReader(badAttrStream), ""); err == nil {
+			t.Fatal("expected invalid attr json error")
+		} else if strings.Contains(err.Error(), "\x1b[") || strings.Contains(err.Error(), "u:pw") || len(err.Error()) > 1024 {
+			t.Errorf("unsanitized attr decode error leaked: %q", err.Error())
+		}
+
+		brokenRepo := t.TempDir()
+		badURI := "https://" + "user" + ":" + "synth-pw" + "@private.invalid/mod"
+		if err := os.WriteFile(filepath.Join(brokenRepo, "go.mod"), []byte("module example.com/broken\n\nrequire "+badURI+" v1.0.0\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		goErr := runner.CheckPartialRunWithConfig(t.Context(), brokenRepo, []string{"./..."}, runner.FullRunConfig{}, runner.StreamResult{
+			PackagesStarted: []string{"example.com/broken"},
+			PackagesPassed:  []string{"example.com/broken"},
+		}, true)
+		if goErr == nil {
+			t.Fatal("expected go list error on broken go.mod")
+		}
+		if strings.Contains(goErr.Error(), "synth-pw") || strings.Contains(goErr.Error(), brokenRepo) {
+			t.Errorf("runGoCmd error leaked credentials or host path: %q", goErr.Error())
+		}
+	})
+
 	t.Run("bounds massive failing test output with truncation marker", func(t *testing.T) {
 		t.Parallel()
 		lines := make([]string, 0, 204)

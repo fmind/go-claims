@@ -131,7 +131,11 @@ func wrapStatusWriter(w http.ResponseWriter) (http.ResponseWriter, *statusCaptur
 	return sw, sw
 }
 
-func formatDefaultRequestLabel(req *http.Request) string {
+type patternResolver interface {
+	Handler(*http.Request) (http.Handler, string)
+}
+
+func formatDefaultRequestLabel(req *http.Request, resolvedPattern string) string {
 	if req == nil {
 		return "HTTP /"
 	}
@@ -139,7 +143,11 @@ func formatDefaultRequestLabel(req *http.Request) string {
 	if method == "" {
 		method = http.MethodGet
 	}
-	if pat := strings.TrimSpace(req.Pattern); pat != "" {
+	pat := strings.TrimSpace(req.Pattern)
+	if pat == "" {
+		pat = strings.TrimSpace(resolvedPattern)
+	}
+	if pat != "" {
 		if strings.ContainsRune(pat, ' ') {
 			return pat
 		}
@@ -152,13 +160,19 @@ func formatDefaultRequestLabel(req *http.Request) string {
 	return method + " " + reqPath
 }
 
-func formatRequestLabel(req *http.Request, cfg options) string {
+func formatRequestLabel(req *http.Request, next http.Handler, cfg options) string {
 	if cfg.labelRequest != nil && req != nil {
 		if custom := strings.TrimSpace(cfg.labelRequest(req)); custom != "" {
 			return custom
 		}
 	}
-	return formatDefaultRequestLabel(req)
+	var resolvedPattern string
+	if req != nil && req.URL != nil && strings.TrimSpace(req.Pattern) == "" {
+		if pr, ok := next.(patternResolver); ok {
+			_, resolvedPattern = pr.Handler(req)
+		}
+	}
+	return formatDefaultRequestLabel(req, resolvedPattern)
 }
 
 func formatResponseLabel(status int, header http.Header, cfg options) string {
@@ -301,7 +315,7 @@ func WrapHandler(seq *claims.Sequence, client, server string, next http.Handler,
 	cfg := buildOptions(opts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		redactRequestCredentials(seq, r)
-		done := seq.Call(client, server, formatRequestLabel(r, cfg))
+		done := seq.Call(client, server, formatRequestLabel(r, next, cfg))
 		wrappedW, sw := wrapStatusWriter(w)
 		panicked := true
 		defer func() {
@@ -335,7 +349,7 @@ type roundTripper struct {
 
 func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	redactRequestCredentials(rt.seq, req)
-	done := rt.seq.Call(rt.client, rt.server, formatRequestLabel(req, rt.cfg))
+	done := rt.seq.Call(rt.client, rt.server, formatRequestLabel(req, nil, rt.cfg))
 	panicked := true
 	defer func() {
 		if panicked {

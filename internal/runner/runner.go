@@ -193,6 +193,12 @@ func (p *streamParser) sanitizeIdent(s string) string {
 	return sanitize.SanitizeSingleLine(s, p.scrubber, sanitize.MaxStringLen, nil)
 }
 
+func (p *streamParser) formatTestRef(pkg, test string) string {
+	cleanPkg := p.sanitizeIdent(pkg)
+	cleanTest := p.sanitizeIdent(test)
+	return cleanPkg + "." + cleanTest
+}
+
 func (p *streamParser) sanitizeDiagLine(line string) string {
 	clean := sanitize.StripCodeSpanUnsafe(line)
 	clean = p.scrubber.Scrub(sanitize.ScrubDSNCredentials(clean))
@@ -238,12 +244,16 @@ func sanitizeStderr(raw string, truncated bool, repoRoot string) string {
 	return strings.Join(lines, "\n")
 }
 
-func isDiagNoiseLine(trimmed, outputType string) bool {
-	if outputType == "attr" {
+func isDiagNoiseLine(trimmed, outputType string, isTestScoped bool) bool {
+	switch outputType {
+	case "attr":
 		return true
-	}
-	if outputType == "frame" && (trimmed == "FAIL" || trimmed == "PASS") {
-		return true
+	case "error", "error-continue", "log", "log-continue":
+		return false
+	case "frame":
+		if trimmed == "FAIL" || trimmed == "PASS" {
+			return true
+		}
 	}
 	for _, prefix := range []string{
 		"=== RUN",
@@ -253,17 +263,26 @@ func isDiagNoiseLine(trimmed, outputType string) bool {
 		"=== NAME",
 		"--- PASS:",
 		"--- SKIP:",
-		"ok\t",
-		"ok ",
-		"?\t",
-		"? ",
-		"coverage: ",
 	} {
 		if strings.HasPrefix(trimmed, prefix) {
 			return true
 		}
 	}
-	return trimmed == "PASS"
+	if !isTestScoped {
+		for _, prefix := range []string{
+			"ok\t",
+			"ok ",
+			"?\t",
+			"? ",
+			"coverage: ",
+		} {
+			if strings.HasPrefix(trimmed, prefix) {
+				return true
+			}
+		}
+		return trimmed == "PASS"
+	}
+	return false
 }
 
 func (p *streamParser) recordFailedBuild(te TestEvent) {
@@ -339,7 +358,7 @@ func (p *streamParser) decodeAndAppendWireEvent(pkg, test, raw string) error {
 	}
 	var ev model.WireEvent
 	if err := json.Unmarshal([]byte(raw), &ev, json.WithUnmarshalers(model.ExactNumberUnmarshalers())); err != nil {
-		return fmt.Errorf("decode %s attribute on %s.%s: %w", model.AttrName, pkg, test, err)
+		return fmt.Errorf("decode %s attribute on %s: %w", model.AttrName, p.formatTestRef(pkg, test), err)
 	}
 	p.decodedEventBytes += len(raw)
 	p.events = append(p.events, indexedWireEvent{pkg: pkg, test: test, ev: ev})
@@ -364,30 +383,31 @@ func (p *streamParser) recordAttr(te TestEvent) error {
 }
 
 func (p *streamParser) recordAttrPart(te TestEvent) error {
+	if len(te.Package) > maxTestKeyLen || len(te.Test) > maxTestKeyLen {
+		return fmt.Errorf("%s package/test identifier exceeded %d bytes", model.AttrPartName, maxTestKeyLen)
+	}
+	ref := p.formatTestRef(te.Package, te.Test)
 	header, chunk, ok := strings.Cut(te.Value, ":")
 	if !ok {
-		return fmt.Errorf("malformed %s header on %s.%s", model.AttrPartName, te.Package, te.Test)
+		return fmt.Errorf("malformed %s header on %s", model.AttrPartName, ref)
 	}
 	idxStr, totalStr, ok := strings.Cut(header, "/")
 	if !ok {
-		return fmt.Errorf("malformed %s index on %s.%s", model.AttrPartName, te.Package, te.Test)
+		return fmt.Errorf("malformed %s index on %s", model.AttrPartName, ref)
 	}
 	idx, err := strconv.Atoi(idxStr)
 	if err != nil {
-		return fmt.Errorf("invalid %s index %q on %s.%s", model.AttrPartName, idxStr, te.Package, te.Test)
+		return fmt.Errorf("invalid %s index %q on %s", model.AttrPartName, p.sanitizeIdent(idxStr), ref)
 	}
 	total, err := strconv.Atoi(totalStr)
 	if err != nil {
-		return fmt.Errorf("invalid %s total %q on %s.%s", model.AttrPartName, totalStr, te.Package, te.Test)
+		return fmt.Errorf("invalid %s total %q on %s", model.AttrPartName, p.sanitizeIdent(totalStr), ref)
 	}
 	if total < 1 || total > maxAttrParts {
-		return fmt.Errorf("invalid %s total %d on %s.%s (must be 1..%d)", model.AttrPartName, total, te.Package, te.Test, maxAttrParts)
+		return fmt.Errorf("invalid %s total %d on %s (must be 1..%d)", model.AttrPartName, total, ref, maxAttrParts)
 	}
 	if idx < 1 || idx > total {
-		return fmt.Errorf("out-of-range %s index %d/%d on %s.%s", model.AttrPartName, idx, total, te.Package, te.Test)
-	}
-	if len(te.Package) > maxTestKeyLen || len(te.Test) > maxTestKeyLen {
-		return fmt.Errorf("%s package/test identifier exceeded %d bytes", model.AttrPartName, maxTestKeyLen)
+		return fmt.Errorf("out-of-range %s index %d/%d on %s", model.AttrPartName, idx, total, ref)
 	}
 
 	tk := testKey{pkg: te.Package, test: te.Test}
@@ -396,7 +416,7 @@ func (p *streamParser) recordAttrPart(te TestEvent) error {
 		return err
 	}
 	if part.buf.Len()+len(chunk) > maxLineBytes {
-		return fmt.Errorf("%s payload exceeded %d bytes on %s.%s", model.AttrPartName, maxLineBytes, te.Package, te.Test)
+		return fmt.Errorf("%s payload exceeded %d bytes on %s", model.AttrPartName, maxLineBytes, ref)
 	}
 	if p.pendingAttrBytes+len(chunk) > maxPendingAttrBytes {
 		return fmt.Errorf("%s pending bytes exceeded %d", model.AttrPartName, maxPendingAttrBytes)
@@ -415,9 +435,10 @@ func (p *streamParser) recordAttrPart(te TestEvent) error {
 
 func (p *streamParser) ensureAttrPart(tk testKey, idx, total int) (*pendingAttrPart, error) {
 	part := p.attrParts[tk]
+	ref := p.formatTestRef(tk.pkg, tk.test)
 	if idx == 1 {
 		if part != nil {
-			return nil, fmt.Errorf("overlapping %s stream on %s.%s", model.AttrPartName, tk.pkg, tk.test)
+			return nil, fmt.Errorf("overlapping %s stream on %s", model.AttrPartName, ref)
 		}
 		if len(p.attrParts) >= maxPendingAttrStreams {
 			return nil, fmt.Errorf("too many concurrent %s streams (limit %d)", model.AttrPartName, maxPendingAttrStreams)
@@ -427,13 +448,13 @@ func (p *streamParser) ensureAttrPart(tk testKey, idx, total int) (*pendingAttrP
 		return part, nil
 	}
 	if part == nil {
-		return nil, fmt.Errorf("unexpected %s chunk %d/%d without part 1 on %s.%s", model.AttrPartName, idx, total, tk.pkg, tk.test)
+		return nil, fmt.Errorf("unexpected %s chunk %d/%d without part 1 on %s", model.AttrPartName, idx, total, ref)
 	}
 	if part.total != total {
-		return nil, fmt.Errorf("mismatched %s total %d (want %d) on %s.%s", model.AttrPartName, total, part.total, tk.pkg, tk.test)
+		return nil, fmt.Errorf("mismatched %s total %d (want %d) on %s", model.AttrPartName, total, part.total, ref)
 	}
 	if part.nextIdx != idx {
-		return nil, fmt.Errorf("out-of-order %s chunk %d/%d (want %d) on %s.%s", model.AttrPartName, idx, total, part.nextIdx, tk.pkg, tk.test)
+		return nil, fmt.Errorf("out-of-order %s chunk %d/%d (want %d) on %s", model.AttrPartName, idx, total, part.nextIdx, ref)
 	}
 	return part, nil
 }
@@ -504,7 +525,7 @@ func (p *streamParser) bufferDiagOutput(tk testKey, output, outputType string) {
 	}
 	for line := range strings.SplitSeq(output, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || isDiagNoiseLine(trimmed, outputType) {
+		if trimmed == "" || isDiagNoiseLine(trimmed, outputType, tk.test != "") {
 			continue
 		}
 		if p.pendingDiagBytes >= maxPendingDiagBytes {
@@ -614,9 +635,15 @@ func (p *streamParser) result() StreamResult {
 	}
 	for _, pkg := range slices.Sorted(maps.Keys(p.started)) {
 		if _, done := p.finished[pkg]; !done {
-			incomplete = append(incomplete, pkg)
+			clean := p.sanitizeIdent(pkg)
+			if clean == "" {
+				clean = "<invalid>"
+			}
+			incomplete = append(incomplete, clean)
 		}
 	}
+	slices.Sort(incomplete)
+	incomplete = slices.Compact(incomplete)
 
 	return StreamResult{
 		Events:             outEvents,
@@ -782,7 +809,7 @@ func ParseStream(ctx context.Context, r io.Reader, repoRoot string) (StreamResul
 			return strings.Compare(a.test, b.test)
 		})
 		first := keys[0]
-		return StreamResult{}, fmt.Errorf("incomplete %s stream on %s.%s", model.AttrPartName, first.pkg, first.test)
+		return StreamResult{}, fmt.Errorf("incomplete %s stream on %s", model.AttrPartName, p.formatTestRef(first.pkg, first.test))
 	}
 	return p.result(), nil
 }

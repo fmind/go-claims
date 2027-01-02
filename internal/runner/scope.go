@@ -21,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/fmind/go-claims/internal/model"
+	"github.com/fmind/go-claims/internal/sanitize"
 )
 
 const (
@@ -55,7 +56,24 @@ func CheckPartialRunWithConfig(ctx context.Context, repoRoot string, patterns []
 		return errors.New("build failed during go test")
 	}
 	if len(res.IncompletePackages) > 0 {
-		return fmt.Errorf("incomplete or crashed package(s): %s", strings.Join(res.IncompletePackages, ", "))
+		scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: repoRoot})
+		const maxShown = 5
+		shown := res.IncompletePackages
+		suffix := ""
+		if len(shown) > maxShown {
+			shown = shown[:maxShown]
+			suffix = fmt.Sprintf(" (+%d more)", len(res.IncompletePackages)-maxShown)
+		}
+		clean := make([]string, 0, len(shown))
+		for _, pkg := range shown {
+			if s := sanitize.SanitizeSingleLine(pkg, scrubber, sanitize.MaxStringLen, nil); s != "" {
+				clean = append(clean, s)
+			}
+		}
+		if len(clean) == 0 {
+			return errors.New("incomplete or crashed package(s)")
+		}
+		return fmt.Errorf("incomplete or crashed package(s): %s%s", strings.Join(clean, ", "), suffix)
 	}
 	if len(res.PackagesStarted) == 0 && len(res.PackagesFailed) == 0 && len(res.PackagesPassed) == 0 && len(res.PackagesSkipped) == 0 {
 		return errors.New("no test packages executed")
@@ -509,18 +527,23 @@ func runGoCmd(ctx context.Context, repoRoot string, args []string) (string, erro
 	stderr.Limit = maxStderrBytes
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: repoRoot})
+	cmdLabel := sanitize.SanitizeSingleLine("go "+strings.Join(args, " "), scrubber, sanitize.MaxStringLen, nil)
+	if cmdLabel == "" {
+		cmdLabel = "go"
+	}
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", fmt.Errorf("go %s interrupted: %w", strings.Join(args, " "), ctxErr)
+			return "", fmt.Errorf("%s interrupted: %w", cmdLabel, ctxErr)
 		}
-		msg := strings.TrimSpace(stderr.String())
+		msg := sanitizeStderr(stderr.String(), stderr.Truncated(), repoRoot)
 		if msg != "" {
-			return "", fmt.Errorf("go %s: %w: %s", strings.Join(args, " "), err, msg)
+			return "", fmt.Errorf("%s: %w: %s", cmdLabel, err, msg)
 		}
-		return "", fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+		return "", fmt.Errorf("%s: %w", cmdLabel, err)
 	}
 	if stdout.Truncated() {
-		return "", fmt.Errorf("go %s output exceeded %d bytes", strings.Join(args, " "), stdout.Limit)
+		return "", fmt.Errorf("%s output exceeded %d bytes", cmdLabel, stdout.Limit)
 	}
 	return stdout.String(), nil
 }

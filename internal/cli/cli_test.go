@@ -789,6 +789,24 @@ func TestCLICoverageAndFailureDiagnosticsOutput(t *testing.T) {
 		t.Fatalf("check failure diagnostics code=%d err=%q", code, errBuf.String())
 	}
 
+	// -json failure includes bounded diagnostics in the error envelope for check and diff.
+	for _, cmd := range []string{"check", "diff"} {
+		out.Reset()
+		errBuf.Reset()
+		code = cli.Run(t.Context(), []string{cmd, "-json", "-root", repo, "-stdin"}, strings.NewReader(failStream), &out, &errBuf)
+		var env struct {
+			Diagnostics string `json:"diagnostics"`
+			ErrorCode   string `json:"error_code"`
+			Message     string `json:"message"`
+		}
+		if code != 1 || json.Unmarshal(errBuf.Bytes(), &env) != nil {
+			t.Fatalf("%s -json failure should emit valid JSON error envelope (code=%d err=%q)", cmd, code, errBuf.String())
+		}
+		if !strings.Contains(env.Diagnostics, "WARNING: DATA RACE") || !strings.Contains(env.Diagnostics, "Read at 0x00c0001 by goroutine 9") {
+			t.Fatalf("%s -json error envelope missing diagnostics: %+v", cmd, env)
+		}
+	}
+
 	// Scaling warning (omitted >20-module overview diagram) prints to stderr in plain mode and warnings array in -json while exiting 0.
 	hugeLines := make([]string, 0, 65)
 	hugeLines = append(hugeLines, `{"Action":"start","Package":"example.com/huge"}`)

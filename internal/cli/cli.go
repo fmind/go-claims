@@ -42,10 +42,11 @@ Exit codes:
 `
 
 type errorEnvelope struct {
-	Diffs     []string `json:"diffs,omitzero"`
-	ErrorCode string   `json:"error_code"`
-	Hint      string   `json:"hint,omitzero"`
-	Message   string   `json:"message"`
+	Diagnostics string   `json:"diagnostics,omitzero"`
+	Diffs       []string `json:"diffs,omitzero"`
+	ErrorCode   string   `json:"error_code"`
+	Hint        string   `json:"hint,omitzero"`
+	Message     string   `json:"message"`
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -400,8 +401,9 @@ func writeReportFailure(stderr io.Writer, mode, dir string, res report.Result, e
 	}
 	if jsonOut {
 		env := errorEnvelope{
-			ErrorCode: "runtime_error",
-			Message:   err.Error(),
+			Diagnostics: res.Diagnostics,
+			ErrorCode:   "runtime_error",
+			Message:     err.Error(),
 		}
 		switch {
 		case errors.Is(err, report.ErrDrift) || len(res.Diffs) > 0:
