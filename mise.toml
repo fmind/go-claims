@@ -4,6 +4,7 @@
 [settings]
 disable_backends = ["asdf"]
 locked_require_checksum = true
+locked_verify_provenance = true
 lockfile = true
 lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64", "windows-x64"]
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
@@ -60,7 +61,7 @@ run = [
   "mise tasks validate",
   "lefthook validate",
   "dprint check",
-  "theme check --file themes/vhs/fmind.tape=docs/assets/theme.tape --audit docs/assets/banner.svg",
+  "theme check --file vhs=docs/assets/theme.tape --audit docs/assets/banner.svg",
   "typos",
   "lychee --offline .",
   "arbitre",
@@ -80,7 +81,7 @@ run = "rm -rf bin dist tmp coverage.out"
 [tasks.format]
 description = "Format Go sources, docs, and config files"
 run = [
-  "theme sync --file themes/vhs/fmind.tape=docs/assets/theme.tape",
+  "theme sync --file vhs=docs/assets/theme.tape",
   "golangci-lint fmt",
   "dprint fmt --allow-no-files",
 ]
@@ -97,6 +98,7 @@ run = [
   { parallel = [
     "arbitre --online=strict --strict-exit",
     "lychee .",
+    "mise audit --no-global",
   ] },
 ]
 
