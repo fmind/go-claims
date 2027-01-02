@@ -8,33 +8,37 @@ import (
 	"github.com/fmind/go-claims/internal/sanitize"
 )
 
-func validateDeclaredStatus(s DeclaredStatus) error {
+func sanitizeWireErrToken(raw string, scrubber *sanitize.PathScrubber) string {
+	return sanitize.SanitizeSingleLine(raw, scrubber, sanitize.MaxStringLen, nil)
+}
+
+func validateDeclaredStatus(s DeclaredStatus, scrubber *sanitize.PathScrubber) error {
 	switch s {
 	case "", DeclaredImplemented, DeclaredTodo, DeclaredSkipped:
 		return nil
 	default:
-		return fmt.Errorf("invalid declared status %q", s)
+		return fmt.Errorf("invalid declared status %q", sanitizeWireErrToken(string(s), scrubber))
 	}
 }
 
-func validateClaimStatus(s ClaimStatus) (ClaimStatus, error) {
+func validateClaimStatus(s ClaimStatus, scrubber *sanitize.PathScrubber) (ClaimStatus, error) {
 	switch s {
 	case "", StatusImplemented:
 		return StatusImplemented, nil
 	case StatusSkipped, StatusTodo, StatusBroken:
 		return s, nil
 	default:
-		return "", fmt.Errorf("invalid claim status %q", s)
+		return "", fmt.Errorf("invalid claim status %q", sanitizeWireErrToken(string(s), scrubber))
 	}
 }
 
-func validateSourceLocation(src SourceLocation) (SourceLocation, error) {
+func validateSourceLocation(src SourceLocation, scrubber *sanitize.PathScrubber) (SourceLocation, error) {
 	if src.Line < 0 {
 		return SourceLocation{}, fmt.Errorf("invalid negative source line %d", src.Line)
 	}
 	clean, err := sanitize.CleanRepoRelativePath(src.Path)
 	if err != nil {
-		return SourceLocation{}, err
+		return SourceLocation{}, errors.New(sanitizeWireErrToken(err.Error(), scrubber))
 	}
 	return SourceLocation{Path: clean, Line: src.Line}, nil
 }
@@ -87,28 +91,28 @@ func sanitizeSteps(steps []StepRecord, scrubber *sanitize.PathScrubber, depth in
 // ValidateAndSanitizeWireEvent validates identifiers/paths and strips unsafe content from decoded WireEvents.
 func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber) (WireEvent, error) {
 	if !sanitize.ValidSlugRe.MatchString(ev.ModuleSlug) || sanitize.IsReservedSlug(ev.ModuleSlug) {
-		return WireEvent{}, fmt.Errorf("invalid or reserved module slug %q", ev.ModuleSlug)
+		return WireEvent{}, fmt.Errorf("invalid or reserved module slug %q", sanitizeWireErrToken(ev.ModuleSlug, scrubber))
 	}
 	if !sanitize.ValidIDRe.MatchString(ev.ClaimID) {
-		return WireEvent{}, fmt.Errorf("invalid claim ID %q", ev.ClaimID)
+		return WireEvent{}, fmt.Errorf("invalid claim ID %q", sanitizeWireErrToken(ev.ClaimID, scrubber))
 	}
 	qualname := sanitize.SanitizeSingleLine(ev.Qualname, scrubber, sanitize.MaxStringLen, nil)
 	if qualname == "" {
 		return WireEvent{}, errors.New("claim qualname is required")
 	}
-	if err := validateDeclaredStatus(ev.DeclaredStatus); err != nil {
+	if err := validateDeclaredStatus(ev.DeclaredStatus, scrubber); err != nil {
 		return WireEvent{}, err
 	}
-	if err := validateDeclaredStatus(ev.BaseDeclaredStatus); err != nil {
+	if err := validateDeclaredStatus(ev.BaseDeclaredStatus, scrubber); err != nil {
 		return WireEvent{}, err
 	}
-	status, err := validateClaimStatus(ev.Status)
+	status, err := validateClaimStatus(ev.Status, scrubber)
 	if err != nil {
 		return WireEvent{}, err
 	}
 	var src *SourceLocation
 	if ev.Source != nil {
-		validated, err := validateSourceLocation(*ev.Source)
+		validated, err := validateSourceLocation(*ev.Source, scrubber)
 		if err != nil {
 			return WireEvent{}, err
 		}
@@ -141,7 +145,7 @@ func ValidateAndSanitizeWireEvent(ev WireEvent, scrubber *sanitize.PathScrubber)
 	tags := sanitize.SanitizeTags(ev.Tags, scrubber, 64, nil)
 	requires, err := sanitize.SanitizeRequires(ev.Requires)
 	if err != nil {
-		return WireEvent{}, err
+		return WireEvent{}, errors.New(sanitizeWireErrToken(err.Error(), scrubber))
 	}
 	if slices.Contains(requires, ev.ClaimID) {
 		return WireEvent{}, fmt.Errorf("claim %q cannot require itself", ev.ClaimID)

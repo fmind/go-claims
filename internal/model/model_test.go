@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"math"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1637,6 +1638,27 @@ func TestBuildDiagramsCyclicFailClosedCapsAndSemanticDiff(t *testing.T) {
 		}
 		if _, _, _, err := model.BuildReportsWithDiagrams(events, model.BuildOptions{Markdown: true}); err == nil || !strings.Contains(err.Error(), "transitions") {
 			t.Fatalf("expected fail-closed merged transitions overflow error, got %v", err)
+		}
+	})
+
+	t.Run("hostile wire validation errors are scrubbed and bounded", func(t *testing.T) {
+		t.Parallel()
+		repoRoot := t.TempDir()
+		hostile := "postgres://" + "admin" + ":" + "synth-model-pw" + "@db.invalid/" + filepath.ToSlash(repoRoot) + "/" + strings.Repeat("z", 2048)
+		cases := []model.WireEvent{
+			{ModuleSlug: hostile, ClaimID: hostile, Qualname: "TestHostileSlug", ModuleTitle: "M", Title: "T"},
+			{ModuleSlug: "ok", ClaimID: hostile, Qualname: "TestHostileID", ModuleTitle: "M", Title: "T"},
+			{ModuleSlug: "ok", ClaimID: "OK-1", Qualname: "TestHostileSource", ModuleTitle: "M", Title: "T", Source: &model.SourceLocation{Path: hostile}},
+			{ModuleSlug: "ok", ClaimID: "OK-2", Qualname: "TestHostileReq", ModuleTitle: "M", Title: "T", Requires: []string{hostile}},
+		}
+		for _, ev := range cases {
+			_, _, _, err := model.BuildReportsWithDiagrams([]model.WireEvent{ev}, model.BuildOptions{RepoRoot: repoRoot})
+			if err == nil {
+				t.Fatalf("expected validation error for %s", ev.Qualname)
+			}
+			if strings.Contains(err.Error(), "synth-model-pw") || strings.Contains(err.Error(), repoRoot) || len(err.Error()) > 1024 {
+				t.Errorf("%s leaked credentials/path or exceeded bound (len=%d): %q", ev.Qualname, len(err.Error()), err.Error())
+			}
 		}
 	})
 

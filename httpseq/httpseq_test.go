@@ -600,4 +600,140 @@ func TestWrapTransportCloseIdleConnections(t *testing.T) {
 			t.Fatalf("CloseIdleConnections test failed (code=%d):\n%s", code, got)
 		}
 	})
+
+	t.Run("preserves HEAD method, tab patterns, subtree paths, redirects, skips custom Handler duck-typing, and harvests WithRequestLabel panics", func(t *testing.T) {
+		t.Parallel()
+		testSrc := `package demo_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/fmind/go-claims"
+	"github.com/fmind/go-claims/httpseq"
+)
+
+type customDuckHandler struct {
+	handlerCalls int
+}
+
+func (h *customDuckHandler) Handler(*http.Request) (http.Handler, string) {
+	h.handlerCalls++
+	return h, "GET /should-not-be-called"
+}
+
+func (h *customDuckHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+}
+
+type stubRT struct{}
+
+func (stubRT) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func TestHTTPSeqMuxPatternEdgeCasesAndRequestLabelPanic(t *testing.T) {
+	(claims.Module{Slug: "httpedge", Title: "HTTPEdge"}).Test(t, claims.Spec{
+		ID:    "HSEQ-EDGE",
+		Title: "ServeMux pattern resolution handles HEAD, subtrees, redirects, custom handlers, and panics safely",
+	}, func(c *claims.C) {
+		seq := c.Sequence(claims.SequenceSpec{Group: "httpedge", Title: "Mux pattern edge cases"})
+		reqPanicVal := "synth-reqlabel-panic-5511"
+		rtPanicVal := "synth-rtlabel-panic-6622"
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET\t/tab/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /items/{id}/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("/dir/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+		wrapped := httpseq.WrapHandler(seq, "Client", "Mux", mux)
+
+		// HEAD against GET pattern keeps HEAD method.
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodHead, "https://api.example.invalid/orders/99", nil))
+		// Tab-separated Go 1.22 pattern strips method cleanly.
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/tab/55", nil))
+		// Catch-all "/" and subtree "/api/" do not collapse distinct paths.
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/about", nil))
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/api/users", nil))
+		// Trailing-slash redirect (/dir -> /dir/) and unclean path redirect (/a/../orders/99) preserve request paths.
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/dir", nil))
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/a/../orders/99", nil))
+		// Trailing-slash wildcard pattern normalizes exact depth, preserves redirect and sub-path.
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/items/7/", nil))
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/items/7", nil))
+		wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/items/7/extra", nil))
+
+		// Custom handler with Handler(*http.Request) method is never duck-typed.
+		duck := &customDuckHandler{}
+		httpseq.WrapHandler(seq, "Client", "Duck", duck).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/duck", nil))
+		if duck.handlerCalls != 0 {
+			c.Fatalf("expected custom Handler method not to be called, got %d", duck.handlerCalls)
+		}
+
+		// WithRequestLabel panics harvest secrets before re-panicking.
+		panicH := httpseq.WrapHandler(seq, "Client", "ReqPanic", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}), httpseq.WithRequestLabel(func(*http.Request) string {
+			panic(claims.Mask(reqPanicVal))
+		}))
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			panicH.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/panic", nil))
+		}()
+		if recovered == nil {
+			c.Fatal("expected WithRequestLabel handler panic to re-panic")
+		}
+
+		panicRT := httpseq.WrapTransport(seq, "Client", "RTPanic", stubRT{}, httpseq.WithRequestLabel(func(*http.Request) string {
+			panic(claims.Mask(rtPanicVal))
+		}))
+		func() {
+			defer func() { recovered = recover() }()
+			_, _ = panicRT.RoundTrip(httptest.NewRequestWithContext(c.Context(), http.MethodGet, "https://api.example.invalid/rtpanic", nil))
+		}()
+		if recovered == nil {
+			c.Fatal("expected WithRequestLabel transport panic to re-panic")
+		}
+
+		c.Note("echo " + reqPanicVal + " " + rtPanicVal)
+	})
+}
+`
+		got, code := runTempHTTPSeqTest(t, testSrc)
+		if code != 0 {
+			t.Fatalf("mux edge cases test failed (code=%d):\n%s", code, got)
+		}
+		for _, want := range []string{
+			"HEAD /orders/{id}",
+			"GET /tab/{id}",
+			"GET /about",
+			"GET /api/users",
+			"GET /dir",
+			"GET /a/../orders/99",
+			"GET /items/{id}/",
+			"GET /items/7",
+			"GET /items/7/extra",
+			"GET /duck",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("httpseq edge-case output missing %q:\n%s", want, got)
+			}
+		}
+		for _, forbid := range []string{
+			"GET /orders/{id}",
+			"GET GET",
+			"should-not-be-called",
+			"synth-reqlabel-panic-5511",
+			"synth-rtlabel-panic-6622",
+		} {
+			if strings.Contains(got, forbid) {
+				t.Fatalf("httpseq edge-case output unexpectedly contained %q:\n%s", forbid, got)
+			}
+		}
+	})
 }

@@ -241,7 +241,7 @@ func decodeExactJSONObject(dec *jsontext.Decoder, depth int) (map[string]any, er
 		}
 		key := keyTok.String()
 		if _, dup := out[key]; dup {
-			return nil, fmt.Errorf("duplicate object member name %q", key)
+			return nil, fmt.Errorf("duplicate object member name %q", sanitizeWireErrToken(key, nil))
 		}
 		val, err := decodeExactJSONValue(dec, depth)
 		if err != nil {
@@ -311,7 +311,7 @@ func (r *RecordEntry) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 			val = v
 			hasValue = true
 		default:
-			return fmt.Errorf("unknown record entry field %q", kTok.String())
+			return fmt.Errorf("unknown record entry field %q", sanitizeWireErrToken(kTok.String(), nil))
 		}
 	}
 	if _, err := dec.ReadToken(); err != nil {

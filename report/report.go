@@ -144,7 +144,8 @@ func collectStream(ctx context.Context, opts Options) (runner.StreamResult, erro
 	return runner.RunGoTest(ctx, opts.Root, opts.Patterns, opts.TestArgs, opts.TestJSON)
 }
 
-func formatFailureError(prefix string, stream runner.StreamResult) error {
+func formatFailureError(prefix string, stream runner.StreamResult, repoRoot string) error {
+	scrubber := sanitize.NewPathScrubber(sanitize.PathConfig{RepoRoot: repoRoot})
 	var parts []string
 	if len(stream.FailedTests) > 0 {
 		shown := stream.FailedTests
@@ -155,7 +156,7 @@ func formatFailureError(prefix string, stream runner.StreamResult) error {
 		}
 		clean := make([]string, 0, len(shown))
 		for _, name := range shown {
-			if s := sanitize.SanitizeSingleLine(name, nil, sanitize.MaxStringLen, nil); s != "" {
+			if s := sanitize.SanitizeSingleLine(name, scrubber, sanitize.MaxStringLen, nil); s != "" {
 				clean = append(clean, s)
 			}
 		}
@@ -171,7 +172,7 @@ func formatFailureError(prefix string, stream runner.StreamResult) error {
 		}
 		clean := make([]string, 0, len(shown))
 		for _, pkg := range shown {
-			if s := sanitize.SanitizeSingleLine(pkg, nil, sanitize.MaxStringLen, nil); s != "" {
+			if s := sanitize.SanitizeSingleLine(pkg, scrubber, sanitize.MaxStringLen, nil); s != "" {
 				clean = append(clean, s)
 			}
 		}
@@ -329,10 +330,10 @@ func prepareModelReports(ctx context.Context, opts Options, buildFailMsg, testFa
 		return preparedReports{res: Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}}, err
 	}
 	if stream.HasBuildFailure {
-		return preparedReports{res: Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}}, formatFailureError(buildFailMsg, stream)
+		return preparedReports{res: Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}}, formatFailureError(buildFailMsg, stream, opts.Root)
 	}
 	if stream.HasFailure {
-		return preparedReports{res: Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}}, formatFailureError(testFailMsg, stream)
+		return preparedReports{res: Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}}, formatFailureError(testFailMsg, stream, opts.Root)
 	}
 	if err := runner.CheckPartialRunWithConfig(ctx, opts.Root, opts.Patterns, runCfg, stream, opts.Stdin == nil); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -564,7 +565,7 @@ func Preview(ctx context.Context, opts Options, format PreviewFormat, w io.Write
 		return Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}, err
 	}
 	if stream.HasBuildFailure {
-		return Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}, formatFailureError("build failed during go test; skipped preview", stream)
+		return Result{Coverage: stream.Coverage, Diagnostics: stream.Diagnostics}, formatFailureError("build failed during go test; skipped preview", stream, opts.Root)
 	}
 	mods, idx, diagrams, err := model.BuildReportsWithDiagrams(stream.Events, model.BuildOptions{
 		AllowPartialRequires: true,
@@ -583,7 +584,7 @@ func Preview(ctx context.Context, opts Options, format PreviewFormat, w io.Write
 	if len(mods) == 0 {
 		if stream.HasFailure {
 			res.Diagnostics = stream.Diagnostics
-			return res, formatFailureError("test suite failed before emitting any claims; skipped preview", stream)
+			return res, formatFailureError("test suite failed before emitting any claims; skipped preview", stream, opts.Root)
 		}
 		return res, nil
 	}

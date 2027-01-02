@@ -310,7 +310,7 @@ func ValidateAndSanitizeModuleReport(mod ModuleReport, expectedSlug string) (Mod
 			}
 		}
 		if cl.Source != nil {
-			validated, err := validateSourceLocation(*cl.Source)
+			validated, err := validateSourceLocation(*cl.Source, nil)
 			if err != nil {
 				return ModuleReport{}, fmt.Errorf("json/%s.json claim %q: %w", expectedSlug, cl.ID, err)
 			}

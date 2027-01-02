@@ -150,7 +150,12 @@ func ReadContextSummary(repoRoot, claimsRelDir string) (hasContext bool, summary
 		return false, ""
 	}
 	defer func() { _ = root.Close() }()
-	exists, raw, err := readRegularBytesNoFollow(root, rel+"/"+ContextMDRel, maxContextMDBytes)
+	claimsRoot, err := openClaimsRoot(root, rel)
+	if err != nil {
+		return false, ""
+	}
+	defer func() { _ = claimsRoot.Close() }()
+	exists, raw, err := readRegularBytesNoFollow(claimsRoot, ContextMDRel, maxContextMDBytes)
 	if err != nil || !exists {
 		return false, ""
 	}
@@ -249,27 +254,49 @@ func isMarkdownBlockOpener(trimmed string) bool {
 }
 
 func openClaimsRoot(repoRootHandle *os.Root, relDir string) (*os.Root, error) {
-	info, err := repoRootHandle.Lstat(relDir)
-	if err != nil {
-		return nil, fmt.Errorf("lstat claims dir %q: %w", relDir, err)
+	parts := strings.Split(relDir, "/")
+	cur := repoRootHandle
+	closeCur := false
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			if closeCur {
+				_ = cur.Close()
+			}
+			return nil, fmt.Errorf("invalid path component %q in %q", part, relDir)
+		}
+		info, err := cur.Lstat(part)
+		if err != nil {
+			if closeCur {
+				_ = cur.Close()
+			}
+			return nil, fmt.Errorf("lstat claims dir %q: %w", relDir, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+			if closeCur {
+				_ = cur.Close()
+			}
+			return nil, fmt.Errorf("claims directory %q must be a regular directory", relDir)
+		}
+		next, err := cur.OpenRoot(part)
+		if closeCur {
+			_ = cur.Close()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("open claims dir %q: %w", relDir, err)
+		}
+		postInfo, err := next.Stat(".")
+		if err != nil {
+			_ = next.Close()
+			return nil, fmt.Errorf("stat opened claims dir %q: %w", relDir, err)
+		}
+		if !postInfo.IsDir() || !os.SameFile(info, postInfo) {
+			_ = next.Close()
+			return nil, fmt.Errorf("refusing claims dir %q changed during open", relDir)
+		}
+		cur = next
+		closeCur = true
 	}
-	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("claims directory %q must be a regular directory", relDir)
-	}
-	claimsRoot, err := repoRootHandle.OpenRoot(relDir)
-	if err != nil {
-		return nil, fmt.Errorf("open claims dir %q: %w", relDir, err)
-	}
-	postInfo, err := claimsRoot.Stat(".")
-	if err != nil {
-		_ = claimsRoot.Close()
-		return nil, fmt.Errorf("stat opened claims dir %q: %w", relDir, err)
-	}
-	if !postInfo.IsDir() || !os.SameFile(info, postInfo) {
-		_ = claimsRoot.Close()
-		return nil, fmt.Errorf("refusing claims dir %q changed during open", relDir)
-	}
-	return claimsRoot, nil
+	return cur, nil
 }
 
 func openSubdirRoot(claimsRoot *os.Root, subdir string) (*os.Root, bool, error) {

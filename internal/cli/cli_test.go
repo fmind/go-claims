@@ -789,8 +789,8 @@ func TestCLICoverageAndFailureDiagnosticsOutput(t *testing.T) {
 		t.Fatalf("check failure diagnostics code=%d err=%q", code, errBuf.String())
 	}
 
-	// -json failure includes bounded diagnostics in the error envelope for check and diff.
-	for _, cmd := range []string{"check", "diff"} {
+	// -json failure includes bounded diagnostics in the error envelope for check, generate, and diff.
+	for _, cmd := range []string{"check", "generate", "diff"} {
 		out.Reset()
 		errBuf.Reset()
 		code = cli.Run(t.Context(), []string{cmd, "-json", "-root", repo, "-stdin"}, strings.NewReader(failStream), &out, &errBuf)

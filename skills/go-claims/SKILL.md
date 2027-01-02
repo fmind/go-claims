@@ -49,7 +49,7 @@ TZ=UTC go tool go-claims preview -run TestOrderPlacement ./...
 TZ=UTC go tool go-claims check -race ./... -- -shuffle=on -cover
 ```
 
-In plain mode, `check` and `generate` print `-cover` package coverage lines on success, bounded failure/race diagnostics on failure, and non-fatal size or omitted-diagram warnings on `stderr`.
+In plain mode, `check` and `generate` print `-cover` package coverage lines on success, bounded failure/race diagnostics on failure, and non-fatal size or omitted-diagram warnings on `stderr`; `-json` emits `coverage` and `warnings` on `stdout` and `diagnostics` on `stderr` error envelopes (`check`, `generate`, and `diff`).
 
 Import `github.com/fmind/go-claims/report` when driving `Generate`, `Check`, `Diff`, `DiffDirs`, `Preview`, or `Schema` from Go.
 
@@ -59,7 +59,7 @@ Import `github.com/fmind/go-claims/report` when driving `Generate`, `Check`, `Di
 - **Keep `claim_*_test.go` claim-only**: Every top-level `Test*` in `claim_<domain>_test.go` must emit a claim event, while plain unit tests stay in `<domain>_test.go`.
 - **Record `c.Case` evidence on `sub` without duplicate columns**: Calling `Step`, `Note`, `Record`, `Rules`, or view helpers on the parent handle before or after `c.Case` fails closed. Keep shared `Redact`, `TempDir`, or `ArtifactDir` setup on the parent, omit `Params` when `Name` already states the case (or omit `Name` when `Params` describe it), and avoid wrapping every `c.Case` row in a separate dynamic `Boundary.Verify` rule that bloats `diagrams/system.md`.
 - **Treat `nil` `*claims.Sequence` as a no-op**: `seq.Call`, `seq.Stop`, `seq.Redact`, `seq.Harvest`, `httpseq.WrapHandler`, and `httpseq.WrapTransport` all accept `nil`, so selective tracing inside `c.Case` needs no `if seq != nil` boilerplate.
-- **Normalize dynamic URLs in `httpseq`**: Use Go 1.22 `r.Pattern` routes or `httpseq.WithRequestLabel` to replace live slugs, dates, or IDs so content updates never cause `claims/` drift.
+- **Normalize dynamic URLs in `httpseq`**: Use Go 1.22 `r.Pattern` routes (auto-resolved on directly wrapped `*http.ServeMux` exact/wildcard patterns) or pass `httpseq.WithRequestLabel` for middleware-wrapped muxes and subtree mounts (`/` or `/api/`) so content updates never cause `claims/` drift.
 - **Keep `Spec.Requires` acyclic and grounded**: Unknown IDs, self-links, cycles, and implemented claims requiring non-implemented (`todo`, `skipped`, or `broken`) claims fail closed on full runs.
 - **Promote `claims.Todo` once passing**: Planned specs stay green while failing and fail loudly once assertions pass or call `c.Skip`.
 - **Execute every `StateMachine` and `Sequence`**: Passing claims fail closed when `StateMachine.Observe` records zero transitions or `Sequence` records zero messages.

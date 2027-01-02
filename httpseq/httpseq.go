@@ -5,6 +5,13 @@
 // keeps core test binaries free of net/http and mime while proving that protocol
 // adapters compose cleanly on top of the public [claims.Sequence.Call] primitive.
 //
+// Request labels resolve in precedence order: [WithRequestLabel], [http.Request.Pattern],
+// exact or wildcard route patterns resolved from a directly wrapped [*http.ServeMux]
+// (excluding catch-all/subtree trailing-slash mounts and canonicalization redirects),
+// and finally the request method plus [net/url.URL.Path]. When wrapping middleware
+// around an [*http.ServeMux] or mounting subtree routers, pass [WithRequestLabel] to
+// normalize dynamic path segments.
+//
 // Note: [WrapTransport] completes its message when response headers arrive from
 // RoundTrip, while [WrapHandler] completes after ServeHTTP returns. Avoid sharing
 // one [claims.Sequence] across both sides of the same asynchronous TCP hop when
@@ -18,6 +25,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -131,8 +139,63 @@ func wrapStatusWriter(w http.ResponseWriter) (http.ResponseWriter, *statusCaptur
 	return sw, sw
 }
 
-type patternResolver interface {
-	Handler(*http.Request) (http.Handler, string)
+func splitPatternTarget(pat string) string {
+	trimmed := strings.TrimSpace(pat)
+	if idx := strings.IndexAny(trimmed, " \t"); idx >= 0 {
+		return strings.TrimSpace(trimmed[idx+1:])
+	}
+	return trimmed
+}
+
+func isCanonicalMuxPath(escapedPath string) bool {
+	if escapedPath == "" || escapedPath[0] != '/' {
+		return false
+	}
+	cleaned := path.Clean(escapedPath)
+	if escapedPath[len(escapedPath)-1] == '/' && cleaned != "/" {
+		cleaned += "/"
+	}
+	return cleaned == escapedPath
+}
+
+func shouldUseResolvedMuxPattern(pat string, req *http.Request) bool {
+	target := splitPatternTarget(pat)
+	if target == "" {
+		return false
+	}
+	slashIdx := strings.IndexByte(target, '/')
+	if slashIdx < 0 {
+		return false
+	}
+	patPath := target[slashIdx:]
+	if !strings.HasSuffix(patPath, "/") {
+		return true
+	}
+	// Bare trailing-slash subtree mounts ("/", "/api/", "/dir/") collapse distinct endpoints
+	// and also match trailing-slash redirects, so fall back to req.URL.Path.
+	if !strings.ContainsRune(patPath, '{') {
+		return false
+	}
+	// Trailing-slash wildcard pattern (e.g. "/orders/{id}/"): only use it when the request
+	// actually ended in "/" and matched the exact segment depth (not a redirect or sub-path).
+	reqPath := req.URL.Path
+	return strings.HasSuffix(reqPath, "/") && strings.Count(reqPath, "/") == strings.Count(patPath, "/")
+}
+
+func resolveMuxPattern(next http.Handler, req *http.Request) string {
+	mux, ok := next.(*http.ServeMux)
+	if !ok || mux == nil || req == nil || req.URL == nil || req.Method == http.MethodConnect {
+		return ""
+	}
+	if !isCanonicalMuxPath(req.URL.EscapedPath()) {
+		return ""
+	}
+	_, pat := mux.Handler(req)
+	pat = strings.TrimSpace(pat)
+	if pat == "" || !shouldUseResolvedMuxPattern(pat, req) {
+		return ""
+	}
+	return pat
 }
 
 func formatDefaultRequestLabel(req *http.Request, resolvedPattern string) string {
@@ -148,10 +211,9 @@ func formatDefaultRequestLabel(req *http.Request, resolvedPattern string) string
 		pat = strings.TrimSpace(resolvedPattern)
 	}
 	if pat != "" {
-		if strings.ContainsRune(pat, ' ') {
-			return pat
+		if target := splitPatternTarget(pat); target != "" {
+			return method + " " + target
 		}
-		return method + " " + pat
 	}
 	reqPath := "/"
 	if req.URL != nil && req.URL.Path != "" {
@@ -167,10 +229,8 @@ func formatRequestLabel(req *http.Request, next http.Handler, cfg options) strin
 		}
 	}
 	var resolvedPattern string
-	if req != nil && req.URL != nil && strings.TrimSpace(req.Pattern) == "" {
-		if pr, ok := next.(patternResolver); ok {
-			_, resolvedPattern = pr.Handler(req)
-		}
+	if req != nil && strings.TrimSpace(req.Pattern) == "" {
+		resolvedPattern = resolveMuxPattern(next, req)
 	}
 	return formatDefaultRequestLabel(req, resolvedPattern)
 }
@@ -303,6 +363,9 @@ func redactRequestCredentials(seq *claims.Sequence, req *http.Request) {
 
 // WrapHandler wraps next so every real HTTP request and response handled during the test
 // is recorded into seq between client and server. When seq is nil, next is returned unchanged.
+// Request labels prefer [WithRequestLabel], then [http.Request.Pattern], then exact/wildcard
+// routes resolved from a directly wrapped [*http.ServeMux] (excluding bare trailing-slash
+// subtree mounts and canonicalization redirects), and finally the request method plus URL path.
 func WrapHandler(seq *claims.Sequence, client, server string, next http.Handler, opts ...Option) http.Handler {
 	if seq == nil || next == nil {
 		return next
@@ -315,19 +378,26 @@ func WrapHandler(seq *claims.Sequence, client, server string, next http.Handler,
 	cfg := buildOptions(opts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		redactRequestCredentials(seq, r)
-		done := seq.Call(client, server, formatRequestLabel(r, next, cfg))
+		var done func(string, error)
 		wrappedW, sw := wrapStatusWriter(w)
 		panicked := true
 		defer func() {
 			if panicked {
 				redactHeaders(seq, sw.Header())
 				if rval := recover(); rval != nil {
-					done("panic", panicToError(rval))
+					if done != nil {
+						done("panic", panicToError(rval))
+					} else {
+						seq.Harvest(panicError{Val: rval})
+					}
 					panic(rval)
 				}
-				done("aborted", errAborted)
+				if done != nil {
+					done("aborted", errAborted)
+				}
 			}
 		}()
+		done = seq.Call(client, server, formatRequestLabel(r, next, cfg))
 		next.ServeHTTP(wrappedW, r)
 		redactHeaders(seq, sw.Header())
 		var statusErr error
@@ -349,17 +419,24 @@ type roundTripper struct {
 
 func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	redactRequestCredentials(rt.seq, req)
-	done := rt.seq.Call(rt.client, rt.server, formatRequestLabel(req, nil, rt.cfg))
+	var done func(string, error)
 	panicked := true
 	defer func() {
 		if panicked {
 			if rval := recover(); rval != nil {
-				done("panic", panicToError(rval))
+				if done != nil {
+					done("panic", panicToError(rval))
+				} else {
+					rt.seq.Harvest(panicError{Val: rval})
+				}
 				panic(rval)
 			}
-			done("aborted", errAborted)
+			if done != nil {
+				done("aborted", errAborted)
+			}
 		}
 	}()
+	done = rt.seq.Call(rt.client, rt.server, formatRequestLabel(req, nil, rt.cfg))
 	resp, err := rt.next.RoundTrip(req)
 	if err != nil {
 		done("transport error", err)

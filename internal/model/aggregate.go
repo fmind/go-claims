@@ -109,7 +109,7 @@ func BuildReportsWithDiagrams(events []WireEvent, opts BuildOptions) ([]ModuleRe
 	for i, ev := range events {
 		clean, err := ValidateAndSanitizeWireEvent(ev, scrubber)
 		if err != nil {
-			return nil, IndexReport{}, nil, fmt.Errorf("invalid claim event %q: %w", ev.ClaimID, err)
+			return nil, IndexReport{}, nil, fmt.Errorf("invalid claim event %q: %w", sanitizeWireErrToken(ev.ClaimID, scrubber), err)
 		}
 		cleanEvents[i] = clean
 	}

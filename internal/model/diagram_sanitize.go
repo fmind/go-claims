@@ -197,14 +197,14 @@ func sanitizeProvenanceSlice(raw []Provenance) ([]Provenance, error) {
 	out := make([]Provenance, 0, len(raw))
 	for _, p := range raw {
 		if !sanitize.ValidIDRe.MatchString(p.ClaimID) {
-			return nil, fmt.Errorf("invalid provenance claim_id %q", p.ClaimID)
+			return nil, fmt.Errorf("invalid provenance claim_id %q", sanitizeWireErrToken(p.ClaimID, nil))
 		}
 		if !sanitize.ValidSlugRe.MatchString(p.ModuleSlug) || sanitize.IsReservedSlug(p.ModuleSlug) {
-			return nil, fmt.Errorf("invalid provenance module_slug %q", p.ModuleSlug)
+			return nil, fmt.Errorf("invalid provenance module_slug %q", sanitizeWireErrToken(p.ModuleSlug, nil))
 		}
 		var src *SourceLocation
 		if p.Source != nil {
-			validated, err := validateSourceLocation(*p.Source)
+			validated, err := validateSourceLocation(*p.Source, nil)
 			if err != nil {
 				return nil, fmt.Errorf("invalid provenance source: %w", err)
 			}

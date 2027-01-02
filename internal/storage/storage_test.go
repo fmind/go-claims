@@ -1022,3 +1022,44 @@ func TestStoragePrunesRequirementsMarkdownAndEmptyDiagramsDir(t *testing.T) {
 		})
 	}
 }
+
+func TestStorageMultiComponentClaimsDirAndIntermediateSymlink(t *testing.T) {
+	t.Parallel()
+
+	repo := t.TempDir()
+	nestedDir := filepath.Join(repo, "docs", "claims")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedDir, "CONTEXT.md"), []byte("# Context\n\nNested claims context.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if hasCtx, summary := storage.ReadContextSummary(repo, "docs/claims"); !hasCtx || summary != "Nested claims context." {
+		t.Fatalf("ReadContextSummary(docs/claims) = (%v, %q)", hasCtx, summary)
+	}
+	files := map[string]string{
+		"README.md":       "# Claims\n",
+		"json/index.json": `{"counts":{"broken":0,"implemented":0,"skipped":0,"todo":0,"total":0},"markdown":true,"modules":[],"open_items":[],"schema_version":5,"tags":[]}` + "\n",
+	}
+	if err := storage.WriteClaimsDir(repo, "docs/claims", files); err != nil {
+		t.Fatalf("WriteClaimsDir(docs/claims) error: %v", err)
+	}
+	if diffs, _, err := storage.CheckClaimsDir(repo, "docs/claims", files); err != nil || len(diffs) != 0 {
+		t.Fatalf("CheckClaimsDir(docs/claims) = (%v, %v), want clean", diffs, err)
+	}
+
+	// Symlinked intermediate directory inside repoRoot must be rejected.
+	realTarget := filepath.Join(repo, "real-docs")
+	if err := os.MkdirAll(filepath.Join(realTarget, "claims"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTarget, filepath.Join(repo, "sym-docs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteClaimsDir(repo, "sym-docs/claims", files); err == nil {
+		t.Fatal("expected WriteClaimsDir to reject symlinked intermediate dir")
+	}
+	if storage.HasContextFile(repo, "sym-docs/claims") {
+		t.Fatal("expected HasContextFile to reject symlinked intermediate dir")
+	}
+}

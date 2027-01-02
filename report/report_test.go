@@ -1190,4 +1190,19 @@ func TestReportScalingWarningsForSizeAndOmittedDiagrams(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "(+2 more)") {
 		t.Fatalf("expected capped PackagesFailed error with (+2 more), got %v", err)
 	}
+
+	// Package-only failure containing local repoRoot path is scrubbed from error messages.
+	hostPkg := filepath.ToSlash(repo) + "/secretpkg"
+	hostFailStream := `{"Action":"start","Package":"` + hostPkg + `"}` + "\n" +
+		`{"Action":"fail","Package":"` + hostPkg + `"}` + "\n"
+	_, err = report.Check(t.Context(), report.Options{
+		Root:  repo,
+		Stdin: strings.NewReader(hostFailStream),
+	})
+	if err == nil {
+		t.Fatal("expected package failure error")
+	}
+	if strings.Contains(err.Error(), repo) || strings.Contains(err.Error(), filepath.ToSlash(repo)) {
+		t.Errorf("PackagesFailed error leaked repoRoot %q: %v", repo, err)
+	}
 }

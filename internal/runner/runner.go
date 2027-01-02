@@ -196,7 +196,16 @@ func (p *streamParser) sanitizeIdent(s string) string {
 func (p *streamParser) formatTestRef(pkg, test string) string {
 	cleanPkg := p.sanitizeIdent(pkg)
 	cleanTest := p.sanitizeIdent(test)
-	return cleanPkg + "." + cleanTest
+	switch {
+	case cleanPkg != "" && cleanTest != "":
+		return cleanPkg + "." + cleanTest
+	case cleanPkg != "":
+		return cleanPkg
+	case cleanTest != "":
+		return cleanTest
+	default:
+		return "<unknown>"
+	}
 }
 
 func (p *streamParser) sanitizeDiagLine(line string) string {
@@ -358,7 +367,7 @@ func (p *streamParser) decodeAndAppendWireEvent(pkg, test, raw string) error {
 	}
 	var ev model.WireEvent
 	if err := json.Unmarshal([]byte(raw), &ev, json.WithUnmarshalers(model.ExactNumberUnmarshalers())); err != nil {
-		return fmt.Errorf("decode %s attribute on %s: %w", model.AttrName, p.formatTestRef(pkg, test), err)
+		return fmt.Errorf("decode %s attribute on %s: %s", model.AttrName, p.formatTestRef(pkg, test), p.sanitizeIdent(err.Error()))
 	}
 	p.decodedEventBytes += len(raw)
 	p.events = append(p.events, indexedWireEvent{pkg: pkg, test: test, ev: ev})

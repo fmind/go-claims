@@ -2489,6 +2489,39 @@ func TestParseStreamCapturesCoverageAndBoundedScrubbedDiagnostics(t *testing.T) 
 			t.Errorf("unsanitized attr decode error leaked: %q", err.Error())
 		}
 
+		// Empty Package or Test in formatTestRef omits stray dots and falls back to <unknown>.
+		for _, tc := range []struct {
+			name, pkg, test, want, forbid string
+		}{
+			{"test only", "", "TestOnly", "on TestOnly", "on .TestOnly"},
+			{"pkg only", "example.com/only", "", "on example.com/only", "example.com/only."},
+			{"both empty", "", "", "on <unknown>", "on ."},
+		} {
+			s := `{"Action":"attr","Package":"` + tc.pkg + `","Test":"` + tc.test + `","Key":"claims.event.part","Value":"badheader"}` + "\n"
+			_, err := runner.ParseStream(t.Context(), strings.NewReader(s), "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.forbid) {
+				t.Errorf("formatTestRef(%s): got %v, want %q without %q", tc.name, err, tc.want, tc.forbid)
+			}
+		}
+
+		// Hostile multi-KiB duplicate JSON key / unknown record field carrying DSN + repoRoot is scrubbed and bounded.
+		secretRoot := t.TempDir()
+		hugeKey := "https://" + "admin" + ":" + "synth-wire-pw" + "@db.invalid/" + filepath.ToSlash(secretRoot) + "/" + strings.Repeat("k", 2048)
+		for _, payload := range []string{
+			`{"params":{"` + hugeKey + `":1,"` + hugeKey + `":2}}`,
+			`{"records":[{"` + hugeKey + `":"x"}]}`,
+		} {
+			escaped := strings.ReplaceAll(payload, `"`, `\"`)
+			s := `{"Action":"attr","Package":"example.com/p","Test":"TestWire","Key":"claims.event","Value":"` + escaped + `"}` + "\n"
+			_, err := runner.ParseStream(t.Context(), strings.NewReader(s), secretRoot)
+			if err == nil {
+				t.Fatalf("expected decode error for hostile payload %s", payload[:40])
+			}
+			if strings.Contains(err.Error(), "synth-wire-pw") || strings.Contains(err.Error(), secretRoot) || len(err.Error()) > 1024 {
+				t.Errorf("hostile wire decode error leaked or unbounded (len=%d): %q", len(err.Error()), err.Error())
+			}
+		}
+
 		brokenRepo := t.TempDir()
 		badURI := "https://" + "user" + ":" + "synth-pw" + "@private.invalid/mod"
 		if err := os.WriteFile(filepath.Join(brokenRepo, "go.mod"), []byte("module example.com/broken\n\nrequire "+badURI+" v1.0.0\n"), 0o600); err != nil {
