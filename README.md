@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="go-claims: Living specs and grounded diagrams from Go tests" width="760">
+  <img src=".github/assets/banner.svg" alt="go-claims: Living specs and grounded diagrams from Go tests" width="760">
 </p>
 
 # go-claims
@@ -35,7 +35,7 @@ go run github.com/fmind/go-claims/cmd/go-claims check ./...
 
 ## Usage
 
-<img src="docs/assets/demo.gif" alt="go-claims terminal demo: preview Markdown claim output and verify zero drift across all modules." width="760">
+<img src=".github/assets/demo.gif" alt="go-claims terminal demo: preview Markdown claim output and verify zero drift across all modules." width="760">
 
 ### 1. Write black-box specs
 

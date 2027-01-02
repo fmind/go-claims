@@ -1,5 +1,5 @@
 # Reproducible offline go-claims CLI demo (recorded with vhs and ffmpeg).
-# Regenerate from docs/assets/ with go and go-claims on PATH: vhs demo.tape
+# Regenerate from .github/assets/ with go and go-claims on PATH: vhs demo.tape
 Require go-claims
 Require go
 Require ffmpeg

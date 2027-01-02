@@ -13,6 +13,7 @@ minimum_release_age = "2d"
 minimum_release_age_excludes = ["github:fmind/theme"]
 task.quiet = true
 task.run_auto_install = false
+versions_host_exclude = ["fmind/*"]
 
 [tool_config]
 locked = true
@@ -62,7 +63,7 @@ run = [
   "mise tasks validate",
   "lefthook validate",
   "dprint check",
-  "theme check --file vhs=docs/assets/theme.tape --audit docs/assets/banner.svg",
+  "theme check --file vhs=.github/assets/theme.tape --audit .github/assets/banner.svg",
   "typos",
   "lychee --offline .",
   "arbitre",
@@ -82,7 +83,7 @@ run = "rm -rf bin dist tmp coverage.out"
 [tasks.format]
 description = "Format Go sources, docs, and config files"
 run = [
-  "theme sync --file vhs=docs/assets/theme.tape",
+  "theme sync --file vhs=.github/assets/theme.tape",
   "golangci-lint fmt",
   "dprint fmt --allow-no-files",
 ]
